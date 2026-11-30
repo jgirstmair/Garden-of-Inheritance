@@ -292,7 +292,9 @@ LECTURES = [
              # Waits for the player to actually plant via the Plant
              # button (rather than a fixed delay) before moving on —
              # see "wait_for_condition" above and _WAIT_CONDITIONS below.
+             # (in the Choose Seeds window its »Plant« buttons glow)
              {"highlight_words": ["Plant"], "highlight_target": "plant_button",
+              "glow_targets": ["seed_card_plant"],
               "unlock_buttons": ["plant_seeds_btn"], "no_plant_all": True,
               "pause": True, "no_skip": True,
               "wait_for_condition": "first_seed_planted"}),
@@ -404,16 +406,22 @@ LECTURES = [
             ("Cyril",
              "That will be all for now. I think you have learned quite a lot, Gregor!",
              {"mood": 2}),
+            # (while Cyril talks, 1 sec = 1 hour is the fastest pace: see
+            # GardenApp._tut_speed_cap)
+            ("Cyril",
+             "Once I have left, you may speed up time again.",
+             {"highlight_words": ["speed up time"]}),
             ("Cyril",
              "Now, tend to your plants until you see the first little "
              "seedlings emerge from the soil.",
-             {"highlight_words": ["seedlings"]}),
+             {"highlight_words": ["seedlings"], "quick_ms": 2800}),
             ("Cyril",
              "Once they do, I shall come and find you.",
-             # Last line of lecture 1 — no "▶": it ends by itself 5s
+             # Last line of lecture 1 — no "▶": it ends by itself 2.5 s
              # after it finishes typing, which hands control back
-             # (start_tutorial's _on_finish) and puts up franz_0.
-             {"auto_advance_ms": 5000}),
+             # (start_tutorial's _on_finish) and puts up franz_0. Only
+             # then may time go faster than 1 sec = 1 hour again.
+             {"quick_ms": 2500}),
         ],
     },
 ]
@@ -424,9 +432,12 @@ LECTURE_2_DIALOGUE = [
     # 5 random plants dry out to 20 % (and the sun comes out for the whole
     # watering part) right as the lecture starts, so they are clearly
     # thirsty well before Cyril mentions it.
+    # The whole watering lesson runs at the pace Cyril sets ("lock_time"):
+    # sped up, the thirsty plants died, or the next visit came, while he
+    # was still talking. Released with the last line of this visit.
     ("Cyril", "Ah, there they are! Your first seedlings.",
      {"mood": 2, "highlight_words": ["seedlings"],
-      "set_water": 20, "dry_count": 5}),
+      "set_water": 20, "dry_count": 5, "lock_time": True}),
     ("Cyril", "These little fellows will need water now and then.",
      {"pause": True}),
     ("Cyril", "Look, a few of them are already thirsty!",
@@ -502,8 +513,13 @@ LECTURE_2_DIALOGUE = [
       "highlight_late": True, "glow_targets": ["inspector_close_button"],
       "portrait": "mendel", "pause": True, "no_skip": True,
       "wait_for_condition": "inspector_window_closed"}),
+    # At the end of his explanations (as at the end of part 1): time is
+    # released with the last line, and he is gone once it has gone (while
+    # he talks, 1 sec = 1 hour is the fastest pace).
+    ("Cyril", "Once I have left, you may speed up time again.",
+     {"highlight_words": ["speed up time"]}),
     ("Cyril", "I’ll be back when your peas have grown a little taller.",
-     {"auto_advance_ms": 5000}),
+     {"quick_ms": 2500, "unlock_time": True}),
 ]
 
 
@@ -530,7 +546,7 @@ LECTURE_3_DIALOGUE = [
       "unlock_buttons": ["inspect_btn"],
       "wait_for_condition": "plant_inspected", "highlight_plants": 4}),
     ("Cyril", "See the little buds? Each one will become a flower, and later a pod.",
-     {"highlight_words": ["buds"], "pause": True}),
+     {"highlight_words": ["buds"], "pause": True, "open_inspector_section": "crossing"}),
     ("Cyril", "I’ll be back when the first flowers open.",
      {"auto_advance_ms": 5000}),
 ]
@@ -784,10 +800,8 @@ LECTURE_CROSS_1_DIALOGUE = [
      {"portrait": "mendel", "pause": True}),
     ("Mendel", "But of the purple-flowered plants, I am not so certain.",
      {"portrait": "mendel", "pause": True}),
-    ("Cyril", "Yours do, Gregor. These lines have bred true in this garden for many years.",
-     {"mood": 2, "highlight_words": ["bred true"]}),
-    ("Mendel", "Then whatever their children show comes from the cross itself.",
-     {"portrait": "mendel", "highlight_words": ["from the cross itself"], "pause": True}),
+    ("Cyril", "They do, Gregor. I made sure every plant in this garden breeds true.",
+     {"mood": 2, "highlight_words": ["every plant in this garden breeds true"], "pause": True}),
     # The mother's colour: white if a white plant has a bud, otherwise
     # purple (and the father the other colour), see _choose_mother_colour.
     ("Cyril", lambda app: (f"Let us take a {_choose_mother_colour(app)}-flowering plant as the mother, "
@@ -1055,6 +1069,10 @@ def _encourage_ff_dialogue(days):
 _HIGHLIGHT_TARGETS = {
     "seed_count": lambda app: getattr(app, "seed_label", None),
     "plant_button": lambda app: getattr(app, "plant_seeds_btn", None),
+    # the »Plant (n)« buttons of the bags in the Choose Seeds window
+    "seed_card_plant": lambda app: [b for b in (getattr(_live_widget(
+        getattr(app, "_seed_picker_win", None)), "_plant_btns", None) or [])
+        if _live_widget(b) is not None],
     "water_button": lambda app: getattr(app, "water_btn", None),
     "water_all_button": lambda app: getattr(app, "water_all_btn", None),
     "inspect_button": lambda app: getattr(app, "inspect_btn", None),
@@ -1100,6 +1118,9 @@ _HIGHLIGHT_TARGETS = {
     "inspector_emasc_open_cells": lambda app: _flower_cells(app, lambda st, f: st == "open" and _hand_emasc(f)),
     # The inspector's "Close" button.
     "inspector_close_button": lambda app: _live_widget(getattr(app, "_inspector_close_btn", None)),
+    # the shared plant window's »Close« tab (Inspect / TIE / Genotype) — the
+    # same widget, by a name that does not tie it to the Inspect tab
+    "plant_window_close": lambda app: _live_widget(getattr(app, "_inspector_close_btn", None)),
     # ...and its "Traits" section button.
     "inspector_traits_toggle": lambda app: _live_widget(
         (getattr(app, "_inspector_section_btns", None) or {}).get("traits")),
@@ -4097,10 +4118,8 @@ def _center_text_vertically(txt):
         # A line with the big ← → arrows is taller above the baseline: start
         # it that much higher, so its letters sit exactly where they do on
         # every other line (the whole line was pushed down before).
-        big = getattr(txt, "_big_font", None)
-        if getattr(txt, "_has_big", False) and big is not None:
-            rise = big.metrics("ascent") - getattr(txt, "_big_drop", 0) - font.metrics("ascent")
-            sp = max(0, sp - max(0, rise))
+        # (the ← → arrow keys are pictures that fit in the normal line
+        # height: such a line needs no correction any more)
         txt._centered_big = bool(getattr(txt, "_has_big", False))
         txt.tag_configure("base", spacing1=sp)
     except Exception:
@@ -4214,14 +4233,90 @@ def _char_tags(text, words):
     return out
 
 
+_ARROW_KEY_IMGS = {}
+
+
+def _arrow_key_img(txt, ch, font=None):
+    """The ← / → of a line as a little arrow key (a rounded key with a
+    bold arrow), sized to fit inside the line's own height — the arrow
+    characters looked odd, and drawn bigger they made the line taller,
+    so it slid down a little once they were typed."""
+    f = font or getattr(txt, "_line_font", None) or tkfont.Font(font=txt.cget("font"))
+    asc, ls = f.metrics("ascent"), f.metrics("linespace")
+    h = max(10, int(round(asc * 1.02)))
+    h = min(h, ls - 2)
+    w = int(round(h * 1.22))
+    key = (ch, w, h)
+    img = _ARROW_KEY_IMGS.get(key)
+    if img is not None:
+        return img
+    try:
+        from PIL import Image, ImageDraw, ImageTk
+        S = 4
+        W, H = w * S, h * S
+        im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        lw = max(S, int(round(H * 0.07)))
+        d.rounded_rectangle((lw // 2, lw // 2, W - 1 - lw // 2, H - 1 - lw // 2),
+                            radius=int(H * 0.22), fill=(250, 246, 236, 255),
+                            outline=(59, 42, 26, 255), width=lw)
+        cy = H / 2.0
+        ax0, ax1 = W * 0.24, W * 0.76               # arrow from tail to tip
+        head = H * 0.26
+        sw = max(S, int(round(H * 0.11)))
+        if ch == "←":
+            tip, tail, sgn = ax0, ax1, 1
+        else:
+            tip, tail, sgn = ax1, ax0, -1
+        d.line((tail, cy, tip + sgn * head * 0.6, cy), fill=(20, 20, 20, 255), width=sw)
+        d.polygon([(tip, cy), (tip + sgn * head, cy - head), (tip + sgn * head, cy + head)],
+                  fill=(20, 20, 20, 255))
+        im = im.resize((w, h), Image.LANCZOS)
+        img = ImageTk.PhotoImage(im, master=txt)
+    except Exception:
+        img = None
+    _ARROW_KEY_IMGS[key] = img
+    return img
+
+
+def _glyph_extra(txt, text, font):
+    """How much wider the line is with the arrow keys than with the plain
+    arrow characters (for placing ▶ and fitting the line)."""
+    extra = 0
+    for g in _BIG_GLYPHS:
+        n = text.count(g)
+        if n:
+            img = _arrow_key_img(txt, g, font)
+            if img is not None:
+                extra += n * (img.width() + 2 * _ARROW_KEY_PAD - font.measure(g))
+    return extra
+
+
+_ARROW_KEY_PAD = 1
+
+
 def _insert_runs(txt, text, tags, start):
-    """Inserts text[start:] with its tags, one insert per run of equal tags."""
+    """Inserts text[start:] with its tags, one insert per run of equal tags.
+    The ← / → arrows go in as little arrow-key pictures (one picture per
+    character, so the line's character count stays the same)."""
     i, n = start, len(text)
     while i < n:
         j = i + 1
         while j < n and tags[j] == tags[i]:
             j += 1
-        txt.insert("end", text[i:j], tags[i])
+        if "big" in tags[i]:
+            for ch in text[i:j]:
+                img = _arrow_key_img(txt, ch)
+                if img is None:
+                    txt.insert("end", ch, tags[i])
+                    continue
+                txt.image_create("end", image=img, align="center", padx=_ARROW_KEY_PAD)
+                try:
+                    txt.tag_add("base", "end-2c")
+                except Exception:
+                    pass
+        else:
+            txt.insert("end", text[i:j], tags[i])
         i = j
 
 
@@ -4383,6 +4478,14 @@ class _StatusBarDialogue:
                     pass
             _clear_dialogue_arrow(prev, fade=False)
         app._tutorial_dialogue = self
+        # Cyril is here: no faster than 1 sec = 1 hour while he talks
+        # (see GardenApp._tut_speed_cap); free again when he has gone
+        try:
+            if (getattr(app, "_tutorial_active", False)
+                    and float(getattr(app, "day_length_s", 1.0) or 1.0) < 1.0 - 1e-6):
+                _tutorial_set_speed(app, 1.0)
+        except Exception:
+            pass
 
         # Measures the status label's own font so the buttons can be
         # placed right after the end of the currently-typed text,
@@ -4501,10 +4604,8 @@ class _StatusBarDialogue:
                          - self.next_btn.winfo_reqwidth() - 4)
                 else:
                     text_w = lf.measure(text)
-                    big = getattr(txt, "_big_font", None)
-                    if big is not None and getattr(txt, "_has_big", False):
-                        for g in _BIG_GLYPHS:
-                            text_w += text.count(g) * (big.measure(g) - lf.measure(g))
+                    if any(g in (self._highlight_words or []) for g in _BIG_GLYPHS):
+                        text_w += _glyph_extra(txt, text, lf)
                     if end_image is not None:
                         try:
                             text_w += end_image.width() + 2 * _END_IMAGE_PAD
@@ -4622,8 +4723,8 @@ class _StatusBarDialogue:
 
             def width(f, bf):
                 w_ = f.measure(full)
-                for g in bigs:
-                    w_ += full.count(g) * (bf.measure(g) - f.measure(g))
+                if bigs:
+                    w_ += _glyph_extra(_ensure_rich_status_widget(self.app), full, f)
                 return w_
 
             def fonts(sz):
@@ -4973,6 +5074,9 @@ class _StatusBarDialogue:
         # the typing has finished (a flat 2.5 s was too short for long lines).
         self._auto_advance_ms = max(extra.get("auto_advance_ms") or self.AUTO_ADVANCE_MS,
                                     self.READ_MS_PER_WORD * len(str(text).split()))
+        # "quick_ms": exactly this long, also for a longer line
+        if extra.get("quick_ms"):
+            self._auto_advance_ms = int(extra["quick_ms"])
         # "question": Abbot Cyril asks (a window with the family tree so far
         # and the answers), once the line has been typed
         self.app._tut_question_key = extra.get("question")
@@ -5119,6 +5223,26 @@ class _StatusBarDialogue:
         # pollen has to be collected that very morning
         if extra.get("real_time"):
             _tutorial_set_speed(self.app, _TUTORIAL_DAY_LENGTH_S)
+        # "lock_time" / "unlock_time": from this line on the player can't
+        # speed time up (no faster speed, next hour or Fast Forward), until
+        # a line with "unlock_time" (see GardenApp._tut_time_held)
+        # "open_inspector_section": that section of the open Inspect
+        # window is opened (e.g. »Crossing«, to show the buds)
+        if extra.get("open_inspector_section"):
+            try:
+                w_ = _live_widget(getattr(self.app, "_inspector_win", None))
+                fn = getattr(self.app, "_inspector_open_section", None)
+                if w_ is not None and fn is not None:
+                    fn(extra["open_inspector_section"])
+            except Exception:
+                pass
+        if extra.get("lock_time"):
+            # (held by this conversation only: any other one — the tutorial
+            # started again, another part — has time free, so a lock left
+            # over can never block e.g. »set the pace to 1 sec = one hour«)
+            self.app._tut_time_locked = self
+        if extra.get("unlock_time"):
+            self.app._tut_time_locked = False
         # "force_weather": this weather from now on (e.g. a thunderstorm
         # before »Skip to next sunny day«), until a "release_sun" line
         if extra.get("force_weather"):
@@ -5138,6 +5262,8 @@ class _StatusBarDialogue:
             _give_colour_seeds(self.app)
         if extra.get("allow_tie"):
             self.app._tut_allow_tie = True      # part 5: the TIE is the player's
+        if extra.get("allow_genotype"):
+            self.app._tut_allow_geno = True     # the Genotype tab from its first mention
         # "ff_days": (suggested, at most) for the Fast Forward window while
         # this line shows (the very first Fast Forward); otherwise no cap
         if extra.get("ff_days"):
@@ -6268,6 +6394,7 @@ def _restore_pre_tutorial_state(app):
     _clear_working_patch_border(app)
     _restore_difficulty(app)
     _restore_speed(app)
+    app._tut_time_locked = False
 
     try:
         mp = getattr(app, "_mendel_portrait", None)
@@ -6382,6 +6509,7 @@ def _later_steps(app):
             "p5": int(getattr(app, "_tutorial_p5", 0) or 0),
             "p5_spring": list(getattr(app, "_tut_p5_spring", None) or []),
             "allow_tie": bool(getattr(app, "_tut_allow_tie", False)),
+            "allow_geno": bool(getattr(app, "_tut_allow_geno", False)),
             "starter_n": int(getattr(app, "_tut_starter_n", 0) or 0),
             "answers": dict(getattr(app, "_tut_answers", None) or {})}
 
@@ -6399,6 +6527,8 @@ def _set_later_steps(app, steps=None):
     _sp = steps.get("p5_spring") or None
     app._tut_p5_spring = tuple(_sp) if _sp else None
     app._tut_allow_tie = bool(steps.get("allow_tie", False))
+    # (older saves: the Genotype tab came with the TIE)
+    app._tut_allow_geno = bool(steps.get("allow_geno", steps.get("allow_tie", False)))
     app._tut_starter_n = int(steps.get("starter_n", 0) or 0)
     app._tut_answers = dict(steps.get("answers") or {})
     # (older saves without the flag: open once spring had come)
@@ -8109,7 +8239,7 @@ LECTURE_P5_VISIT_2_DIALOGUE = [
     ("Cyril", "Indeed, but let me show you something.",
      {"mood": 2}),
     # The TIE is the player's from here on (also in the tutorial).
-    ("Cyril", "Inspect one of the young plants once again and open the »TIE«.",
+    ("Cyril", "Inspect one of the young plants once again and open the »TIE« tab on the left.",
      {"highlight_words": ["TIE"], "highlight_target": "inspect_button",
       "glow_targets": ["inspector_tie_button"], "allow_tie": True,
       "tie_sections": {"plant": False, "archive": False, "tree": True, "tab": None},
@@ -8140,16 +8270,19 @@ LECTURE_P5_VISIT_2_DIALOGUE = [
     ("Cyril", "Correct! Now you can spend more time studying the results.",
      {"mood": 2, "pause": True}),
     # — the Genotype Explorer (after the TIE) —
-    ("Cyril", "There is one more window, Gregor. Close the TIE for now.",
-     {"highlight_words": ["One more window"], "pause": True, "no_skip": True,
+    ("Cyril", "There is one more page, Gregor. Close the window for now.",
+     {"highlight_words": ["one more page"], "glow_targets": ["plant_window_close"],
+      "pause": True, "no_skip": True,
       "wait_for_condition": "tie_closed"}),
     # Waits until a crossed plant is shown in the inspection window.
     ("Cyril", "Select any of your plants again.",
      {"highlight_words": ["Select"], "highlight_target": "inspect_button",
       "portrait": "mendel", "pause": True, "no_skip": True, "skip_if": "any_inspected",
       "unlock_buttons": ["inspect_btn"], "wait_for_condition": "any_inspected"}),
-    ("Cyril", "Now open the »Genotype Explorer« at the bottom.",
-     {"highlight_words": ["Genotype Explorer"], "glow_targets": ["inspector_genotype_button"],
+    # (the Genotype tab is hidden in the tutorial until this line)
+    ("Cyril", "Now open the »Genotype« tab on the left.",
+     {"highlight_words": ["Genotype"], "glow_targets": ["inspector_genotype_button"],
+      "allow_genotype": True,
       "close_wildlife": True,
       "portrait": "mendel", "pause": True, "no_skip": True,
       "wait_for_condition": "genotype_viewer_open"}),
@@ -8175,7 +8308,8 @@ LECTURE_P5_VISIT_2_DIALOGUE = [
     ("Cyril", "And it may keep you busy for some time.",
      {"mood": 2, "auto_advance_ms": 3000}),
     ("Cyril", "Close the window when you are done.",
-     {"pause": True, "no_skip": True, "wait_for_condition": "genotype_viewer_closed"}),
+     {"glow_targets": ["plant_window_close"],
+      "pause": True, "no_skip": True, "wait_for_condition": "genotype_viewer_closed"}),
     ("Cyril", "Now sow the seeds of your young plants.",
      {"highlight_words": ["sow the seeds of your young plants"], "pause": True}),
     # Waits until »F2« is chosen in the Choose Seeds window.
@@ -8241,7 +8375,7 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
       "skip_if": "no_f2_prediction", "pause": True}),
     ("Cyril", "How peculiar! Perhaps the white flower was never truly lost.",
      {"mood": 2, "highlight_words": ["never truly lost"], "auto_advance_ms": 3000}),
-    ("Cyril", "Open the »TIE« once more, for one of the white-flowering grandchildren.",
+    ("Cyril", "Open the »TIE« tab once more, for one of the white-flowering grandchildren.",
      {"highlight_words": ["TIE"], "highlight_target": "inspect_button",
       "glow_targets": ["inspector_tie_button"], "allow_tie": True,
       "tie_sections": {"plant": False, "archive": False, "tree": True, "tab": None},
@@ -8289,7 +8423,7 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
     # — revealing the alleles —
     ("Cyril", "One more thing, Gregor.",
      {"pause": True}),
-    ("Cyril", "Both windows, the Genotype Explorer and the TIE, have a button: »Reveal Genotype«.",
+    ("Cyril", "The »TIE« and the »Genotype« tab both have a button: »Reveal Genotype«.",
      {"highlight_words": ["Reveal Genotype"], "glow_targets": ["tie_reveal_button"],
       "pause": True}),
     ("Mendel", "Reveal the genotype? What would that show me?",
@@ -8720,11 +8854,13 @@ def exit_tutorial(app):
     _cancel_seedling_watch(app)
     app._ff_suggest_days = None         # Fast Forward suggests 3 days again
     app._tut_allow_tie = False
+    app._tut_allow_geno = False
     app._tut_no_sowing = False
     app._tutorial_policy_off = True     # all buttons come back
     app._tutorial_portrait_free = False
     _release_sun(app)
     _restore_water_drops(app)
+    app._tut_time_locked = False
     app._tutorial_session = getattr(app, "_tutorial_session", 0) + 1
     try:
         restored = _restore_pre_tutorial_state(app)

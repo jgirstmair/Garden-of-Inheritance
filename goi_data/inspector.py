@@ -894,7 +894,14 @@ class InspectorMixin:
             for w in win.winfo_children():
                 w.destroy()
         else:
-            win = tk.Toplevel(self.root)
+            # a tab of the shared plant window (with the TIE and the
+            # Genotype Viewer) — see plant_window.py
+            try:
+                import plant_window as _pw
+                _pw.install(self)
+                win = _pw.PlantPane(self.root, key="inspect")
+            except Exception:
+                win = tk.Toplevel(self.root)
             win.withdraw()   # hidden until fully built and positioned — see below
             self._inspector_win = win
             # the garden's shortcuts work here too (S / Shift+S harvest,
@@ -1219,39 +1226,8 @@ class InspectorMixin:
         # ================= bottom buttons =================
         bottom_row = tk.Frame(win, bg=BG)
         bottom_row.pack(pady=(8, 12))
-        self._inspector_close_btn = self._make_flat_button(
-            bottom_row, "Close", win.destroy, bg="#e0dccf", fg="#333333",
-            font=("Segoe UI", 14, "bold"))               # the tutorial points at it
-        self._inspector_close_btn.pack(side="left", padx=6)
-        def _open_genetics():
-            # In the tutorial the Inspect window closes first, so the
-            # Genotype Explorer (and Cyril's lines about it) are in view.
-            if getattr(self, "_tutorial_active", False):
-                try:
-                    win.destroy()
-                except Exception:
-                    pass
-            self._on_genetics()
-
-        self._inspector_genotype_btn = self._make_flat_button(
-            bottom_row, "Genotype Explorer", _open_genetics, bg="#e0dccf", fg="#333333",
-            font=("Segoe UI", 14, "bold"))            # the tutorial lets it glow
-        self._inspector_genotype_btn.pack(side="left", padx=6)
-
-        def _open_tie_close_inspector_first():
-            try:
-                win.destroy()
-            except Exception:
-                pass
-            self._open_tie_for_selected()
-
-        self._inspector_tie_btn = None
-        if self._tie_allowed():
-            self._inspector_tie_btn = self._make_flat_button(
-                bottom_row, "TIE", _open_tie_close_inspector_first,
-                bg="#e0dccf", fg="#333333", font=("Segoe UI", 14, "bold"))
-            self._inspector_tie_btn.pack(side="left", padx=6)
-
+        # (Close, the Genotype Viewer and the TIE are tabs of the shared
+        # plant window now — see plant_window.py)
         def _open_law_wizard_close_inspector_first():
             try:
                 win.destroy()
@@ -2483,10 +2459,14 @@ class InspectorMixin:
             en_e = any(can_emasc(k) for k in ks)
             en_p = any(can_pol(k) for k in ks)
             en_r = any(k < len(states) and states[k] in ("bud", "open") for k in ks)
-            for btn, en in ((btn_e, en_e), (btn_p, en_p), (btn_r, en_r)):
+            for btn, en in ((btn_e, en_e), (btn_r, en_r)):
                 # always clickable (a click explains why not), only dimmed
                 btn.configure(bg="#e8e0cf" if en else "#ece8de",
                               fg="#3b2a1a" if en else "#a09a8c")
+            # Pollinate: green like »Collect« when the selected flowers can
+            # be pollinated now
+            btn_p.configure(bg="#7A9A3C" if en_p else "#ece8de",
+                            fg="white" if en_p else "#a09a8c")
             # pollen of this plant (anthers checked once a day from flowering on)
             today = self._today()
             stage = int(getattr(plant, "stage", 0) or 0)

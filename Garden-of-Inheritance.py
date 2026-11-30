@@ -104,6 +104,23 @@ from tkinter import (
     ttk,
 )
 
+
+def _safe_misc_destroy(self):
+    """tkinter's own Misc.destroy, except that a callback command already
+    deleted elsewhere (e.g. a timer one widget set and another cancelled)
+    no longer stops the destroy with "can't delete Tcl command" — that
+    made closing the game fail (see pea_garden.log)."""
+    if self._tclCommands is not None:
+        for name in self._tclCommands:
+            try:
+                self.tk.deletecommand(name)
+            except tk.TclError:
+                pass
+        self._tclCommands = None
+
+
+tk.Misc.destroy = _safe_misc_destroy
+
 # One of Mendel's own sentences (English, then German), shown under the
 # console loading line below.
 _MENDEL_QUOTES = (
@@ -2639,7 +2656,12 @@ class GardenApp(InspectorMixin):
         if getattr(self, "_genotype_viewer_idx", None) == self.selected_index:
             return  # same plant (or same "none") still selected — nothing to do
 
-        self._on_genetics()
+        # rebuilt in the background: it stays behind the tab that is shown
+        self._pw_quiet = True
+        try:
+            self._on_genetics()
+        finally:
+            self._pw_quiet = False
 
     def _make_flat_button(self, parent, text, command, bg="#7A9A3C", fg="white",
                            hover_bg=None, font=("Segoe UI", 9, "bold"), state="normal"):
@@ -2961,6 +2983,13 @@ class GardenApp(InspectorMixin):
          "Unlocked Mendel's Law of Segregation (3 : 1)."),
         ("law_independent", "Law of Independent Assortment",
          "Unlocked Mendel's Law of Independent Assortment (9 : 3 : 3 : 1)."),
+        ("gv_chromosome_map", "Seven Chromosomes",
+         "Found the chromosome map in the Genotype Viewer."),
+        ("gv_all_traits", "Seven Genes",
+         "Read about all seven of Mendel's traits in the Genotype Viewer."),
+        ("lucky_proof", "Fortune's Trick",
+         "A plant passed its test of true breeding (15 offspring, all alike) and yet carried "
+         "the other form hidden: a chance of about 1 in 75."),
         ("law_complementary", "Complementary Gene Interaction",
          "Discovered the 9 : 7 ratio of two genes working together (pod shape)."),
         ("law_epistasis", "Dominant Epistasis",
@@ -2988,6 +3017,9 @@ class GardenApp(InspectorMixin):
          "Mission (easy): crossed the two forms of one trait."),
         ("mission_self_generations", "Four Generations",
          "Mission (easy): a line of peas pollinated itself for four generations."),
+        ("mission_dominance", "The Law of Dominance",
+         "Mission (easy): parents proven true-breeding, all their hybrids in the dominant "
+         "form, and the Law of Dominance unlocked with it."),
         ("mission_seven", "The Magnificent Seven",
          "Mission (medium): found both forms of all seven of Mendel's characters in your own harvest."),
         ("mission_islands", "White Islands",
@@ -3014,7 +3046,8 @@ class GardenApp(InspectorMixin):
         ("mission_six_generations", "Six Generations",
          "Mission (hard): followed a line from a cross to a flowering plant of the F6."),
         ("mission_dihybrid", "Two Traits at Once",
-         "Mission (hard): two traits inherited independently, about 9 : 3 : 3 : 1."),
+         "Mission (hard): two traits inherited independently, about 9 : 3 : 3 : 1, and the "
+         "Law of Independent Assortment was unlocked with it."),
         ("storm_watcher", "Weathering the Storm",
          "Waited out a thunderstorm: three flashes of lightning and their thunder, in one storm."),
         ("temp_day", "Three Readings",
@@ -3031,11 +3064,13 @@ class GardenApp(InspectorMixin):
     ACHIEVEMENT_GROUPS = (
         ("Tutorial", ("tutorial_1", "tutorial_2", "tutorial_3", "tutorial_5", "tutorial_6")),
         ("Laws of Inheritance", ("law_dominance", "law_segregation", "law_independent",
-                                 "law_complementary", "law_epistasis", "pooled_three")),
+                                 "law_complementary", "law_epistasis", "pooled_three",
+                                 "lucky_proof", "gv_chromosome_map", "gv_all_traits")),
         ("Breeding", ("first_cross", "self_by_hand")),
         ("Missions", ("mission_season", "mission_pure_line",
                       "mission_just_in_time", "mission_weevils",
                       "mission_contrast", "mission_self_generations",
+                      "mission_dominance",
                       "mission_wrinkled", "mission_mixed_pod",
                       "mission_seven", "mission_islands",
                       "mission_reciprocal", "mission_three_to_one", "mission_test_cross",
@@ -3323,6 +3358,37 @@ class GardenApp(InspectorMixin):
             return
         self._last_bell_t = now
         _play_sound_variant("bell[12].ogg", volume=(1.0 if full else None))
+
+    def _gv_award(self, key, title, text):
+        """A Genotype Viewer achievement: the bell, then Abbot Cyril."""
+        try:
+            if self._award_achievement(key):
+                self.root.after(300, lambda: self._show_cyril_congrats(title, text))
+        except Exception:
+            pass
+
+    def _gv_note_read(self, tkey):
+        """A trait's page (»?«) read in the Genotype Viewer: remembered for
+        good (data/gv_read.json); all seven read, an achievement."""
+        path = os.path.join(_PG_BASE_DIR, "data", "gv_read.json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                seen = set(json.load(f) or [])
+        except Exception:
+            seen = set()
+        if tkey not in seen:
+            seen.add(tkey)
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(sorted(seen), f)
+            except Exception:
+                pass
+        if all(t[0] in seen for t in self._GV_TRAITS):
+            self._gv_award("gv_all_traits", "Seven Genes",
+                           "You read about every one of Mendel's seven traits, Gregor: the "
+                           "genes behind them, and how each is passed on. A scholar's "
+                           "thoroughness!")
 
     def _award_read_to_end(self, win, key, title, text):
         """An info window (beehive, measuring station) read to its last
@@ -6356,9 +6422,8 @@ class GardenApp(InspectorMixin):
         pictures (nothing is shown) or a plant that never came up."""
         if plant is None or getattr(self, "_plant_style", DEFAULT_PLANT_STYLE) == "classic":
             return None
-        cached = plant.__dict__.get("_dead_photo")
-        if cached is not None:
-            return cached
+        if "_dead_photo" in plant.__dict__:
+            return plant.__dict__["_dead_photo"]          # (None: nothing to show)
         try:
             import pea_render as _pr
             gargs = plant.__dict__.get("_grown_args") or {}
@@ -6375,8 +6440,33 @@ class GardenApp(InspectorMixin):
             args.update(dead=True, staked=False, sickness=0.0, tint=(False, False, False),
                         tframe=0)
             w = _plant_px()
+            # Drawn by the helper processes when they run (several plants
+            # dying together used to stall the game while each was drawn
+            # here); the tile keeps the living picture until it arrives.
+            if plant.__dict__.get("_dead_pending"):
+                return None
+            pool = None if plant.__dict__.get("_dead_failed") else self._render_pool_get()
+            wargs = dict(args)
+            if staked:
+                wargs["_stake_args"] = dict(gargs)        # the helper adds the stake too
+            if pool is not None and pool.submit(plant, "dead", wargs, w,
+                                                dict(getattr(plant, "traits", {}) or {}),
+                                                extra=("dead", False)):
+                plant.__dict__["_dead_pending"] = True
+                return None
             im = self._grown_pil_render(plant, args, w).convert("RGBA")
+            return self._dead_photo_finish(plant, im, gargs, staked)
+        except Exception:
+            logging.debug("Dead plant picture failed", exc_info=True)
+            return None
+
+    def _dead_photo_finish(self, plant, im, gargs, staked):
+        """The drawn dry remains `im` (+ the weathered stake) as the plant's
+        dead picture, kept on the plant."""
+        try:
+            import pea_render as _pr
             if not im.getbbox():
+                plant.__dict__["_dead_photo"] = None
                 return None
             out = Image.new("RGBA", im.size, (0, 0, 0, 0))
             if staked:
@@ -6530,6 +6620,20 @@ class GardenApp(InspectorMixin):
                 if job is None:
                     continue
                 plant, key, args, extra = (tuple(job) + (None,))[:4]
+                if extra and extra[0] == "dead":
+                    # a dead plant's dry remains, drawn by a helper
+                    plant.__dict__.pop("_dead_pending", None)
+                    if err or data is None:
+                        plant.__dict__["_dead_failed"] = True
+                        continue
+                    try:
+                        self._dead_photo_finish(
+                            plant, Image.frombytes("RGBA", size, data),
+                            plant.__dict__.get("_grown_args") or {}, extra[1])
+                    except Exception:
+                        continue
+                    changed.add(id(plant))
+                    continue
                 if extra and extra[0] == "tframe":
                     # a bent-tendril frame, drawn by a helper: into the
                     # plant's frame cache (shown at the next tendril tick)
@@ -6566,6 +6670,7 @@ class GardenApp(InspectorMixin):
                 # a helper stopped: everything still waiting is drawn here instead
                 for _job in list(pool.jobs.values()):
                     _job[0]._want_key = None
+                    _job[0].__dict__.pop("_dead_pending", None)
                 pool.jobs.clear()
                 self._render_pool_failed = True
                 self._render_pool = None
@@ -7839,6 +7944,46 @@ class GardenApp(InspectorMixin):
         except Exception:
             return
 
+    def _tut_time_held(self):
+        """The tutorial's watering lesson (lecture 2): time stays as Cyril
+        set it — no faster speed, Fast Forward or next hour — until he says
+        it may be sped up again (tutorial "lock_time" / "unlock_time")."""
+        lock = getattr(self, "_tut_time_locked", None)
+        if not (lock and getattr(self, "_tutorial_active", False)
+                and lock is getattr(self, "_tutorial_dialogue", None)):
+            return False
+        now = time.monotonic()
+        if now - float(getattr(self, "_tut_time_held_toast", 0.0) or 0.0) > 2.5:
+            self._tut_time_held_toast = now
+            try:
+                self._toast("Not now, Gregor: time keeps its pace until Abbot Cyril is done.",
+                            level="info")
+            except Exception:
+                pass
+        return True
+
+    def _tut_speed_cap(self):
+        """While Abbot Cyril talks in the tutorial (one of his conversations
+        is showing), 1 sec = 1 hour is the fastest pace: sped up, the
+        garden ran past the next thing he wanted to show (the seedlings,
+        the buds) while he was still talking. Free again once he has left
+        the garden. None: no limit."""
+        if not getattr(self, "_tutorial_active", False):
+            return None
+        if getattr(self, "_tutorial_dialogue", None) is None:
+            return None
+        return 1.0
+
+    def _tut_cap_toast(self):
+        now = time.monotonic()
+        if now - float(getattr(self, "_tut_time_held_toast", 0.0) or 0.0) > 2.5:
+            self._tut_time_held_toast = now
+            try:
+                self._toast("While Abbot Cyril is here, 1 sec = 1 hour is the fastest pace.",
+                            level="info")
+            except Exception:
+                pass
+
     def _step_game_speed(self, faster: bool):
         """
         Moves simulation speed one step up or down through
@@ -7864,11 +8009,20 @@ class GardenApp(InspectorMixin):
                 self._toggle_run()                    # resumes, like Space
             return
 
+        if faster and self._tut_time_held():
+            return
         if faster:
             quicker = [v for v in ladder if v < current - 1e-6]
             if not quicker:
                 return                                # already the fastest
             new_secs = quicker[-1]
+            cap = self._tut_speed_cap()
+            if cap is not None and new_secs < cap - 1e-6:
+                if current > cap + 1e-6:
+                    new_secs = cap                    # as fast as Cyril allows
+                else:
+                    self._tut_cap_toast()
+                    return
         else:
             slower = [v for v in ladder if v > current + 1e-6]
             if not slower:
@@ -7881,7 +8035,8 @@ class GardenApp(InspectorMixin):
             return
 
         try:
-            self._set_day_length(new_secs)
+            if self._set_day_length(new_secs) is False:
+                return                                # refused (see there)
             self.day_length_s = new_secs
         except Exception:
             return
@@ -8014,9 +8169,9 @@ class GardenApp(InspectorMixin):
                     secs = float(scale.get())
                 if secs < 0.1:
                     secs = 0.1
-                self._set_day_length(secs)
-                # store the same value so the dialog re-opens consistently
-                self.day_length_s = secs
+                if self._set_day_length(secs) is not False:
+                    # store the same value so the dialog re-opens consistently
+                    self.day_length_s = secs
             except Exception as e:
                 print("Error applying new speed:", e)
             finally:
@@ -8921,41 +9076,40 @@ class GardenApp(InspectorMixin):
             )
 
         # Group harvested seeds by mother plant
+        # One bag per mother AND father: the peas of a hand-crossed pod
+        # are kept apart from the mother's own (selfed) peas, as Mendel kept
+        # each crossed pod apart — a mixed bag (once »♀#40 × ♂#107 (?)«)
+        # left no way to sow only the hybrids.
+        def _donor(sd):
+            d = sd.get("donor_id")
+            return None if d in (None, "", 0) else d
+
         gmap = defaultdict(list)
         for s in self.harvest_inventory:
-            k = ('M', s.get('source_id'))
-            gmap[k].append(s)
+            gmap[(s.get('source_id'), _donor(s))].append(s)
 
-        # Build UI groups
-        for (kind, src), items in sorted(
+        def _num(v):
+            try:
+                return int(v)
+            except Exception:
+                return 0
+
+        # by mother; her own peas first, then her crosses
+        for (src, donor), items in sorted(
             gmap.items(),
-            key=lambda kv: kv[0][1] or 0
+            key=lambda kv: (_num(kv[0][0]), kv[0][1] is not None, _num(kv[0][1]))
         ):
             count = len(items)
-
-            # --- label (genetic-style, keep seed count) ---
-            selfed_seeds = [s for s in items if not s.get("donor_id")]
-            crossed_seeds = [s for s in items if s.get("donor_id")]
-
-            if crossed_seeds and not selfed_seeds:
-                donor = crossed_seeds[0].get("donor_id")
+            if donor is not None:
                 label = f"♀#{src} × ♂#{donor} — x{count}"
-
-            elif selfed_seeds and not crossed_seeds:
+            else:
                 label = f"♀#{src} (selfed) — x{count}"
 
-            elif crossed_seeds and selfed_seeds:
-                donor = crossed_seeds[0].get("donor_id")
-                label = f"♀#{src} × ♂#{donor} (?) — x{count}"
+            # --- match function: this mother's peas with this father ---
+            def make_match_fn(_src=src, _don=donor):
+                return lambda s: s.get("source_id") == _src and _donor(s) == _don
 
-            else:
-                label = f"Seeds from ♀#{src} — x{count}"
-
-            # --- match function: all seeds from this mother ---
-            def make_match_fn(_src=src):
-                return lambda s: s.get("source_id") == _src
-
-            groups.append(('M', src, None, count, label, make_match_fn()))
+            groups.append(('M', src, donor, count, label, make_match_fn()))
 
         return groups
 
@@ -10183,9 +10337,13 @@ class GardenApp(InspectorMixin):
             inventory_left,
             textvariable=self.seed_counter_var,
             font=self.font_seed,
-            bg=self.grid_bg
+            bg=self.grid_bg,
+            # a little room around the text: the tutorial's red box lies
+            # on the label's edge and shouldn't touch the letters
+            padx=6, pady=1,
         )
-        self.seed_label.pack(side="left", padx=(0, 20))
+        # (12 px less outside than before: what follows stays in place)
+        self.seed_label.pack(side="left", padx=(0, 8))
 
         # ALL BUTTONS (moved from topbar)
         # _FlatIconButton (see near _make_flat_button_raw) instead of
@@ -10568,12 +10726,27 @@ class GardenApp(InspectorMixin):
                     lbl.bind("<Leave>", lambda e, w=lbl: w.configure(bg="white"))
                 # ✕ at the right: leave the garden (as »Leave Garden«), since
                 # full screen has no title bar with its own close button
-                close = tk.Label(bar, text="\u2715", bg="white", fg="black",
-                                 font=("Segoe UI", -14), padx=14, pady=2, cursor="hand2")
-                close.pack(side="right")
+                # (drawn like Windows' own close button: two thin crossing
+                # lines in a 46 px wide box over the bar's full height —
+                # the "✕" character looked heavy and sat off-centre)
+                close = tk.Canvas(bar, width=46, height=1, bg="white",
+                                  highlightthickness=0, bd=0, cursor="hand2")
+                close.pack(side="right", fill="y")
+
+                def _draw_x(e=None, c=close, fg="black"):
+                    c.delete("x")
+                    w, h = c.winfo_width(), c.winfo_height()
+                    r = 5                                   # 10 px cross
+                    cx, cy = w // 2, h // 2
+                    for a, b in (((cx - r, cy - r), (cx + r + 1, cy + r + 1)),
+                                 ((cx - r, cy + r), (cx + r + 1, cy - r - 1))):
+                        c.create_line(*a, *b, fill=fg, width=1, tags="x")
+                close.bind("<Configure>", _draw_x)
                 close.bind("<Button-1>", lambda e: self._leave_garden())
-                close.bind("<Enter>", lambda e, w=close: w.configure(bg="#e81123", fg="white"))
-                close.bind("<Leave>", lambda e, w=close: w.configure(bg="white", fg="black"))
+                close.bind("<Enter>", lambda e, c=close: (c.configure(bg="#e81123"),
+                                                          c.itemconfigure("x", fill="white")))
+                close.bind("<Leave>", lambda e, c=close: (c.configure(bg="white"),
+                                                          c.itemconfigure("x", fill="black")))
             try:
                 self.root.config(menu="")
             except Exception:
@@ -12273,6 +12446,53 @@ class GardenApp(InspectorMixin):
               ("R", "Gp"): "R and Gp share chromosome 3: in this game they are loosely "
                            "linked (about 30 % recombination)."}
 
+    @staticmethod
+    def _draw_chromosome(cv, a0, a1, c, thick, cen, fill, edge, vertical=True, bands=True,
+                         width=2):
+        """One chromosome, drawn to scale from a0 to a1 along its axis (c
+        across it): two arms with round ends and, at the centromere (cen =
+        its share of the length from the top end), a round bead a little
+        narrower than the arms — the primary constriction. Gene positions
+        along a0..a1 stay exact: the bead sits on the centromere itself."""
+        import math as _m
+
+        def P(a, b):                       # (along, across) -> canvas x, y
+            return (b, a) if vertical else (a, b)
+
+        def capsule(s0, s1):
+            r = thick / 2.0
+            ry = min(r, (s1 - s0) / 2.0)
+            pts = []
+            for k in range(13):            # round top end (one side to the other)
+                t = _m.pi * k / 12
+                pts.extend(P(s0 + ry - ry * _m.sin(t), c - r * _m.cos(t)))
+            for k in range(13):            # round bottom end (and back)
+                t = _m.pi * k / 12
+                pts.extend(P(s1 - ry + ry * _m.sin(t), c + r * _m.cos(t)))
+            cv.create_polygon(pts, fill=fill, outline=edge, width=width)
+            return ry
+
+        ac = a0 + cen * (a1 - a0)
+        rb = thick * 0.40                  # the bead's radius
+        gap = rb * 0.55                    # the arms tuck under the bead
+        ry1 = capsule(a0, ac - gap)
+        ry2 = capsule(ac + gap, a1)
+        if bands:                          # a few soft bands, like a stained chromosome
+            for k_ in range(1, 9):
+                ab = a0 + (a1 - a0) * k_ / 9.0
+                if (ab < a0 + ry1 + 2 or ab > a1 - ry2 - 2 or abs(ab - ac) < gap + ry1 + 2
+                        or abs(ab - ac) < gap + ry2 + 2):
+                    continue
+                x0_, y0_ = P(ab, c - thick / 2 + 4)
+                x1_, y1_ = P(ab, c + thick / 2 - 4)
+                cv.create_line(x0_, y0_, x1_, y1_, fill=edge,
+                               width=max(1, int(thick / 9) if k_ % 2 else 1))
+        bx, by = P(ac, c)
+        cv.create_oval(bx - rb, by - rb, bx + rb, by + rb, fill=edge, outline=edge, width=1)
+        cv.create_oval(bx - rb * 0.55, by - rb * 0.62, bx - rb * 0.05, by - rb * 0.12,
+                       fill=fill, outline="")    # a soft highlight
+        return ac
+
     def _add_chromosome_map_tab(self, nb, plant=None):
         """An extra Genotype Viewer tab: the seven pea chromosomes, a dot
         for each gene of Mendel's traits; resting the mouse on a dot (or
@@ -12285,6 +12505,18 @@ class GardenApp(InspectorMixin):
 
         tab = tk.Frame(nb, bg=BG)
         nb.add(tab, text="Chromosome map")
+
+        # an achievement for finding it
+        def _on_tab(e=None, _nb=nb, _tab=tab):
+            try:
+                if str(_nb.select()) == str(_tab):
+                    self._gv_award("gv_chromosome_map", "Seven Chromosomes",
+                                   "You found the chromosome map, Gregor: the seven pea "
+                                   "chromosomes, and where Mendel's genes sit on them. He "
+                                   "never saw them, yet his laws foretold them.")
+            except Exception:
+                pass
+        nb.bind("<<NotebookTabChanged>>", _on_tab, add="+")
         tk.Label(tab, text="Where Mendel's genes sit on the seven pea chromosomes",
                  font=("Segoe UI", _ufont(13), "bold"), bg=BG, fg=INK
                  ).pack(anchor="w", padx=14, pady=(12, 0))
@@ -12292,7 +12524,7 @@ class GardenApp(InspectorMixin):
                  font=("Segoe UI", _ufont(11), "italic"), bg=BG, fg=MUTED
                  ).pack(anchor="w", padx=14)
 
-        col_w, top_m, bot_m = _uf(116), _uf(52), _uf(16)
+        col_w, top_m, bot_m = _uf(116), _uf(52), _uf(28)
         H = _uf(420)
         W = col_w * 7 + _uf(20)
         cv = tk.Canvas(tab, width=W, height=H, bg=BG, highlightthickness=0, bd=0)
@@ -12342,22 +12574,7 @@ class GardenApp(InspectorMixin):
             y0, y1 = top_m, top_m + length * mb_px
             yc = y0 + cen * (y1 - y0)
             fill, edge = PASTEL[n_ - 1], EDGE[n_ - 1]
-            neck = _uf(5)
-            rrect(cx - cap_w / 2, y0, cx + cap_w / 2, yc - neck, cap_w / 2,
-                  fill=fill, outline=edge, width=2)
-            rrect(cx - cap_w / 2, yc + neck, cx + cap_w / 2, y1, cap_w / 2,
-                  fill=fill, outline=edge, width=2)
-            cv.create_rectangle(cx - _uf(5), yc - neck - 2, cx + _uf(5), yc + neck + 2,
-                                fill=fill, outline=edge, width=2)
-            cv.create_rectangle(cx - _uf(5) + 2, yc - neck - 4, cx + _uf(5) - 1, yc + neck + 4,
-                                fill=fill, outline="")
-            # a few soft bands, like a stained chromosome
-            for k_ in range(1, 9):
-                yb = y0 + (y1 - y0) * k_ / 9.0
-                if abs(yb - yc) < neck + _uf(8) or yb < y0 + cap_w / 2 or yb > y1 - cap_w / 2:
-                    continue
-                cv.create_line(cx - cap_w / 2 + 4, yb, cx + cap_w / 2 - 4, yb,
-                               fill=edge, width=max(1, _uf(3) if k_ % 2 else 1))
+            self._draw_chromosome(cv, y0, y1, cx, cap_w, cen, fill, edge, vertical=True)
             cv.create_text(cx, _uf(14), text=f"Chr {n_}", font=("Segoe UI", _ufont(12), "bold"),
                            fill=INK)
             cv.create_text(cx, _uf(32), text=lg, font=("Segoe UI", _ufont(10)), fill=MUTED)
@@ -12428,7 +12645,7 @@ class GardenApp(InspectorMixin):
             dx = -1 if left else 1
             lx = cx + dx * (cap_w / 2 + _uf(16))
             # two genes close together: their names step apart a little
-            ly = y + (_uf(16) if left else (-_uf(16) if later else 0))
+            ly = y + (-_uf(4) if left else (-_uf(18) if later else 0))
             cv.create_line(cx, y, lx - dx * _uf(8), ly, lx - dx * _uf(2), ly, fill=RUST,
                            width=2, tags=(tag,))
             r = _uf(6)
@@ -12459,21 +12676,72 @@ class GardenApp(InspectorMixin):
         return tab
 
 
+    # ------------------------------------------------------------------
+    # Genotype Viewer — one window to explore a plant's genetics:
+    #   • a family strip (mother × father → this plant); clicking a parent
+    #     shows that parent instead (and "Back" returns),
+    #   • the seven traits, one row each, with the alleles of mother,
+    #     father and this plant side by side (hidden until revealed),
+    #   • a panel for the chosen trait: what the gene does, where it sits
+    #     on the chromosomes, and — once revealed — the Punnett square of
+    #     the cross that made the plant,
+    #   • the chromosome map as a second tab.
+    # ------------------------------------------------------------------
+    # (trait key, label, loci, short text, long text, [(genotype, outcome, value)])
+    _GV_TRAITS = [
+        ("seed_shape", "Seed shape", ("R",),
+         "R affects how starch fills the seed.",
+         "The R gene controls how starch fills the developing seed. Plants with at least "
+         "one R allele (R/R or R/r) make normal starch, giving round seeds. With r/r less "
+         "starch is made, and the seeds wrinkle as they dry.",
+         [("R/_", "round", "round"), ("r/r", "wrinkled", "wrinkled")]),
+        ("seed_color", "Seed colour", ("I",),
+         "I controls the breakdown of chlorophyll in the ripening seed.",
+         "The I gene decides how much chlorophyll stays in the seed as it ripens. With at "
+         "least one I allele (I/I or I/i) the chlorophyll is broken down and the seeds turn "
+         "yellow. Seeds that are i/i keep their chlorophyll and stay green.",
+         [("I/_", "yellow", "yellow"), ("i/i", "green", "green")]),
+        ("flower_color", "Flower colour", ("A",),
+         "A switches on the purple pigment (anthocyanin).",
+         "The A gene lets the plant make anthocyanin, a purple pigment. Plants with at least "
+         "one A allele (A/A or A/a) have purple flowers. Plants that are a/a cannot make it "
+         "and flower white.",
+         [("A/_", "purple", "purple"), ("a/a", "white", "white")]),
+        ("plant_height", "Plant height", ("Le",),
+         "Le makes the growth hormone that lets the stem grow long.",
+         "The Le gene makes gibberellin, a hormone that lets the stem grow long. Plants "
+         "with at least one Le allele (Le/Le or Le/le) grow tall. Plants that are le/le make "
+         "much less of it and stay dwarf.",
+         [("Le/_", "tall", "tall"), ("le/le", "dwarf", "dwarf")]),
+        ("pod_shape", "Pod shape", ("P", "V"),
+         "Two genes, P and V, build the stiff inner layer of the pod.",
+         "A pod is fully inflated only with at least one dominant allele of both genes "
+         "(P/_ and V/_). If either gene is homozygous recessive (p/p or v/v), the stiff "
+         "inner layer is missing and the pod is constricted between the seeds.",
+         [("P/_ V/_", "inflated", "inflated"), ("p/p or v/v", "constricted", "constricted")]),
+        ("pod_color", "Pod colour", ("Gp",),
+         "Gp lets the pod wall make chlorophyll.",
+         "Plants with at least one Gp allele (Gp/Gp or Gp/gp) make chlorophyll in the pod "
+         "wall, so their pods are green. Plants that are gp/gp have yellow pods.",
+         [("Gp/_", "green", "green"), ("gp/gp", "yellow", "yellow")]),
+        ("flower_position", "Flower position", ("Fa", "Mfa"),
+         "Fa keeps the flowers along the stem; Mfa can hide its effect.",
+         "The Fa gene keeps the shoot tip narrow, so the flowers grow in the leaf axils along "
+         "the stem (axial). Plants that are fa/fa get a wide, flattened tip that bunches the "
+         "flowers at the top (terminal). A second gene, Mfa, modifies this: fa/fa plants that "
+         "are also mfa/mfa look normal (axial) again.",
+         [("Fa/_", "axial", "axial"), ("fa/fa Mfa/_", "terminal", "terminal"),
+          ("fa/fa mfa/mfa", "axial", "axial")]),
+    ]
+
     def _on_genetics(self):
+        if not self._genotype_allowed():
+            return          # not yet in the tutorial (see _genotype_allowed)
         idx = self.selected_index
         plant = self.tiles[idx].plant if (idx is not None) else None
 
-        # Preserve screen position across a selection-driven rebuild (see
-        # _refresh_genotype_viewer_if_open) — this whole window gets
-        # destroyed and recreated for a newly-selected plant rather than
-        # updated in place (the function that builds it is ~780 lines of
-        # tabs/tables built directly against a single plant, too large
-        # and risky to split into separate build/populate halves), so
-        # without this it would otherwise jump back to Tk's default
-        # placement every time the selection changes. Also replaces
-        # (rather than duplicates) any Genotype Viewer already open for
-        # a normal re-press of the button that opens this, for the same
-        # single-window behavior as the plant inspector.
+        # The window is rebuilt for a newly selected plant (see
+        # _refresh_genotype_viewer_if_open): keep its place on screen.
         _prev_geometry = None
         _prev_win = getattr(self, "_genotype_viewer_win", None)
         if _prev_win is not None:
@@ -12484,1242 +12752,896 @@ class GardenApp(InspectorMixin):
             except Exception:
                 pass
 
-        win = tk.Toplevel(self.root)
+        BG = self.INSPECTOR_BG
+        CARD, LINE, INK, MUTED = "#FFFDF6", "#D9CCAE", "#2D1A0A", "#7A6040"
+        SEL, ACCENT, RUST = "#EADFC2", "#7A9A3C", "#7D3C1A"
+        DOM_BG, REC_BG = "#E3EFCF", "#F6E3C4"          # Punnett cells: dominant / recessive look
+
+        def F(size, *style):
+            return ("Segoe UI", _ufont(size)) + tuple(style)
+
+        try:                                  # a tab of the shared plant window
+            import plant_window as _pw
+            _pw.install(self)
+            win = _pw.PlantPane(self.root, key="genotype")
+        except Exception:
+            win = tk.Toplevel(self.root)
         win.title("Genotype Viewer")
+        win.configure(bg=BG)
         self._let_window_go_above_inspector(win)
-        # Stays topmost persistently — not just momentarily lifted on
-        # open or when the "?" toggle re-centers it (see
-        # _toggle_how_it_works_this_tab's own lift()/focus_force()) —
-        # matching how the plant inspector itself already behaves (see
-        # _let_window_go_above_inspector's own docstring: "normally
-        # always on top of everything"). Without this, clicking any
-        # other window would drop the Genotype Viewer behind it, with
-        # nothing bringing it back to the front on its own.
         try:
-            win.attributes('-topmost', True)
+            win.attributes('-topmost', True)          # like the plant inspector
         except Exception:
             pass
         if _prev_geometry:
             try:
-                win.geometry(_prev_geometry)
+                win.geometry("+" + _prev_geometry.split("+", 1)[1])   # (its size follows the content)
             except Exception:
                 pass
-
-        # Tracked so _refresh_genotype_viewer_if_open (called every
-        # render, same as the plant inspector's own refresh) knows this
-        # window is open, which plant it currently shows, and can rebuild
-        # it when the selection changes to a different plant.
         self._genotype_viewer_win = win
         self._genotype_viewer_idx = idx
+        win._imgs = {}
 
-        def _on_genotype_viewer_close():
+        def _close():
             if getattr(self, "_genotype_viewer_win", None) is win:
                 self._genotype_viewer_win = None
                 self._genotype_viewer_idx = None
             win.destroy()
-        win.protocol("WM_DELETE_WINDOW", _on_genotype_viewer_close)
-        try:
-            win.bind("<Escape>", lambda e: _on_genotype_viewer_close())
-        except Exception:
-            pass
+        win.protocol("WM_DELETE_WINDOW", _close)
+        win.bind("<Escape>", lambda e: _close())
 
-        # Close button at the bottom, like the inspection window's (packed
-        # first so the notebook can never squeeze it out of view)
-        _gv_bottom = tk.Frame(win)
-        _gv_bottom.pack(side="bottom", pady=(0, 12))
-        try:
-            self._gv_close_btn = self._make_flat_button(
-                _gv_bottom, "Close", _on_genotype_viewer_close, bg="#e0dccf", fg="#333333",
-                font=("Segoe UI", 14, "bold"))
-        except Exception:
-            self._gv_close_btn = tk.Button(_gv_bottom, text="Close", command=_on_genotype_viewer_close)
-        self._gv_close_btn.pack()
+        # ---- bottom bar: Reveal, TIE, Close --------------------------------
+        bar = tk.Frame(win, bg=BG)
+        bar.pack(side="bottom", fill="x", padx=12, pady=(4, 12))
+        st = {"focus": plant, "history": [], "trait": "seed_shape", "sig": None, "view": "about",
+              "mode": "list"}
 
-        nb = ttk.Notebook(win)
-        nb.pack(fill="both", expand=True, padx=12, pady=(4, 12))
-        toolbar = tk.Frame(win)
-        toolbar.pack(fill="x", padx=12, pady=(10, 6))
+        def revealed():
+            return bool(getattr(self, "_genotype_revealed", False))
 
-        def _reveal_alleles():
-            """Reveal all hidden allele labels in this Genetics window."""
+        def _reveal():
             if not self._confirm_genotype_reveal(parent=win):
                 return
+            self._genotype_revealed = True
+            reveal_in_place()
 
-            def _walk(widget):
-                # "?" trait icons turn into the real icons
-                if hasattr(widget, "_icon_real"):
-                    try:
-                        widget.config(image=widget._icon_real, text="")
-                        widget.image = widget._icon_real
-                    except Exception:
-                        pass
-                # If the widget is one of our allele labels, restore its true text
-                if hasattr(widget, "_allele_real"):
-                    try:
-                        widget.config(text=getattr(widget, "_allele_real", ""))
-                    except Exception:
-                        pass
-                # Recurse into children (Frames, etc.)
+        def reveal_in_place():
+            """Reveal without moving anything: every allele and every "?"
+            icon already has its final place; only their contents change,
+            and the Punnett square fills its reserved space."""
+            def _all(w):
+                yield w
+                for ch in w.winfo_children():
+                    yield from _all(ch)
+            for w_ in _all(page):
                 try:
-                    for child in widget.winfo_children():
-                        _walk(child)
+                    if hasattr(w_, "_real"):
+                        w_.configure(text=w_._real)
+                    if getattr(w_, "_reveal_img", None) is not None:
+                        w_.configure(image=w_._reveal_img, text="")
+                except Exception:
+                    pass
+            pb = st.get("_pbox")
+            if pb is not None:
+                try:
+                    for ch in pb.winfo_children():
+                        ch.destroy()
+                    punnett(pb, *st["_pargs"])
+                except Exception:
+                    logging.debug("Punnett reveal failed", exc_info=True)
+            st["sig"] = signature()
+
+        def _open_tie():
+            _pid = getattr(plant, "id", None) if plant is not None else None
+            try:
+                self._seed_archive_safe()
+            except Exception:
+                pass
+            self.open_history_archive_browser(self.root, default_pid=_pid)
+
+        mid = tk.Frame(bar, bg=BG)
+        mid.pack()
+        if self._tie_allowed():            # (not in the tutorial before part 5)
+            b = tk.Button(mid, text="  Reveal Genotype  ", command=_reveal, **self.button_style)
+            self._apply_hover(b)
+            b.pack(side="left", padx=6)
+            self._gv_reveal_btn = b        # the tutorial lets it glow
+            # (the TIE and Close: tabs of the shared plant window)
+        self._gv_close_btn = None
+
+        try:
+            # the same tabs as the TIE's (Pod Seeds / Punnett Square / ...):
+            # flat, small, the one in front dark red with white letters
+            st_ = ttk.Style()
+            if st_.theme_use() != "clam":
+                st_.theme_use("clam")          # (as the TIE does: tab colours need it)
+            st_.configure("GenoViewer.TNotebook", background=BG, borderwidth=0,
+                          tabmargins=[0, 0, 0, 0])
+            st_.configure("GenoViewer.TNotebook.Tab", background="#e8dfc9",
+                          foreground="#6b5a44", padding=[10, 4],
+                          font=("Segoe UI", 12, "bold"), borderwidth=0,
+                          focuscolor="#8B4226", focusthickness=0, relief="flat")
+            st_.map("GenoViewer.TNotebook.Tab",
+                    background=[("selected", "#8B4226"), ("active", "#d9cdb4")],
+                    foreground=[("selected", "#ffffff"), ("active", "#3b2a1a")],
+                    padding=[("selected", [10, 4])],
+                    font=[("selected", ("Segoe UI", 12, "bold"))],
+                    expand=[("selected", [0, 0, 0, 2])],
+                    focuscolor=[("selected", "#8B4226"), ("active", "#d9cdb4")],
+                    relief=[("selected", "flat"), ("active", "flat")])
+        except Exception:
+            pass
+        nb = ttk.Notebook(win, style="GenoViewer.TNotebook")
+        nb.pack(fill="both", expand=True, padx=12, pady=(6, 4))
+        page = tk.Frame(nb, bg=BG)
+        nb.add(page, text="Genotype")
+
+        # ---- helpers -------------------------------------------------------
+        def icon(path, px, grey=False):
+            key = (path, px, grey)
+            if key in win._imgs:
+                return win._imgs[key]
+            ph = None
+            try:
+                if path and os.path.isfile(path):
+                    im = Image.open(path).convert("RGBA")
+                    bb = im.getbbox()
+                    if bb:
+                        im = im.crop(bb)
+                    k = px / max(im.width, im.height)
+                    im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))),
+                                   Image.LANCZOS)
+                    ph = ImageTk.PhotoImage(im, master=win)
+            except Exception:
+                ph = None
+            win._imgs[key] = ph
+            return ph
+
+        # relative sizes, so the icons are in proportion to one another
+        _ICON_FRAC = {"seed_shape": 0.52, "seed_color": 0.52, "flower_color": 0.78,
+                      "flower_position": 0.92, "pod_shape": 1.0, "pod_color": 1.0}
+
+        def trait_icon(tkey, value, ph_all=None, px=None):
+            px = px or _uf(30)
+            frac = _ICON_FRAC.get(tkey, 1.0)
+            if tkey == "plant_height":
+                frac = 0.58 if str(value) == "dwarf" else 1.0
+            px = max(8, int(px * frac))
+            if tkey == "pod_shape":
+                return icon(pod_shape_icon_path(value, (ph_all or {}).get("pod_color") or "green"), px)
+            if tkey == "pod_color":
+                return icon(pod_shape_icon_path((ph_all or {}).get("pod_shape") or "inflated", value), px)
+            if tkey == "flower_position":
+                return icon(flower_icon_path(value, (ph_all or {}).get("flower_color") or "purple")
+                            or trait_icon_path(tkey, value), px)
+            return icon(trait_icon_path(tkey, value), px)
+
+        def lineage_obj(pid):
+            """A live plant on any plot, else its archive record."""
+            if pid is None:
+                return None
+            for plot_tiles in getattr(self, "_plot_tiles", None) or [getattr(self, "tiles", [])]:
+                for t in plot_tiles or []:
+                    p = getattr(t, "plant", None)
+                    if p is not None and str(getattr(p, "id", None)) == str(pid):
+                        return p
+            try:
+                rec = self.archive.get("plants", {}).get(str(pid))
+                if rec:
+                    return types.SimpleNamespace(**rec)
+            except Exception:
+                pass
+            return None
+
+        def parents_of(obj):
+            """(mother id, father id, selfed) — None for an unknown parent."""
+            if obj is None:
+                return None, None, False
+            pid = getattr(obj, "id", None)
+            # the plant that bore the seed, and the one that gave the pollen
+            # (mother_id / father_id are only in id order)
+            m = getattr(obj, "seed_parent_id", None)
+            f = getattr(obj, "pollen_parent_id", None)
+            if m is None or f is None:
+                m, f = getattr(obj, "mother_id", None), getattr(obj, "father_id", None)
+            if m is None:
+                anc = list(getattr(obj, "ancestry", []) or [])
+                m = anc[-1] if anc else None
+            if f is None:
+                panc = list(getattr(obj, "paternal_ancestry", []) or [])
+                f = panc[-1] if panc else None
+            # starter seeds name themselves as their own ancestry
+            if m is not None and str(m) == str(pid):
+                m = None
+            if f is not None and str(f) == str(pid):
+                f = None
+            selfed = bool(getattr(obj, "selfed", False)) or (
+                m is not None and f is not None and str(m) == str(f))
+            return m, f, selfed
+
+        def known(obj, tkey):
+            """May this plant's trait be shown (discovered, or revealed)?"""
+            if revealed() or obj is None or tkey == "seed_color":
+                return True
+            rt = getattr(obj, "revealed_traits", None)
+            if rt is None:
+                return True
+            return tkey in rt
+
+        def pheno(obj):
+            geno = getattr(obj, "genotype", None) or {}
+            return phenotype_from_genotype(geno) if geno else dict(getattr(obj, "traits", {}) or {})
+
+        def tidy(a, b, loc):
+            """A/a order: the dominant allele first."""
+            return (a, b) if (a == loc or b != loc) else (b, a)
+
+        def allele_text(obj, loci):
+            geno = getattr(obj, "genotype", None) or {}
+            parts = []
+            for loc in loci:
+                pair = geno.get(loc)
+                if not pair or len(pair) < 2:
+                    return "?"
+                a, b = tidy(pair[0], pair[1], loc)
+                parts.append(f"{a}/{b}")
+            return "  ".join(parts)
+
+        def plant_pic(obj, px):
+            """The plant as drawn in the garden (live ones), or flowering
+            (archived ones); nothing for a plant whose look would give
+            away traits not discovered yet."""
+            key = ("pic", str(getattr(obj, "id", "")), px)
+            if key in win._imgs:
+                return win._imgs[key]
+            ph = None
+            try:
+                import pea_render as _pr
+                im = None
+                gargs = obj.__dict__.get("_grown_args") if hasattr(obj, "__dict__") else None
+                if getattr(self, "_plant_style", DEFAULT_PLANT_STYLE) == "classic":
+                    # the classic picture, as on the plot (the whole picture,
+                    # so a seedling stays small)
+                    from icon_loader import stage_icon_path_for_plant
+                    path = None
+                    if getattr(obj, "stage", None) is not None and gargs is not None or (
+                            hasattr(obj, "days_since_planting") and getattr(obj, "alive", True)):
+                        path = stage_icon_path_for_plant(obj)
+                    if path and os.path.exists(path):
+                        im = Image.open(path).convert("RGBA")
+                    elif all(known(obj, t[0]) for t in self._GV_TRAITS):
+                        import missions as _ms
+                        im = _ms._classic_pil(pheno(obj), 5, 160)
+                        if im is not None:            # back to a square picture
+                            sq = Image.new("RGBA", (160, 160), (0, 0, 0, 0))
+                            sq.alpha_composite(im, ((160 - im.width) // 2, 0))
+                            im = sq
+                elif gargs:
+                    im = self._grown_pil_render(obj, gargs, 160)
+                elif all(known(obj, t[0]) for t in self._GV_TRAITS):
+                    im = _pr.plant_image(pheno(obj), _pr.variant_seed(getattr(obj, "id", 0)),
+                                         _pr.model_age(5, 0.4), painterly=True, size=160)
+                if im is not None:
+                    # the whole tile picture, scaled as a whole (not cropped
+                    # to the plant): a seedling stays small beside a grown
+                    # plant, just as on the garden plots
+                    im = im.convert("RGBA").resize((px, px), Image.LANCZOS)
+                    ph = ImageTk.PhotoImage(im, master=win)
+            except Exception:
+                logging.debug("Genotype Viewer picture failed", exc_info=True)
+            win._imgs[key] = ph
+            return ph
+
+        def clickable(widget, fn):
+            def _go(e=None):
+                fn()
+
+            def _all(w):
+                yield w
+                for ch in w.winfo_children():
+                    yield from _all(ch)
+            for w in _all(widget):
+                try:
+                    w.bind("<Button-1>", _go)
+                    w.configure(cursor="hand2")
                 except Exception:
                     pass
 
-            _walk(win)
+        # ---- the page --------------------------------------------------------
+        def go_to(obj):
+            st["history"].append(st["focus"])
+            st["focus"] = obj
+            render()
 
-            # Mark in this session that we used the genotype reveal (cheat).
-            # Any export after this will be annotated in the .txt file.
-            self._genotype_revealed = True
+        def go_back():
+            if st["history"]:
+                st["focus"] = st["history"].pop()
+                render()
 
-        def _poll_icon_unlocks():
-            """Swap "?" for the real icon as the plant discovers each trait
-            (the window is otherwise only rebuilt on selection change)."""
+        def family_card(parent, obj, role, current=False, pid=None):
+            fr = tk.Frame(parent, bg=CARD, highlightthickness=(2 if current else 1),
+                          highlightbackground=(ACCENT if current else LINE), padx=8, pady=4)
+            if obj is None:
+                tk.Label(fr, text=role, font=F(10), bg=CARD, fg=MUTED).pack()
+                tk.Label(fr, text=(f"Plant #{pid}" if pid is not None else "unknown"),
+                         font=F(11, "bold"), bg=CARD, fg=MUTED).pack()
+                tk.Label(fr, text="(no record)" if pid is not None else "", font=F(9),
+                         bg=CARD, fg=MUTED).pack()
+                return fr
+            ph = plant_pic(obj, _uf(64))
+            if ph is not None:
+                tk.Label(fr, image=ph, bg=CARD, width=_uf(64), height=_uf(64)).pack(side="left",
+                                                                                     padx=(0, 6))
+            words = tk.Frame(fr, bg=CARD)
+            words.pack(side="left")
+            tk.Label(words, text=role, font=F(10), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+            tk.Label(words, text=f"Plant #{getattr(obj, 'id', '?')}", font=F(12, "bold"),
+                     bg=CARD, fg=INK, anchor="w").pack(fill="x")
+            tk.Label(words, text=str(getattr(obj, "generation", "") or ""), font=F(10),
+                     bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+            return fr
+
+        def build_family(parent, focus):
+            strip = tk.Frame(parent, bg=BG)
+            strip.pack(fill="x", pady=(2, 2))
+            left = tk.Frame(strip, bg=BG, width=_uf(150))
+            left.pack(side="left", fill="y")
+            left.pack_propagate(False)
+            if st["history"]:
+                prev = st["history"][-1]
+                b = tk.Label(left, text=f"◀  Back to\nPlant #{getattr(prev, 'id', '?')}",
+                             font=F(10, "bold"), bg=BG, fg=ACCENT, justify="left", cursor="hand2")
+                b.pack(anchor="w", pady=(_uf(14), 0))
+                b.bind("<Button-1>", lambda e: go_back())
+            row = tk.Frame(strip, bg=BG)
+            row.pack(side="left", expand=True)
+            m, f, selfed = parents_of(focus)
+            mo, fo = lineage_obj(m), lineage_obj(f)
+            if m is None and f is None:
+                tk.Label(row, text="A starter seed:\nits parents are not known.", font=F(11, "italic"),
+                         bg=BG, fg=MUTED, justify="center").pack(side="left", padx=10)
+            elif selfed:
+                c = family_card(row, mo, "Mother and father (selfed)", pid=m)
+                c.pack(side="left", padx=6)
+                if mo is not None:
+                    clickable(c, lambda o=mo: go_to(o))
+            else:
+                c = family_card(row, mo, "Mother", pid=m)
+                c.pack(side="left", padx=6)
+                if mo is not None:
+                    clickable(c, lambda o=mo: go_to(o))
+                tk.Label(row, text="×", font=F(18, "bold"), bg=BG, fg=MUTED).pack(side="left", padx=4)
+                c = family_card(row, fo, "Father", pid=f)
+                c.pack(side="left", padx=6)
+                if fo is not None:
+                    clickable(c, lambda o=fo: go_to(o))
+            tk.Label(row, text="→", font=F(20, "bold"), bg=BG, fg=MUTED).pack(side="left", padx=10)
+            family_card(row, focus, "This plant", current=True).pack(side="left", padx=6)
+            tk.Frame(strip, bg=BG, width=_uf(150)).pack(side="right")
+            if (m is not None or f is not None):
+                tk.Label(parent, text="Click a parent to look at it instead.", font=F(11, "italic"),
+                         bg=BG, fg=MUTED).pack(anchor="center", pady=(0, 6))
+            return mo, fo, selfed
+
+        def build_table(parent, focus, mo, fo, selfed):
+            tbl = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+            tbl.pack(side="top", anchor="n")
+            cols = [("Mother", mo), ("Father", fo)] if not selfed else [("Parent (selfed)", mo)]
+            cols = [("This plant", focus)] + cols          # this plant first, then its parents
+            ncol = 2 + len(cols)                       # trait, the plants, and the "?"
+            ICON = _uf(42)
+            tk.Label(tbl, text="", bg=CARD).grid(row=0, column=0)
+            tk.Label(tbl, text="Alleles", font=F(13, "bold"), bg=CARD, fg=RUST
+                     ).grid(row=0, column=1, columnspan=len(cols), pady=(8, 0))
+            tk.Label(tbl, text="Trait", font=F(13, "bold"), bg=CARD, fg=INK, anchor="w"
+                     ).grid(row=1, column=0, sticky="w", padx=(26, 8), pady=(0, 4))
+            for c, (name, obj) in enumerate(cols, start=1):
+                sub = name if obj is None or name == "This plant" else f"{name} #{getattr(obj, 'id', '?')}"
+                # (starts where the icons below start, as »Trait« does over
+                # the trait names: the cells' icons sit 8 px in)
+                tk.Label(tbl, text=sub, font=F(12, "bold"), bg=CARD, padx=0,
+                         fg=(INK if name == "This plant" else MUTED)
+                         ).grid(row=1, column=c, sticky="w", padx=(8, 12), pady=(0, 4))
+            phs = [pheno(o) if o is not None else {} for _, o in cols]
+            rows = {}
+            afont = F(15, "bold")
+            try:
+                fm = tkfont.Font(root=win, font=afont)
+            except Exception:
+                fm = None
+            for r, (tkey, label, loci, *_rest) in enumerate(self._GV_TRAITS, start=2):
+                cells = []
+                # (some room before the trait names, inside the row's colour)
+                lab = tk.Label(tbl, text=label, font=F(14, "bold"), bg=CARD, fg=INK, anchor="w",
+                               padx=26)
+                lab.grid(row=r, column=0, sticky="nsew", ipadx=4, ipady=5)
+                cells.append(lab)
+                for c, ((name, obj), ph_) in enumerate(zip(cols, phs), start=1):
+                    cell = tk.Frame(tbl, bg=CARD)
+                    cell.grid(row=r, column=c, sticky="nsew", ipadx=6, ipady=3)
+                    if obj is None:
+                        tk.Label(cell, text="\u2013", font=F(13), bg=CARD, fg=MUTED).pack(pady=8)
+                    else:
+                        slot = tk.Frame(cell, bg=CARD, width=ICON + _uf(4), height=ICON + _uf(4))
+                        slot.pack(side="left", padx=(8, 6))
+                        slot.pack_propagate(False)
+                        img = trait_icon(tkey, ph_.get(tkey, ""), ph_, ICON)
+                        if known(obj, tkey):
+                            tk.Label(slot, image=img, bg=CARD).pack(expand=True) if img else None
+                        else:
+                            q = tk.Label(slot, text="?", font=F(20, "bold"), bg=CARD, fg="#888888")
+                            q.pack(expand=True)
+                            q._reveal_img = img        # (shown in place on Reveal)
+                        # the alleles sit in a slot as wide as their real text,
+                        # so revealing them moves nothing
+                        real = allele_text(obj, loci)
+                        try:
+                            aw = max(fm.measure(real), fm.measure("\u2022\u2022\u2022")) + _uf(8)
+                            ah = fm.metrics("linespace") + _uf(4)
+                        except Exception:
+                            aw, ah = _uf(150), _uf(28)
+                        aslot = tk.Frame(cell, bg=CARD, width=aw, height=ah)
+                        aslot.pack(side="left", padx=(0, 10))
+                        aslot.pack_propagate(False)
+                        al = tk.Label(aslot, text=(real if revealed() else "\u2022\u2022\u2022"),
+                                      font=afont, bg=CARD,
+                                      fg=(INK if name == "This plant" else "#4A3A28"), anchor="w")
+                        al.pack(fill="both", expand=True)
+                        al._real = real
+                    cells.append(cell)
+                # the "?" that opens this trait's page
+                qb = tk.Label(tbl, text="?", font=F(13, "bold"), bg=ACCENT, fg="white", width=2,
+                              cursor="hand2")
+                qb.grid(row=r, column=ncol - 1, padx=(4, 12))
+                qb.bind("<Button-1>", lambda e, k=tkey: open_detail(k))
+                qb._is_q = True
+                cells.append(qb)
+                sep = tk.Frame(tbl, bg=LINE, height=1)
+                sep.grid(row=r, column=0, columnspan=ncol, sticky="sew")
+                cells.append(sep)
+                for w in cells[:-2]:
+                    for x in [w] + list(w.winfo_children()) + [g for ch in w.winfo_children()
+                                                               for g in ch.winfo_children()]:
+                        try:
+                            x.bind("<Button-1>", lambda e, k=tkey: pick_row(k))
+                            x.configure(cursor="hand2")
+                        except Exception:
+                            pass
+                rows[tkey] = cells
+            last = len(self._GV_TRAITS) + 2
+            # the legend; its »?« looks like the one that appears on a trait
+            legend = tk.Frame(tbl, bg=CARD)
+            for txt in ("Capital letter: dominant allele (e.g. A) \u00B7 small letter: "
+                        "recessive (e.g. a).   Click a trait, then its", None,
+                        "to read about it."):
+                if txt is None:
+                    tk.Label(legend, text="?", font=F(11, "bold"), bg=ACCENT, fg="white",
+                             width=2).pack(side="left", padx=5)
+                    continue
+                tk.Label(legend, text=txt, font=F(12, "italic"), bg=CARD, fg=MUTED
+                         ).pack(side="left")
+            legend._keep_bg = True
+            legend.grid(row=last, column=0, columnspan=ncol, sticky="w", padx=26, pady=(10, 10))
+            # the trait's page: inside the table, right under its row
+            detail = tk.Frame(tbl, bg=CARD)
+            st["_detail_grid"] = dict(row=last + 1, column=0, columnspan=ncol, sticky="nsew",
+                                      padx=(26, 18), pady=(10, 12))
+            st["_rows"], st["_legend"], st["_tbl"] = rows, legend, tbl
+            st["_detail"] = detail
+            return tbl
+
+        def _q_of(k):
+            return next((w for w in st.get("_rows", {}).get(k, []) if getattr(w, "_is_q", False)),
+                        None)
+
+        def pick_row(tkey):
+            """A click on a trait: it is marked and its »?« appears (the
+            others' are hidden)."""
+            if st.get("mode") == "detail":
+                return
+            st["picked"] = tkey
+            st["trait"] = tkey
+            for k, cells in st.get("_rows", {}).items():
+                for w in cells[:-2]:
+                    paint(w, SEL if k == tkey else CARD)
+                q = _q_of(k)
+                if q is not None:
+                    if k == tkey:
+                        q.grid()
+                    else:
+                        q.grid_remove()
+
+        def paint(w, bg):
+            try:
+                if not getattr(w, "_keep_bg", False):
+                    w.configure(bg=bg)
+                for ch in w.winfo_children():
+                    paint(ch, bg)
+            except Exception:
+                pass
+
+        def open_detail(tkey):
+            """One trait on its own: the other rows step aside and the room
+            below holds »About the gene« / »Punnett square«."""
+            st["trait"] = tkey
+            st["mode"] = "detail"
+            st["picked"] = tkey
+            for k, cells in st.get("_rows", {}).items():
+                for w in cells:
+                    if k == tkey and not getattr(w, "_is_q", False):
+                        w.grid()
+                    else:
+                        w.grid_remove()
+                for w in cells[:-2]:
+                    paint(w, SEL if k == tkey else CARD)
+            st["_legend"].grid_remove()
+            db = st["_detail"]
+            db.grid(**st["_detail_grid"])
+            build_detail(db, *st["_dargs"])
+            self._gv_note_read(tkey)          # (all seven read: an achievement)
+
+        def close_detail():
+            st["mode"] = "list"
+            st["picked"] = None
+            for k, cells in st.get("_rows", {}).items():
+                for w in cells:
+                    if getattr(w, "_is_q", False):
+                        w.grid_remove()
+                    else:
+                        w.grid()
+                for w in cells[:-2]:
+                    paint(w, CARD)
+            st["_legend"].grid()
+            st["_detail"].grid_remove()
+            st["_pbox"] = None
+
+        # ---- the detail panel ----------------------------------------------
+        PASTEL = ["#F6C8C2", "#F8DDB0", "#F3EAA8", "#CDE8B5", "#BFE3E0", "#C9D4F2", "#E2CDEE"]
+        EDGE = ["#C98F86", "#C9A46E", "#BFAE5C", "#8FB878", "#7FB2AE", "#8E9CC8", "#A98BBF"]
+        PW = {"w": _uf(900)}            # the detail area's width (= the table's)
+
+        def chrom_strip(parent, loci):
+            """Each gene's chromosome, drawn to scale, with the gene marked."""
+            loc_info = {g: (c, mb) for (c, mb, g, *_r) in self._MENDEL_LOCI}
+            items = [(g,) + loc_info[g] for g in loci if g in loc_info]
+            if not items:
+                return
+            h_one = _uf(30)
+            cv = tk.Canvas(parent, width=PW['w'] * 0.44, height=h_one * len(items) + _uf(4), bg=CARD,
+                           highlightthickness=0)
+            cv.pack(anchor="w", pady=(2, 6))
+            x0, wmax = _uf(56), PW['w'] * 0.44 - _uf(70)
+            for i, (gene, chrom, mb) in enumerate(items):
+                length, cen, lg = self._CHROMS[chrom]
+                w = wmax * length / 650.0
+                y = _uf(6) + i * h_one + _uf(9)
+                hh = _uf(8)
+                cv.create_text(x0 - _uf(8), y, text=f"Chr {chrom}", anchor="e", font=F(9, "bold"),
+                               fill=INK)
+                self._draw_chromosome(cv, x0, x0 + w, y, 2 * hh, cen, PASTEL[chrom - 1],
+                                      EDGE[chrom - 1], vertical=False, bands=True, width=1)
+                gx = x0 + w * mb / length
+                r = _uf(5)
+                cv.create_oval(gx - r, y - r, gx + r, y + r, fill=RUST, outline="white", width=2)
+                cv.create_text(gx, y + hh + _uf(1), text=gene, anchor="n", font=F(9, "bold italic"),
+                               fill=INK)
+            cv.configure(height=_uf(6) + len(items) * h_one + _uf(10))
+
+        def gametes(geno, loci):
+            out = [()]
+            for loc in loci:
+                pair = geno.get(loc)
+                if not pair:
+                    return None
+                out = [g + (a,) for g in out for a in pair]
+            return out
+
+        def punnett(parent, tkey, loci, focus, mo, fo, selfed, as_revealed=False):
+            m_id = getattr(mo, "id", "?") if mo is not None else "?"
+            f_id = getattr(fo if not selfed else mo, "id", "?") if (fo or mo) is not None else "?"
+            tk.Label(parent, text=(f"Plant #{m_id} selfed" if selfed else
+                                   f"Mother #{m_id}  \u00D7  Father #{f_id}"),
+                     font=F(13, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x", pady=(2, 6))
+            if not (revealed() or as_revealed):
+                tk.Label(parent, text="Reveal the genotype to see which allele combinations "
+                                      "the parents' cross can give.", font=F(12, "italic"), bg=CARD,
+                         fg=MUTED, wraplength=PW['w'], justify="left", anchor="w").pack(fill="x")
+                return
+            if selfed:
+                fo = mo
+            gm = gametes(getattr(mo, "genotype", None) or {}, loci) if mo is not None else None
+            gf = gametes(getattr(fo, "genotype", None) or {}, loci) if fo is not None else None
+            if not gm or not gf:
+                tk.Label(parent, text=("A starter seed: there is no cross to show."
+                                       if mo is None and fo is None else
+                                       "The parents' alleles are not known."),
+                         font=F(10, "italic"), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+                return
+            mine = allele_text(focus, loci)
+            grid_ = tk.Frame(parent, bg=LINE)
+            grid_.pack(anchor="w", pady=(2, 4))
+            cw = _uf(80 if len(loci) == 1 else 72)
+            tk.Label(grid_, text="♀ \\ ♂", font=F(9), bg=CARD, fg=MUTED, width=6
+                     ).grid(row=0, column=0, sticky="nsew", padx=1, pady=1)
+            for j, g in enumerate(gf, start=1):
+                tk.Label(grid_, text=" ".join(g), font=F(13 if len(loci) == 1 else 11, "bold"), bg=CARD,
+                         fg=INK).grid(row=0, column=j, sticky="nsew", padx=1, pady=1)
+            counts = {}
+            for i, a in enumerate(gm, start=1):
+                tk.Label(grid_, text=" ".join(a), font=F(13 if len(loci) == 1 else 11, "bold"), bg=CARD,
+                         fg=INK, width=6).grid(row=i, column=0, sticky="nsew", padx=1, pady=1)
+                for j, b in enumerate(gf, start=1):
+                    child = {loc: tidy(a[k], b[k], loc) for k, loc in enumerate(loci)}
+                    look = phenotype_from_genotype(child).get(tkey, "?")
+                    counts[look] = counts.get(look, 0) + 1
+                    txt = "  ".join(f"{p[0]}/{p[1]}" for p in child.values())
+                    is_mine = "  ".join(f"{p[0]}/{p[1]}" for p in child.values()) == mine
+                    dom = look == self._GV_TRAITS_DOM.get(tkey)
+                    fs = 13 if len(loci) == 1 else 10
+                    cell = tk.Label(grid_, text=txt, font=F(fs, "bold" if is_mine else ""),
+                                    bg=(DOM_BG if dom else REC_BG), fg=INK,
+                                    width=(7 if len(loci) == 1 else 0), padx=3, pady=2,
+                                    highlightthickness=(2 if is_mine else 0),
+                                    highlightbackground=RUST)
+                    cell.grid(row=i, column=j, sticky="nsew", padx=1, pady=1)
+            # the expected ratio, in lowest terms
+            from math import gcd
+            from functools import reduce
+            order = sorted(counts, key=lambda k: -counts[k])
+            g_ = reduce(gcd, counts.values())
+            if len(order) == 1:
+                ratio = f"all {order[0]}"
+            else:
+                ratio = " : ".join(f"{counts[k] // g_} {k}" for k in order)
+            tk.Label(parent, text=f"Expected among the offspring:  {ratio}", font=F(13, "bold"),
+                     bg=CARD, fg=INK, anchor="w").pack(fill="x")
+            tk.Label(parent, text="Green cells: the dominant look; framed: this plant's alleles.",
+                     font=F(11, "italic"), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+
+        def mendel_seed_coat():
+            """What Mendel really scored for this gene: the seed-coat colour."""
+            pop = tk.Toplevel(win)
+            pop.title("Mendel's third trait")
+            pop.transient(win)
+            pop.withdraw()
+            pop.configure(bg=CARD)
+            outer = tk.Frame(pop, bg=CARD, padx=18, pady=14)
+            outer.pack(fill="both", expand=True)
+            tk.Label(outer, text="Flower colour \u2014 or seed-coat colour?", font=F(14, "bold"),
+                     bg=CARD, fg=RUST, anchor="w").pack(fill="x", pady=(0, 8))
+            paras = [
+                "Flower colour is not one of the seven characters in Mendel's paper. His third "
+                "character was the colour of the seed coat: either white, or grey, grey-brown or "
+                "leather-brown, with or without violet spots.",
+                "He noticed that the two always go together: a white seed coat always came with "
+                "white flowers, while plants with a coloured seed coat had violet standards, "
+                "purple wings and a reddish tinge in the leaf axils.",
+                "Today we know why. One gene, A, switches on the purple pigments (anthocyanins) in "
+                "the flower, the seed coat and the leaf axils alike. In this game you see the "
+                "flowers, so the trait is called flower colour here.",
+                "One more detail: the seed coat belongs to the mother plant, so its colour shows "
+                "the genotype of the plant that bore the seed, not of the young plant inside it.",
+                "In his second generation Mendel counted 929 plants: 705 with violet-red flowers "
+                "and 224 with white ones, a ratio of 3.15 to 1.",
+            ]
+            for t_ in paras:
+                tk.Label(outer, text=t_, font=F(11), bg=CARD, fg=INK, wraplength=_uf(520),
+                         justify="left", anchor="w").pack(fill="x", pady=(0, 7))
+            tk.Label(outer, text="Mendel, Versuche \u00FCber Pflanzen-Hybriden (1866), "
+                                 "\u00A72 and the third experiment.",
+                     font=F(9, "italic"), bg=CARD, fg=MUTED, anchor="w").pack(fill="x", pady=(2, 0))
+            try:
+                self._popup_close_bar(outer, pop)
+                self._fit_popup_to_content(pop, win)
+            except Exception:
+                pop.deiconify()
+
+        def build_detail(box, focus, mo, fo, selfed, as_revealed=False, view=None):
+            """The chosen trait: »About the gene« or »Punnett square«, one at a
+            time (switched like the inspection window's sections), with the
+            way back to all seven traits."""
+            for ch in box.winfo_children():
+                ch.destroy()
+            view = view or st.get("view", "about")
+            measuring = view != st.get("view", "about") or as_revealed
+            t = next(x for x in self._GV_TRAITS if x[0] == st["trait"])
+            tkey, label, loci, short, long_, summary = t
+            chroms = sorted({c for (c, mb, g, *_r) in self._MENDEL_LOCI if g in loci})
+            W_ = PW["w"]
+            bar = tk.Frame(box, bg=CARD)
+            bar.pack(fill="x", pady=(0, 10))
+            back = tk.Label(bar, text="\u25C0  All traits", font=F(12, "bold"), padx=12, pady=4,
+                            bg="#e8e0cf", fg="#3b2a1a", cursor="hand2")
+            back.pack(side="left", padx=(0, 18))
+            back.bind("<Button-1>", lambda e: close_detail())
+            for key, text in (("about", "About the gene"), ("punnett", "Punnett square")):
+                on = key == view
+                b_ = tk.Label(bar, text=text, font=F(12, "bold"), padx=12, pady=4, cursor="hand2",
+                              bg=("#8a7a52" if on else "#e8e0cf"), fg=("white" if on else "#3b2a1a"))
+                b_.pack(side="left", padx=(0, 6))
+                if not on:
+                    b_.bind("<Button-1>", lambda e, k=key: switch_view(k))
+            genes = " and ".join(loci)
+            where = " and ".join(str(c) for c in chroms)
+            tk.Label(bar, text=(f"gene{'s' if len(loci) > 1 else ''} {genes}  \u00B7  "
+                                f"chromosome{'s' if len(chroms) > 1 else ''} {where}"),
+                     font=F(11, "italic"), bg=CARD, fg=MUTED).pack(side="right")
+            if view == "punnett":
+                pbox = tk.Frame(box, bg=CARD)
+                pbox.pack(fill="x")
+                punnett(pbox, tkey, loci, focus, mo, fo, selfed, as_revealed)
+                if not measuring:
+                    st["_pbox"] = pbox
+                    st["_pargs"] = (tkey, loci, focus, mo, fo, selfed)
+                return
+            if not measuring:
+                st["_pbox"] = None
+            two = tk.Frame(box, bg=CARD)
+            two.pack(fill="x")
+            left = tk.Frame(two, bg=CARD)
+            left.pack(side="left", anchor="n")
+            right = tk.Frame(two, bg=CARD)
+            right.pack(side="left", anchor="n", padx=(_uf(24), 0))
+            tk.Label(left, text=long_, font=F(13), bg=CARD, fg=INK, wraplength=int(W_ * 0.50),
+                     justify="left", anchor="w").pack(fill="x")
+            if tkey == "flower_color":
+                b_ = tk.Label(left, text="Mendel's own trait: the seed coat  \u203A", font=F(12, "bold"),
+                              bg="#EFE6CF", fg=RUST, padx=10, pady=4, cursor="hand2")
+                b_.pack(anchor="w", pady=(10, 0))
+                b_.bind("<Button-1>", lambda e: mendel_seed_coat())
+            sm = tk.Frame(right, bg=CARD)
+            sm.pack(fill="x", pady=(0, 8))
+            for r, (gt, outcome, value) in enumerate(summary):
+                img = trait_icon(tkey, value, {}, _uf(34))
+                if img is not None:
+                    tk.Label(sm, image=img, bg=CARD).grid(row=r, column=0, padx=(0, 10), pady=2)
+                tk.Label(sm, text=gt, font=F(13, "bold"), bg=CARD, fg=INK, anchor="w"
+                         ).grid(row=r, column=1, sticky="w")
+                tk.Label(sm, text=f"\u2192  {outcome}", font=F(13), bg=CARD, fg=INK, anchor="w"
+                         ).grid(row=r, column=2, sticky="w", padx=(10, 0))
+            chrom_strip(right, loci)
+            for (g1, g2), txt in self._LINKS.items():
+                if g1 in loci or g2 in loci:
+                    tk.Label(right, text=txt, font=F(11, "italic"), bg=CARD, fg=MUTED,
+                             wraplength=int(W_ * 0.44), justify="left", anchor="w").pack(fill="x")
+
+        def switch_view(key):
+            st["view"] = key
+            if st.get("mode") == "detail" and st["focus"] is not None:
+                build_detail(st["_detail"], *st["_dargs"])
+
+        # ---- (re)building the page ---------------------------------------
+        detail_box = None
+
+        def render():
+            nonlocal detail_box
+            for ch in page.winfo_children():
+                ch.destroy()
+            focus = st["focus"]
+            try:
+                nb.tab(page, text=(f"Plant #{getattr(focus, 'id', '?')}" if focus is not None
+                                   else "Genotype"))
+            except Exception:
+                pass
+            inner = tk.Frame(page, bg=BG)
+            inner.pack(fill="both", expand=True, padx=14, pady=10)
+            if focus is None:
+                tk.Label(inner, text="No plant selected.", font=F(12, "italic"), bg=BG, fg=MUTED
+                         ).pack(padx=14, pady=14, anchor="w")
+                return
+            mo, fo, selfed = build_family(inner, focus)
+            body = tk.Frame(inner, bg=BG)
+            body.pack(fill="both", expand=True)
+            tbl = build_table(body, focus, mo, fo, selfed)
+            detail_box = st["_detail"]
+            st["_dargs"] = (focus, mo, fo, selfed)
+            # the room needed: all seven rows, or one row and the tallest page
+            body.update_idletasks()
+            # the columns keep their widths when only one row is shown
+            try:
+                ncols_, nrows_ = tbl.grid_size()
+                for c_ in range(ncols_):
+                    tbl.grid_columnconfigure(c_, minsize=tbl.grid_bbox(c_, 0, c_, nrows_ - 1)[2])
+            except Exception:
+                pass
+            tw = tbl.winfo_reqwidth()
+            PW["w"] = tw - 44                        # (the page lies inside the table)
+            h_list = tbl.winfo_reqheight()
+            try:
+                bb = tbl.grid_bbox(0, 0, 0, 2)          # the two heading rows and one trait row
+                h_one = bb[3] + _uf(4)
+            except Exception:
+                h_one = h_list // 3
+            keep, hmax = st["trait"], 0
+            meas = tk.Frame(body, bg=BG)                # never shown
+            for t_ in self._GV_TRAITS:
+                st["trait"] = t_[0]
+                for v_ in ("about", "punnett"):
+                    build_detail(meas, focus, mo, fo, selfed, as_revealed=(v_ == "punnett"), view=v_)
+                    meas.update_idletasks()
+                    hmax = max(hmax, meas.winfo_reqheight())
+            meas.destroy()
+            st["trait"] = keep
+            body.configure(width=tw, height=max(h_list, h_one + _uf(30) + hmax))
+            body.pack_propagate(False)
+            # the »?« appear only for the trait clicked
+            for k_ in st["_rows"]:
+                q_ = _q_of(k_)
+                if q_ is not None:
+                    q_.grid_remove()
+            if st.get("mode") == "detail":
+                open_detail(st["trait"])
+            elif st.get("picked"):
+                pick_row(st["picked"])
+            st["sig"] = signature()
+
+        def signature():
+            """What the page shows that can change while it is open."""
+            focus = st["focus"]
+            m, f, _s = parents_of(focus)
+            out = [revealed()]
+            for o in (focus, lineage_obj(m), lineage_obj(f)):
+                rt = getattr(o, "revealed_traits", None) if o is not None else None
+                out.append(tuple(sorted(rt)) if rt is not None else None)
+            return tuple(out)
+
+        def poll():
             try:
                 if not win.winfo_exists():
                     return
             except Exception:
                 return
-
-            def _walk(widget):
-                if hasattr(widget, "_icon_real") and not widget.cget("image"):
-                    try:
-                        if _icon_unlocked(widget._plant_ref, widget._trait_key):
-                            widget.config(image=widget._icon_real, text="")
-                            widget.image = widget._icon_real
-                    except Exception:
-                        pass
-                try:
-                    for child in widget.winfo_children():
-                        _walk(child)
-                except Exception:
-                    pass
-            _walk(win)
             try:
-                win.after(1000, _poll_icon_unlocks)
+                if st["focus"] is not None and signature() != st["sig"]:
+                    render()
             except Exception:
-                pass
-
-        win.after(1000, _poll_icon_unlocks)
-
-        def _open_history_archiveonly():
-
-            # Archive Browser: ensure archive is populated, then open
-            idx_now = getattr(self, "selected_index", None)
-            _plant = None
-            if idx_now is not None:
-                try:
-                    pass
-                    _plant = self.tiles[idx_now].plant
-                except Exception:
-                    _plant = None
-            if _plant is None:
-                _plant = getattr(self, "selected_plant", None)
-            _pid = getattr(_plant, "id", None) if _plant is not None else None
-
-            # Pre-seed archive (force where supported) for the freshest view
-            try:
-                self._seed_archive_safe()
-            except Exception:
-                pass
-
-            # Prefer the dedicated browser, else fall back to History viewer in archive-only mode
-            self.open_history_archive_browser(self.root, default_pid=_pid)
-            
-        # Not offered inside the tutorial until part 5 (only the "?"
-        # explanations stay).
-        if self._tie_allowed():
-            btn = tk.Button(
-                toolbar,
-                text="  Reveal Genotype  ",
-                command=_reveal_alleles,
-                **self.button_style,
-            )
-            self._apply_hover(btn)
-            btn.pack(side="left", padx=(0,6))
-            self._gv_reveal_btn = btn          # the tutorial lets it glow
-            btn = tk.Button(
-                toolbar,
-                text=" TIE ",
-                command=_open_history_archiveonly,
-                **self.button_style,
-            )
-            self._apply_hover(btn)
-            btn.pack(side="left", padx=(6,0))
-
-        logging.debug("[Genetics] Buttons created: Trait Inheritance Explorer")
-
-        def _allele_str(geno, loci):
-            """
-            For a single locus (e.g. ['A']) return strings like 'A/A', 'A/a', 'a/a',
-            i.e. only the alleles, no extra leading 'A '. For multiple loci we keep
-            the locus label for clarity (e.g. 'P: P/p; V: V/v').
-            """
-            parts = []
-            single = (len(loci) == 1)
-            for loc in loci:
-                pair = geno.get(loc, ('?','?'))
-                a1 = pair[0] if len(pair) > 0 else '?'
-                a2 = pair[1] if len(pair) > 1 else '?'
-                if single:
-                    # Just show A/a, A/A, a/a …
-                    parts.append(f"{a1}/{a2}")
-                else:
-                    # For combined rows (P/V + Gp) keep locus labels
-                    parts.append(f"{loc}: {a1}/{a2}")
-            return "; ".join(parts)
-
-        # Plant whose table is currently being built (set by _fill_tab) —
-        # lets _table_row decide per trait whether its icon is already
-        # discovered (see the "?" placeholder logic in _table_row).
-        _row_plant = [None]
-        _TRAIT_KEY_BY_LABEL = {
-            "Flower color": "flower_color", "Plant height": "plant_height",
-            "Pod shape": "pod_shape", "Pod color": "pod_color",
-            "Seed shape": "seed_shape", "Flower position": "flower_position",
-        }
-
-        def _icon_unlocked(plant_obj, trait_key):
-            """True if this trait's icon may be shown: genotype already
-            revealed, no discovery tracking on the object (e.g. a parent
-            snapshot), no trait key (seed color = the planted seed, always
-            known), or the plant has discovered it by its current stage."""
-            if getattr(self, "_genotype_revealed", False):
-                return True
-            if trait_key is None or plant_obj is None:
-                return True
-            rt = getattr(plant_obj, "revealed_traits", None)
-            if rt is None:
-                return True
-            return trait_key in rt
-
-        def _table_row(tbl, r, trait_label, icon_path, chrom_text, allele_text, why, icon_img=None):
-            cell = tk.Frame(tbl)
-            cell.grid(row=r, column=0, padx=(6,6), pady=(2,0), sticky="w")
-            tk.Label(cell, text=trait_label, font=("Segoe UI", 12, "bold")).pack(side="left", padx=(0,6))
-            # icon_img lets a caller pass an already-loaded PhotoImage
-            # directly (e.g. the greyscaled Pod shape icon below) instead
-            # of a file path for safe_image_scaled to load — used when
-            # the icon needed isn't just "this file, scaled" but the
-            # result of some other processing first.
-            # Native size (1, 1) — was (2, 2), which safe_image_scaled
-            # treats as shrink-by-2, making every other row's icon half
-            # the size of Pod shape's (which loads at its own native
-            # size via _greyscale_icon_from_path's sx=sy=1 default).
-            # Matched here so every row's icon is the same size.
-            img = icon_img if icon_img is not None else safe_image_scaled(icon_path, 1, 1)
-            # Fixed-size slot so swapping "?" for the real icon never
-            # shifts the table layout.
-            try:
-                _iw, _ih = max(img.width(), 24), max(img.height(), 24)
-            except Exception:
-                _iw, _ih = 32, 32
-            icon_slot = tk.Frame(cell, width=_iw, height=_ih)
-            icon_slot.pack_propagate(False)
-            icon_slot.pack(side="left")
-            icon_lbl = tk.Label(icon_slot)
-            icon_lbl.pack(expand=True)
-            icon_lbl._icon_real = img
-            _tkey = _TRAIT_KEY_BY_LABEL.get(trait_label)
-            icon_lbl._trait_key = _tkey
-            icon_lbl._plant_ref = _row_plant[0]
-            if _icon_unlocked(_row_plant[0], _tkey):
-                icon_lbl.config(image=img); icon_lbl.image = img
-            else:
-                # as large as in the TIE: ~70 % of the icon's height (pixels)
-                icon_lbl.config(image="", text="?", fg="#888888",
-                                font=("Segoe UI", -max(18, int(_ih * 0.72)), "bold"))
-
-            # Chromosome column (new)
-            chrom_lbl = tk.Label(tbl, text=str(chrom_text or ""), font=("Segoe UI", 12))
-            chrom_lbl.grid(row=r, column=1, sticky="w", padx=6)
-
-            # Alleles are stored but initially hidden; they will be
-            # revealed by a button — UNLESS reveal was already used
-            # earlier in this session (self._genotype_revealed, a
-            # persistent app-level flag, not per-plant), in which case
-            # every subsequently-opened Genotype Viewer — for any plant —
-            # starts already revealed too, matching the once-you've-seen-
-            # it-you've-seen-it framing the reveal button itself implies,
-            # rather than having to press Reveal again per plant.
-            _already_revealed = bool(getattr(self, "_genotype_revealed", False))
-            alle = tk.Label(
-                tbl,
-                text=(allele_text if _already_revealed else "•••"),
-                font=("Segoe UI", 12, "bold")
-            )
-            alle._allele_real = allele_text  # stash the true text here
-            alle.grid(row=r, column=2, sticky="w", padx=6)
-
-            # Only create a text label in the "Why" column if we actually have text.
-            if why:
-                why_lbl = tk.Label(tbl, text=why, font=("Segoe UI", 12))
-                why_lbl.grid(row=r, column=3, sticky="w", padx=6)
-                _attach_tooltip(why_lbl, why)
-
-            sep = tk.Frame(tbl, height=1, bg="#DDDDDD")
-            sep.grid(row=r+1, column=0, columnspan=5, sticky="ew", padx=6, pady=(2,2))
-            return r+2
-
-        def _tab_meta(frame, plant_obj):
-            try:
-                if not plant_obj:
-                    return
-                pid = getattr(plant_obj, "id", "?")
-                gen = getattr(plant_obj, "generation", "?")
-                m = getattr(plant_obj, "mother_id", None)
-                f = getattr(plant_obj, "father_id", None)
-                
-                                # fallback to ancestry for mother if missing
-                if m is None:
-                    anc = list(getattr(plant_obj, 'ancestry', []) or [])
-                    if anc:
-                        m = anc[-1]
-                if f is None:
-                    panc = list(getattr(plant_obj, 'paternal_ancestry', []) or [])
-                    if panc:
-                        f = panc[-1]
-
-                # Starter (F0) plants get ancestry=[self.id] /
-                # paternal_ancestry=[self.id] as a self-referential lineage
-                # placeholder (see plant.py) — not an actual parent. The
-                # fallback above picks that up as if it were real, showing
-                # a plant as its own [selfed] parent. A plant is never
-                # actually its own parent, so treat that case as "unknown"
-                # instead, regardless of generation.
-                try:
-                    if m is not None and str(m) == str(pid):
-                        m = None
-                    if f is not None and str(f) == str(pid):
-                        f = None
-                except Exception:
-                    pass
-
-                id_gen_text = f"Plant #{pid} - Generation: {gen}"
-                row = tk.Frame(frame)
-                row.pack(anchor="w", padx=8, pady=(4, 6))
-                tk.Label(row, text=id_gen_text, font=("Segoe UI", 13, "bold")).pack(side="left")
-
-                if m is None and f is None:
-                    # No known parents at all (starter seed) — nothing to
-                    # show, rather than inventing/mislabeling one.
-                    return
-
-                badges = []
-                if getattr(plant_obj, "selfed", False) or (m is not None and f is not None and m == f):
-                    badges.append("selfed")
-                parents_text = (f"    Parents: mother #{m if m is not None else '?'}  "
-                                f"|  father #{f if f is not None else '?'}")
-                if badges:
-                    parents_text += "   [" + ", ".join(badges) + "]"
-                tk.Label(row, text=parents_text, font=("Segoe UI", 12, "italic")).pack(side="left")
-            except Exception:
-                pass
-
-        def _legend_genetics(parent):
-
-            # Legend removed in Genetics window
-
-            pass
-
-
-        def _fill_tab(frame, plant_obj, label_hint):
-            if plant_obj is None:
-                tk.Label(
-                    frame,
-                    text=f"{label_hint}: unknown...",
-                    font=("Segoe UI", 12, "italic")
-                ).pack(anchor="w", padx=8, pady=6)
-                return
-
-            _row_plant[0] = plant_obj
-            geno = getattr(plant_obj, "genotype", None) or {}
-            ph = phenotype_from_genotype(geno) if geno else dict(getattr(plant_obj, "traits", {}))
-
-            tbl = tk.Frame(frame)
-            tbl.pack(fill="x", expand=True)
-
-            for c in (0, 1, 2, 3, 4):
-                tbl.grid_columnconfigure(c, weight=(0 if c == 0 else 1))
-
-            tk.Label(tbl, text="Trait",       font=("Segoe UI", 12, "bold")).grid(row=0, column=0, sticky="w", padx=6)
-            tk.Label(tbl, text="Chr.", font=("Segoe UI", 12, "bold")).grid(row=0, column=1, sticky="w", padx=6)
-            tk.Label(tbl, text="Alleles",     font=("Segoe UI", 12, "bold")).grid(row=0, column=2, sticky="w", padx=6)
-
-            # "How it works" — a real button now, not a plain header
-            # label: the short explanation sentence (columns 3) and each
-            # row's own "?" button (column 4, for the full popup detail)
-            # both start hidden, and clicking this reveals both together
-            # for every trait row in THIS table (this tab's own plant —
-            # each tab's header controls only its own table, no shared
-            # window-level state needed).
-            #
-            # Widgets are tracked directly in _how_it_works_widgets (each
-            # lbl_xxx/btn_xxx pair appended to it right after creation,
-            # below) rather than rediscovered later via grid_slaves() —
-            # grid_remove() actually unmaps a widget from the grid
-            # manager's own tracking, so grid_slaves() no longer returns
-            # it afterward. Relying on grid_slaves() here meant the
-            # toggle could never find any of the hidden widgets again
-            # once they were hidden, since they're removed the instant
-            # they're created — the button had nothing left to reveal.
-            _how_it_works_expanded = [False]
-            _how_it_works_widgets = []
-
-            def _toggle_how_it_works_this_tab(_widgets=_how_it_works_widgets, _state=_how_it_works_expanded):
-                _state[0] = not _state[0]
-                for _w in _widgets:
-                    try:
-                        if _state[0]:
-                            _w.grid()
-                        else:
-                            _w.grid_remove()
-                    except Exception:
-                        pass
-                # Button reads "?" collapsed (matching the small per-row
-                # "?" buttons it's revealing), "How it works" once
-                # expanded — a small visual cue for what state it's in,
-                # not just a static label.
-                try:
-                    btn_how_header.configure(
-                        text=("Minimize" if _state[0] else "?"),
-                        font=(("Segoe UI", 12, "bold") if _state[0]
-                              else ("Segoe UI", 10, "bold")))
-                except Exception:
-                    pass
-                # Re-measure and resize the WINDOW (not just this table)
-                # now that a whole extra column's worth of content just
-                # appeared or disappeared — without this, the window kept
-                # whatever height/width it opened at (computed when
-                # everything was still hidden), so revealed content could
-                # end up visibly cramped/cut off rather than the window
-                # actually growing to fit it. Position also changes with
-                # it: expanding centers the window on screen (asked for
-                # explicitly — the slim/right-docked position stops
-                # making sense once it's showing the full explanatory
-                # width), collapsing back returns it to that same
-                # right-docked position the window opens at initially,
-                # for symmetry.
-                try:
-                    win.update_idletasks()
-                    req_w = win.winfo_reqwidth()
-                    req_h = win.winfo_reqheight()
-                    if req_w > 1 and req_h > 1:
-                        mult_w = 1.12 if _state[0] else 1.08
-                        w = int(req_w * mult_w)
-                        h = int(req_h * 1.0)
-                        screen_w = win.winfo_screenwidth()
-                        screen_h = win.winfo_screenheight()
-                        if _state[0]:
-                            x = max(0, (screen_w - w) // 2)
-                            y = max(0, (screen_h - h) // 2)
-                        else:
-                            x = max(0, screen_w - w - 24)
-                            y = 60
-                        win.geometry(f"{w}x{h}+{x}+{y}")
-                        # Re-centering can otherwise leave the window
-                        # sitting behind whatever else is on screen —
-                        # moving it doesn't automatically raise it, so
-                        # it needs an explicit lift() (and focus, so
-                        # keyboard/scroll input actually goes to it too)
-                        # to genuinely end up on top after the jump.
-                        win.lift()
-                        win.focus_force()
-                except Exception:
-                    pass
-
-            # Starts as a small "?" — same style as the per-row "?"
-            # buttons it reveals — rather than a bigger "How it works"
-            # label, so the collapsed state visually matches what it's
-            # about to turn into.
-            btn_how_header = self._make_flat_button(
-                tbl, "?", _toggle_how_it_works_this_tab,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            btn_how_header.grid(row=0, column=3, sticky="w", padx=6)
-
-            rowi = 1
-
-            # --------------------------------------------------------
-            # Seed shape (R)
-            # --------------------------------------------------------
-            sd_shape = ph.get("seed_shape", "")
-            icon_sd_shape = trait_icon_path("seed_shape", sd_shape)
-            alle_sd_shape = _allele_str(geno, ["R"])
-
-            base_row = rowi
-            rowi = _table_row(
-                tbl, rowi,
-                "Seed shape",
-                icon_sd_shape,
-                "3",  # Chromosome 3 (R locus)
-                alle_sd_shape,
-                ""
-            )
-
-            short_sd_shape = "Seed shape is controlled by R, which affects starch production."
-            expl_long_sd_shape = (
-                "The R gene controls how starch fills the developing seed. Plants with at least one "
-                "R allele (R/R or R/r) produce normal starch, giving round seeds. Plants with r/r "
-                "produce less starch, causing seeds to wrinkle when they dry."
-            )
-            summary_sd_shape = [
-                ("R/_", "round",    ("seed_shape", "round")),
-                ("r/r", "wrinkled", ("seed_shape", "wrinkled")),
-            ]
-
-            def _show_sdshape_expl():
-                popup = tk.Toplevel(win)
-                popup.title("Seed shape genetics")
-                popup.transient(win)
-                popup.withdraw()
-
-                outer = tk.Frame(popup, bd=2, relief="groove", padx=14, pady=14)
-                outer.pack(fill="both", expand=True)
-
-                tk.Label(
-                    outer,
-                    text=short_sd_shape,
-                    font=("Segoe UI", 12, "bold"),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 8))
-
-                tk.Label(
-                    outer,
-                    text=expl_long_sd_shape,
-                    font=("Segoe UI", 12),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 10))
-
-                tk.Label(
-                    outer, text="In short:", font=("Segoe UI", 12, "bold"),
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 4))
-                for geno_txt, pheno_txt, (trait_key, trait_val) in summary_sd_shape:
-                    self._popup_icon_summary_row(
-                        outer,
-                        trait_icon_path(trait_key, trait_val),
-                        f"{geno_txt}  →  {pheno_txt}",
-                    )
-
-                self._popup_close_bar(outer, popup)
-                self._fit_popup_to_content(popup, win)
-
-            lbl_sd_shape = tk.Label(
-                tbl,
-                text=short_sd_shape,
-                font=("Segoe UI", 12),
-                justify="left",
-                anchor="w",
-                wraplength=350,
-            )
-            lbl_sd_shape.grid(row=base_row, column=3, sticky="w", padx=6)
-            lbl_sd_shape.grid_remove()
-            _how_it_works_widgets.append(lbl_sd_shape)
-
-            btn_sdshape = self._make_flat_button(
-                tbl, "?", _show_sdshape_expl,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            btn_sdshape.grid(row=base_row, column=4, sticky="w", padx=6)
-            btn_sdshape.grid_remove()
-            _how_it_works_widgets.append(btn_sdshape)
-
-            # --------------------------------------------------------
-            # Seed color (I)
-            # --------------------------------------------------------
-            sd_color = ph.get("seed_color", "")
-            icon_sd_color = trait_icon_path("seed_color", sd_color)
-            alle_sd_color = _allele_str(geno, ["I"])
-
-            base_row = rowi
-            rowi = _table_row(
-                tbl, rowi,
-                "Seed color",
-                icon_sd_color,
-                "2",  # Chromosome 2 (I locus)
-                alle_sd_color,
-                ""
-            )
-
-            short_sd_color = "Seed color is regulated by I, which controls chlorophyll breakdown."
-            expl_long_sd_color = (
-                "The I gene determines how much chlorophyll remains in the seed as it matures. "
-                "Plants with at least one I allele (I/I or I/i) break down chlorophyll and turn yellow. "
-                "Seeds with the recessive genotype i/i retain chlorophyll and stay green."
-            )
-            summary_sd_color = [
-                ("I/_", "yellow", ("seed_color", "yellow")),
-                ("i/i", "green",  ("seed_color", "green")),
-            ]
-
-            def _show_sdcolor_expl():
-                popup = tk.Toplevel(win)
-                popup.title("Seed color genetics")
-                popup.transient(win)
-                popup.withdraw()
-
-                outer = tk.Frame(popup, bd=2, relief="groove", padx=14, pady=14)
-                outer.pack(fill="both", expand=True)
-
-                tk.Label(
-                    outer,
-                    text=short_sd_color,
-                    font=("Segoe UI", 12, "bold"),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 8))
-
-                tk.Label(
-                    outer,
-                    text=expl_long_sd_color,
-                    font=("Segoe UI", 12),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 10))
-
-                tk.Label(
-                    outer, text="In short:", font=("Segoe UI", 12, "bold"),
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 4))
-                for geno_txt, pheno_txt, (trait_key, trait_val) in summary_sd_color:
-                    self._popup_icon_summary_row(
-                        outer,
-                        trait_icon_path(trait_key, trait_val),
-                        f"{geno_txt}  →  {pheno_txt}",
-                    )
-
-                self._popup_close_bar(outer, popup)
-                self._fit_popup_to_content(popup, win)
-
-            lbl_sd_color = tk.Label(
-                tbl,
-                text=short_sd_color,
-                font=("Segoe UI", 12),
-                justify="left",
-                anchor="w",
-                wraplength=350,
-            )
-            lbl_sd_color.grid(row=base_row, column=3, sticky="w", padx=6)
-            lbl_sd_color.grid_remove()
-            _how_it_works_widgets.append(lbl_sd_color)
-
-            btn_sdcolor = self._make_flat_button(
-                tbl, "?", _show_sdcolor_expl,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            btn_sdcolor.grid(row=base_row, column=4, sticky="w", padx=6)
-            btn_sdcolor.grid_remove()
-            _how_it_works_widgets.append(btn_sdcolor)
-
-            # --------------------------------------------------------
-            # Flower color (A)
-            # --------------------------------------------------------
-            fc = ph.get("flower_color", "")
-            icon_fc = trait_icon_path("flower_color", fc)
-            alle_fc = _allele_str(geno, ["A"])
-
-            base_row = rowi
-            rowi = _table_row(
-                tbl, rowi,
-                "Flower color",
-                icon_fc,
-                "6",  # Chromosome 6 (A locus)
-                alle_fc,
-                ""  # leave explanation empty; we place our own
-            )
-
-            short_fc = "Flower color depends on anthocyanin production controlled by A."
-            expl_long_fc = (
-                "The A gene controls the plant’s ability to make anthocyanin pigment. Plants with "
-                "at least one A allele (A/A or A/a) produce purple flowers. Plants with the recessive "
-                "genotype a/a cannot produce anthocyanin and therefore have white flowers."
-            )
-            # (genotype shorthand, phenotype value, trait+value for icon lookup)
-            summary_fc = [
-                ("A/_", "purple", ("flower_color", "purple")),
-                ("a/a", "white",  ("flower_color", "white")),
-            ]
-
-            def _show_fc_expl():
-                popup = tk.Toplevel(win)
-                popup.title("Flower color genetics")
-                popup.transient(win)
-                # Sized to fit its actual content exactly (measured after
-                # building, below) rather than a fixed guessed geometry —
-                # a fixed size was leaving a lot of empty space at the
-                # bottom once the icon rows made the content shorter than
-                # guessed.
-                popup.withdraw()
-
-                outer = tk.Frame(popup, bd=2, relief="groove", padx=14, pady=14)
-                outer.pack(fill="both", expand=True)
-
-                # Heading + body now match the main table's own font
-                # (Segoe UI 12/12 bold) instead of a slightly different
-                # 13pt heading — reads as one consistent style with the
-                # window that opened this popup, not a visually separate
-                # dialog.
-                tk.Label(
-                    outer,
-                    text=short_fc,
-                    font=("Segoe UI", 12, "bold"),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 8))
-
-                tk.Label(
-                    outer,
-                    text=expl_long_fc,
-                    font=("Segoe UI", 12),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 10))
-
-                tk.Label(
-                    outer, text="In short:", font=("Segoe UI", 12, "bold"),
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 4))
-                for geno_txt, pheno_txt, (trait_key, trait_val) in summary_fc:
-                    self._popup_icon_summary_row(
-                        outer,
-                        trait_icon_path(trait_key, trait_val),
-                        f"{geno_txt}  →  {pheno_txt}",
-                    )
-
-                self._popup_close_bar(outer, popup)
-                self._fit_popup_to_content(popup, win)
-
-            # Short explanation label, hidden by default (grid_remove) —
-            # shown together with the "?" button once "How it works" is
-            # clicked (see _toggle_how_it_works_this_tab above).
-            lbl_fc = tk.Label(
-                tbl,
-                text=short_fc,
-                font=("Segoe UI", 12),
-                justify="left",
-                anchor="w",
-                wraplength=350,
-            )
-            lbl_fc.grid(row=base_row, column=3, sticky="w", padx=6)
-            lbl_fc.grid_remove()
-            _how_it_works_widgets.append(lbl_fc)
-
-            # Small green "?" — same flat-button style as the Plant/All
-            # buttons and other popup windows' own action buttons, not a
-            # plain tk.Button (macOS ignores custom bg/fg on real
-            # Buttons). Also hidden by default, revealed alongside
-            # lbl_fc above.
-            btn_fc = self._make_flat_button(
-                tbl, "?", _show_fc_expl,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            btn_fc.grid(row=base_row, column=4, sticky="w", padx=6)
-            btn_fc.grid_remove()
-            _how_it_works_widgets.append(btn_fc)
-
-            # --------------------------------------------------------
-            # Plant height (Le)
-            # --------------------------------------------------------
-            phgt = ph.get("plant_height", "")
-            icon_phgt = trait_icon_path("plant_height", phgt)
-            alle_phgt = _allele_str(geno, ["Le"])
-
-            base_row = rowi
-            rowi = _table_row(
-                tbl, rowi,
-                "Plant height",
-                icon_phgt,
-                "5",  # Chromosome 5 (Le locus)
-                alle_phgt,
-                ""
-            )
-
-            short_phgt = "Plant height is controlled by Le."
-            expl_long_phgt = (
-                "The Le gene regulates stem elongation. Plants with at least one Le allele (Le/Le or "
-                "Le/le) produce enough growth hormone to grow tall. Plants with le/le produce much less "
-                "and grow as short dwarf plants."
-            )
-            summary_phgt = [
-                ("Le/_",  "tall",  ("plant_height", "tall")),
-                ("le/le", "dwarf", ("plant_height", "short")),
-            ]
-
-            def _show_phgt_expl():
-                popup = tk.Toplevel(win)
-                popup.title("Plant height genetics")
-                popup.transient(win)
-                popup.withdraw()
-
-                outer = tk.Frame(popup, bd=2, relief="groove", padx=14, pady=14)
-                outer.pack(fill="both", expand=True)
-
-                tk.Label(
-                    outer,
-                    text=short_phgt,
-                    font=("Segoe UI", 12, "bold"),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 8))
-
-                tk.Label(
-                    outer,
-                    text=expl_long_phgt,
-                    font=("Segoe UI", 12),
-                    wraplength=580,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 10))
-
-                tk.Label(
-                    outer, text="In short:", font=("Segoe UI", 12, "bold"),
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 4))
-                for geno_txt, pheno_txt, (trait_key, trait_val) in summary_phgt:
-                    self._popup_icon_summary_row(
-                        outer,
-                        trait_icon_path(trait_key, trait_val),
-                        f"{geno_txt}  →  {pheno_txt}",
-                    )
-
-                self._popup_close_bar(outer, popup)
-                self._fit_popup_to_content(popup, win)
-
-            lbl_phgt = tk.Label(
-                tbl,
-                text=short_phgt,
-                font=("Segoe UI", 12),
-                justify="left",
-                anchor="w",
-                wraplength=350,
-            )
-            lbl_phgt.grid(row=base_row, column=3, sticky="w", padx=6)
-            lbl_phgt.grid_remove()
-            _how_it_works_widgets.append(lbl_phgt)
-
-            btn_phgt = self._make_flat_button(
-                tbl, "?", _show_phgt_expl,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            btn_phgt.grid(row=base_row, column=4, sticky="w", padx=6)
-            btn_phgt.grid_remove()
-            _how_it_works_widgets.append(btn_phgt)
-
-            # --------------------------------------------------------
-            # Pod shape (P, V) and Pod color (Gp) — split into their own
-            # rows rather than combined into one "Pod color/shape" row.
-            # Pod shape's icon is greyscaled (same approach as
-            # traitinheritanceexplorer.py's own pod-shape ratio icons —
-            # see GardenApp._greyscale_icon_from_path): the only shape
-            # icon asset available is pod_shape_icon_path(shape, color),
-            # which always bakes in SOME color, so it's loaded with an
-            # arbitrary "green" and desaturated — a shape-only row
-            # shouldn't visually imply a specific color that belongs to
-            # the separate Pod color row instead. Pod color's own icon
-            # keeps the plant's actual color, since that's what that row
-            # is specifically about.
-            # --------------------------------------------------------
-            pod_shape = ph.get("pod_shape", "")
-            pod_color = ph.get("pod_color", "")
-
-            base_row = rowi
-            _pod_shape_icon_path = pod_shape_icon_path(pod_shape, "green")
-            # Native size (sx=sy=1, this function's own default) rather
-            # than trying to match safe_image_scaled's separate, opposite
-            # scale-factor convention (shrink-by vs. multiply-by) — that
-            # mismatch was the actual cause of the previous oversized
-            # icon, and matching it exactly turned out fragile, so
-            # simplifying to no scaling at all instead.
-            _pod_shape_grey = self._greyscale_icon_from_path(_pod_shape_icon_path, sx=1, sy=1)
-            pod_shape_alleles = f"{_allele_str(geno, ['P'])}; {_allele_str(geno, ['V'])}"
-            rowi = _table_row(
-                tbl, rowi,
-                "Pod shape",
-                _pod_shape_icon_path,
-                "1, 5",  # P: chr1; V: chr5
-                pod_shape_alleles,
-                "",
-                icon_img=_pod_shape_grey,
-            )
-
-            icon_pod_color = pod_shape_icon_path(pod_shape, pod_color)
-            pod_color_alleles = _allele_str(geno, ['Gp'])
-            rowi = _table_row(
-                tbl, rowi,
-                "Pod color",
-                icon_pod_color,
-                "3",  # Gp: chr3
-                pod_color_alleles,
-                ""
-            )
-
-            short_pod_shape = "Pod shape depends on two genes, P and V."
-            short_pod_color = "Pod color is controlled by the Gp gene."
-
-            expl_long_pod_shape = (
-                "For a pod to be fully inflated, the plant needs at least one dominant allele at "
-                "both loci (P/_ and V/_). If either gene is homozygous recessive (p/p or v/v), the "
-                "pods become constricted around the seeds and look more pointed."
-            )
-            expl_long_pod_color = (
-                "Plants with at least one Gp allele (Gp/Gp or Gp/gp) produce chlorophyll in the pod "
-                "wall, making pods green. Plants with gp/gp lack this green color and have yellow pods."
-            )
-            chrom_pod_shape = (
-                "Chromosome locations and linkage\n"
-                "• P is on chromosome 1.\n"
-                "• V is on chromosome 5, on the same chromosome as Le (plant height).\n\n"
-                "In this simulator, Le and V are modelled as closely linked (~12.6% recombination), "
-                "meaning some crosses involving these two loci deviate from the classic 9:3:3:1 F2 "
-                "ratio and illustrate genetic linkage as an exception to Mendel’s third law "
-                "(independent assortment)."
-            )
-            chrom_pod_color = (
-                "Chromosome location and linkage\n"
-                "• Gp is on chromosome 3, on the same chromosome as R (seed shape).\n\n"
-                "In this simulator, R and Gp are modelled as more weakly linked (~30% recombination), "
-                "meaning some crosses involving these two loci deviate from the classic 9:3:3:1 F2 "
-                "ratio and illustrate genetic linkage as an exception to Mendel’s third law "
-                "(independent assortment)."
-            )
-            # Shape rows use the same greyscaled, color-neutral icon the
-            # main table's own Pod shape row uses (a shape-only icon
-            # shouldn't visually imply a specific color); color rows use
-            # the full-color combined icon with "inflated" as a neutral
-            # baseline shape, since a color-only row doesn't imply a
-            # specific shape either.
-            _pod_infl_grey = self._greyscale_icon_from_path(
-                pod_shape_icon_path("inflated", "green"), sx=1, sy=1)
-            _pod_cons_grey = self._greyscale_icon_from_path(
-                pod_shape_icon_path("constricted", "green"), sx=1, sy=1)
-            summary_pod_shape = [
-                ("P/_ V/_",    "inflated pods",    None, _pod_infl_grey),
-                ("p/p or v/v", "constricted pods", None, _pod_cons_grey),
-            ]
-            summary_pod_color = [
-                ("Gp/_", "green pods",  pod_shape_icon_path("inflated", "green"), None),
-                ("gp/gp", "yellow pods", pod_shape_icon_path("inflated", "yellow"), None),
-            ]
-
-            def _build_pod_popup(title, short_txt, long_txt, chrom_txt, summary_rows):
-                popup = tk.Toplevel(win)
-                popup.title(title)
-                popup.transient(win)
-                popup.withdraw()
-
-                outer = tk.Frame(popup, bd=2, relief="groove", padx=14, pady=14)
-                outer.pack(fill="both", expand=True)
-
-                tk.Label(
-                    outer,
-                    text=short_txt,
-                    font=("Segoe UI", 12, "bold"),
-                    wraplength=620,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 8))
-
-                tk.Label(
-                    outer,
-                    text=long_txt,
-                    font=("Segoe UI", 12),
-                    wraplength=620,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 10))
-
-                tk.Label(
-                    outer, text="In short:", font=("Segoe UI", 12, "bold"),
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 4))
-                for geno_txt, pheno_txt, icon_path, icon_img in summary_rows:
-                    self._popup_icon_summary_row(
-                        outer, icon_path, f"{geno_txt}  →  {pheno_txt}",
-                        icon_img=icon_img,
-                    )
-
-                tk.Label(
-                    outer,
-                    text=chrom_txt,
-                    font=("Segoe UI", 12),
-                    wraplength=620,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(10, 0))
-
-                self._popup_close_bar(outer, popup)
-                self._fit_popup_to_content(popup, win)
-
-            def _show_pod_shape_expl():
-                _build_pod_popup(
-                    "Pod shape genetics", short_pod_shape, expl_long_pod_shape,
-                    chrom_pod_shape, summary_pod_shape)
-
-            def _show_pod_color_expl():
-                _build_pod_popup(
-                    "Pod color genetics", short_pod_color, expl_long_pod_color,
-                    chrom_pod_color, summary_pod_color)
-
-            # Pod shape and Pod color each get their OWN short-text label
-            # and "?" button, opening their OWN, fully separate popup —
-            # previously both rows shared one merged "Pod color and
-            # shape genetics" popup (and even the same short_pod text on
-            # both rows), which read as the two traits still being
-            # merged even though they'd been split into separate table
-            # rows already.
-            lbl_pod_shape = tk.Label(
-                tbl,
-                text=short_pod_shape,
-                font=("Segoe UI", 12),
-                justify="left",
-                anchor="w",
-                wraplength=350,
-            )
-            lbl_pod_shape.grid(row=base_row, column=3, sticky="w", padx=6)
-            lbl_pod_shape.grid_remove()
-            _how_it_works_widgets.append(lbl_pod_shape)
-
-            btn_pod_shape = self._make_flat_button(
-                tbl, "?", _show_pod_shape_expl,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            btn_pod_shape.grid(row=base_row, column=4, sticky="w", padx=6)
-            btn_pod_shape.grid_remove()
-            _how_it_works_widgets.append(btn_pod_shape)
-
-            lbl_pod_color = tk.Label(
-                tbl,
-                text=short_pod_color,
-                font=("Segoe UI", 12),
-                justify="left",
-                anchor="w",
-                wraplength=350,
-            )
-            lbl_pod_color.grid(row=base_row + 2, column=3, sticky="w", padx=6)
-            lbl_pod_color.grid_remove()
-            _how_it_works_widgets.append(lbl_pod_color)
-
-            btn_pod_color = self._make_flat_button(
-                tbl, "?", _show_pod_color_expl,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            btn_pod_color.grid(row=base_row + 2, column=4, sticky="w", padx=6)
-            btn_pod_color.grid_remove()
-            _how_it_works_widgets.append(btn_pod_color)
-
-            # --------------------------------------------------------
-            # Flower position (Fa + Mfa)  – your existing pattern
-            # --------------------------------------------------------
-            fp = ph.get("flower_position", "")
-            fc = ph.get("flower_color", "")
-            fp_icon = flower_icon_path(fp, fc) or trait_icon_path("flower_position", fp)
-
-            # Alleles column: Fa/Fa; Mfa/mfa (no 'Fa:' prefix)
-            alle_fp = f"{_allele_str(geno, ['Fa'])}; {_allele_str(geno, ['Mfa'])}"
-
-            base_row = rowi
-            rowi = _table_row(
-                tbl, rowi,
-                "Flower position",
-                fp_icon,
-                "4",  # Chromosome 4 (Fa locus; Mfa is a modifier)
-                alle_fp,
-                ""  # leave explanation empty; we will place our own
-            )
-
-            # Short explanation (used as the popup's heading text)
-            short_expl = "Flower position is determined by Fa with modification by Mfa."
-
-            # Long explanation (popup text)
-            expl_long = (
-                "The Fa gene normally keeps flowers arranged along the stem (axial). "
-                "Plants with two copies of the fa allele (fa/fa) tend to form a broader, "
-                "flattened shoot tip. This pushes the flowers toward the very top, giving "
-                "a terminal appearance.\n\n"
-                "A second gene, Mfa, decides how strong this effect is. Plants with "
-                "fa/fa mfa/mfa often look almost normal again because the widening of the "
-                "stem tip is reduced. In contrast, fa/fa plants that still have at least "
-                "one Mfa allele (Mfa/_) usually show clear terminal flowers."
-            )
-            summary_fp = [
-                ("Fa/_ Mfa/_",     "normal axial flowers",           ("flower_position", "axial")),
-                ("fa/fa Mfa/_",    "clearly terminal flowers",       ("flower_position", "terminal")),
-                ("fa/fa mfa/mfa",  "weakly terminal or near-normal", ("flower_position", "terminal")),
-            ]
-
-            def _show_flower_expl():
-                popup = tk.Toplevel(win)
-                popup.title("Flower position genetics")
-                popup.transient(win)
-                popup.withdraw()
-
-                outer = tk.Frame(popup, bd=2, relief="groove", padx=14, pady=14)
-                outer.pack(fill="both", expand=True)
-
-                tk.Label(
-                    outer,
-                    text=short_expl,
-                    font=("Segoe UI", 12, "bold"),
-                    wraplength=600,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 8))
-
-                tk.Label(
-                    outer,
-                    text=expl_long,
-                    font=("Segoe UI", 12),
-                    wraplength=600,
-                    justify="left",
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 10))
-
-                tk.Label(
-                    outer, text="In short:", font=("Segoe UI", 12, "bold"),
-                    anchor="w",
-                ).pack(fill="x", pady=(0, 4))
-                for geno_txt, pheno_txt, (trait_key, trait_val) in summary_fp:
-                    self._popup_icon_summary_row(
-                        outer,
-                        trait_icon_path(trait_key, trait_val),
-                        f"{geno_txt}  →  {pheno_txt}",
-                    )
-
-                self._popup_close_bar(outer, popup)
-                self._fit_popup_to_content(popup, win)
-
-            lbl_short = tk.Label(
-                tbl,
-                text=short_expl,
-                font=("Segoe UI", 12),
-                justify="left",
-                anchor="w",
-                wraplength=350,
-            )
-            lbl_short.grid(row=base_row, column=3, sticky="w", padx=6)
-            lbl_short.grid_remove()
-            _how_it_works_widgets.append(lbl_short)
-
-            info_btn = self._make_flat_button(
-                tbl, "?", _show_flower_expl,
-                bg="#7A9A3C", fg="white", font=("Segoe UI", 10, "bold"))
-            info_btn.grid(row=base_row, column=4, sticky="w", padx=6)
-            info_btn.grid_remove()
-            _how_it_works_widgets.append(info_btn)
-
-        if not plant:
-            tab = tk.Frame(nb); nb.add(tab, text="(none)")
-            tk.Label(tab, text="No plant selected.", font=("Segoe UI", 12, "italic")).pack(padx=14, pady=14, anchor="w")
-        else:
-            cur_tab = tk.Frame(nb)
-            nb.add(cur_tab, text=f"Plant #{plant.id}")
-            # Inner padded frame so the tab's actual content (allele
-            # tables, legend, etc.) has breathing room from the tab's own
-            # edges — added here rather than inside _tab_meta/_fill_tab/
-            # _legend_genetics themselves, so none of their internal
-            # table/grid layouts need touching.
-            content = tk.Frame(cur_tab)
-            content.pack(fill="both", expand=True, padx=14, pady=12)
-            _tab_meta(content, plant); _fill_tab(content, plant, f"{plant.generation}"); _legend_genetics(content)
-
-            # --- Parent tab(s) — same _tab_meta/_fill_tab rendering,
-            # just pointed at the parent's data instead of the current
-            # plant's. One combined tab if selfed (mother_id == father_id,
-            # or the selfed flag is set), otherwise a separate tab each
-            # for Mother and Father.
-            def _get_lineage_obj(pid):
-                """A plant-like object for pid: prefer a live Plant still
-                on a tile (fullest data) — searching EVERY plot, not just
-                the currently active one (self.tiles), since a parent can
-                easily be alive in a plot you're not currently viewing —
-                otherwise wrap the archived record in SimpleNamespace so
-                getattr(...) — which _tab_meta/_fill_tab both use — works
-                the same either way."""
-                if pid is None:
-                    return None
-                for plot_tiles in getattr(self, "_plot_tiles", None) or [getattr(self, "tiles", [])]:
-                    for t in plot_tiles or []:
-                        p = getattr(t, "plant", None)
-                        if p is not None and str(getattr(p, "id", None)) == str(pid):
-                            return p
-                try:
-                    rec = self.archive.get("plants", {}).get(str(pid))
-                    if rec:
-                        return types.SimpleNamespace(**rec)
-                except Exception:
-                    pass
-                return None
-
-            def _add_parent_tab(tab_label, pid):
-                parent_obj = _get_lineage_obj(pid)
-                p_tab = tk.Frame(nb)
-                nb.add(p_tab, text=tab_label)
-                p_content = tk.Frame(p_tab)
-                p_content.pack(fill="both", expand=True, padx=14, pady=12)
-                if parent_obj is not None:
-                    # _tab_meta now builds "Plant #X - Generation: F#
-                    # Parents: ..." as one combined line — no separate
-                    # header needed here.
-                    _tab_meta(p_content, parent_obj)
-                    _fill_tab(p_content, parent_obj, f"Plant #{pid}")
-                    _legend_genetics(p_content)
-                else:
-                    tk.Label(p_content, text="Parent data not available.",
-                             font=("Segoe UI", 12, "italic")).pack(anchor="w")
-
-            m_id = getattr(plant, "mother_id", None)
-            f_id = getattr(plant, "father_id", None)
-            is_selfed = bool(getattr(plant, "selfed", False)) or (
-                m_id is not None and f_id is not None and str(m_id) == str(f_id))
-
-            if is_selfed:
-                pid = m_id if m_id is not None else f_id
-                if pid is not None:
-                    _add_parent_tab(f"Mother/Father: Plant #{pid} (selfed)", pid)
-            else:
-                if m_id is not None:
-                    _add_parent_tab(f"Mother: Plant #{m_id}", m_id)
-                if f_id is not None:
-                    _add_parent_tab(f"Father: Plant #{f_id}", f_id)
-
-        # Where the genes sit: an extra tab, for any plant (or none)
+                logging.debug("Genotype Viewer refresh failed", exc_info=True)
+            win.after(1000, poll)
+
+        def step(d):
+            keys = [t[0] for t in self._GV_TRAITS]
+            i = keys.index(st["trait"]) if st["trait"] in keys else 0
+            if st.get("mode") == "detail" and st["focus"] is not None:
+                open_detail(keys[(i + d) % len(keys)])
+            elif st["focus"] is not None:
+                p_ = st.get("picked")
+                j = keys.index(p_) if p_ in keys else (-1 if d > 0 else 0)
+                st["trait"] = keys[(j + d) % len(keys)]
+                pick_row(st["trait"])
+        win.bind("<Up>", lambda e: step(-1))
+        win.bind("<Down>", lambda e: step(1))
+
+        render()
+        win.after(1000, poll)
+
+        # where the genes sit: the second tab
         try:
             self._add_chromosome_map_tab(nb, plant)
         except Exception:
             logging.error("Chromosome map failed", exc_info=True)
 
-        # Match the plant inspector's look (cream background, same font
-        # family) — applied once, after everything above has built the
-        # window's actual content, so the walk catches all of it.
+        # it grows when needed but never shrinks (e.g. looking at a parent)
         try:
-            self._apply_inspector_theme(win)
+            win.update_idletasks()
+            win.minsize(win.winfo_reqwidth(), win.winfo_reqheight())
         except Exception:
             pass
-
-        # Slim by default now that the why-text column is gone (replaced
-        # by the small "?" buttons next to Alleles) — natural width plus
-        # a little breathing room, docked toward the screen's right edge
-        # rather than centered, like a persistent side widget. Only on a
-        # genuinely fresh open (no _prev_geometry to restore), so this
-        # doesn't override a size already carried over from a previous
-        # open earlier in the session.
+        # first opening: centred (its size follows the content)
         if not _prev_geometry:
             try:
                 win.update_idletasks()
-                req_w = win.winfo_reqwidth()
-                req_h = win.winfo_reqheight()
-                if req_w > 1 and req_h > 1:
-                    w = int(req_w * 1.08)
-                    h = int(req_h * 1.0)
-                    screen_w = win.winfo_screenwidth()
-                    x = max(0, screen_w - w - 24)
-                    y = 60
-                    win.geometry(f"{w}x{h}+{x}+{y}")
+                w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+                x = max(0, (win.winfo_screenwidth() - w) // 2)
+                y = max(0, (win.winfo_screenheight() - h) // 2 - 20)
+                win.geometry(f"+{x}+{y}")
             except Exception:
                 pass
+
+    # the dominant look of each trait (Punnett cells are tinted by it)
+    _GV_TRAITS_DOM = {"seed_shape": "round", "seed_color": "yellow", "flower_color": "purple",
+                      "plant_height": "tall", "pod_shape": "inflated", "pod_color": "green",
+                      "flower_position": "axial"}
+
 
     # --- drag-selection helpers ---
 
@@ -15802,6 +15724,8 @@ class GardenApp(InspectorMixin):
 # Event Handlers
 # ============================================================================
     def _on_next_phase(self):
+        if self._tut_time_held():
+            return
         # A mission question waiting (A Season in the Garden): time can't be
         # hurried, Cyril asks again first
         try:
@@ -17622,6 +17546,7 @@ class GardenApp(InspectorMixin):
         self._force_window_not_maximized(picker)
         picker._seed_page = 0
         picker._img_refs = []
+        picker._plant_btns = []
         self._seed_picker_win = picker            # (the tutorial watches it)
 
         def _close_picker():
@@ -18147,6 +18072,8 @@ class GardenApp(InspectorMixin):
                 font=("Segoe UI", 11, "bold"),
                 state=("normal" if count > 0 else "disabled"))
             b_plant.pack(side="left", padx=(0, 8))
+            if count > 0:
+                picker._plant_btns.append(b_plant)      # (the tutorial makes them glow)
 
             def _upd(*_a, b=b_plant):
                 txt = var.get().strip()
@@ -18182,6 +18109,7 @@ class GardenApp(InspectorMixin):
                 except Exception:
                     pass
             picker._img_refs = []
+            picker._plant_btns = []
 
             try:
                 groups = list(self._get_seed_groups() or [])
@@ -18406,11 +18334,15 @@ class GardenApp(InspectorMixin):
             return
         if self._tutorial_blocks_ff("ff"):
             return
+        if self._tut_time_held():
+            return
         # A mission question waiting (A Season in the Garden): time can't be
         # hurried, Cyril asks again first
         try:
             import missions as _ms
             if _ms.time_blocked(self):
+                return
+            if _ms.ff_blocked(self):          # e.g. A Season in the Garden
                 return
         except Exception:
             pass
@@ -18493,11 +18425,15 @@ class GardenApp(InspectorMixin):
             return
         if self._tutorial_blocks_ff("sunny"):
             return
+        if self._tut_time_held():
+            return
         # A mission question waiting (A Season in the Garden): time can't be
         # hurried, Cyril asks again first
         try:
             import missions as _ms
             if _ms.time_blocked(self):
+                return
+            if _ms.ff_blocked(self):          # e.g. A Season in the Garden
                 return
         except Exception:
             pass
@@ -18912,13 +18848,13 @@ class GardenApp(InspectorMixin):
         all law and achievement credit in this garden."""
         if getattr(self, "_genotype_revealed", False):
             return True
-        return self._ask_confirm(
-            "Reveal Genotype",
-            "Reveal the genotypes (the alleles of every plant)?\n\n"
-            "Mendel never could. From now on, no Mendelian law and no "
-            "achievement can be unlocked in this garden any more "
-            "(the tutorial's own parts excepted).",
-            yes_text="Yes \u2014 reveal the alleles", parent=parent)
+        # (no question any more — a short note instead)
+        try:
+            self._toast("Genotypes revealed \u2014 no more laws or achievements can be "
+                        "unlocked in this garden.", duration=5000, level="info")
+        except Exception:
+            pass
+        return True
 
     def _silent_askyesno(self, title, message, parent=None, **kw):
         return self._silent_dialog(title, message, kind="question", parent=parent)
@@ -21359,6 +21295,9 @@ class GardenApp(InspectorMixin):
                     'entered_stage5_age': tile.plant.entered_stage5_age,
                     'max_age_days': tile.plant.max_age_days,
                     'senescent': tile.plant.senescent,
+                    'hardiness': getattr(tile.plant, 'hardiness', 0.0),
+                    'wither_in': getattr(tile.plant, 'wither_in', None),
+                    'wither_msg': getattr(tile.plant, 'wither_msg', None),
                     'germination_delay': tile.plant.germination_delay,
                     'pending_cross': tile.plant.pending_cross,
                     'pollinated': tile.plant.pollinated,
@@ -21868,6 +21807,9 @@ class GardenApp(InspectorMixin):
             plant.entered_stage5_age = plant_data.get('entered_stage5_age')
             plant.max_age_days = plant_data['max_age_days']
             plant.senescent = plant_data['senescent']
+            plant.hardiness = float(plant_data.get('hardiness', 0.0) or 0.0)
+            plant.wither_in = plant_data.get('wither_in')
+            plant.wither_msg = plant_data.get('wither_msg')
             plant.germination_delay = plant_data['germination_delay']
             plant.pending_cross = plant_data.get('pending_cross')
             plant.pollinated = plant_data['pollinated']
@@ -22297,14 +22239,21 @@ class GardenApp(InspectorMixin):
             p("Everything about the selected plant: its traits, health, the day it was "
               "sown, its parents — and the flower row, where flowers are chosen for "
               "emasculating, collecting pollen and pollinating.")
+            p("Inspect, the TIE and the Genotype Viewer share one window: switch between "
+              "them with the tabs on its left; »Close« at the bottom of the tabs (or Esc) "
+              "closes it.")
             h("Trait Inheritance Explorer — TIE")
             p("Right-click Inspect, or View ▸ Trait Inheritance Explorer: the family tree of "
               "the plant, its pods, and the counts of its brothers and sisters — the numbers "
               "you need for Mendel's laws.")
             h("Genotype Viewer (Shift+G)")
-            p("Shows the genes themselves. But once a genotype has been revealed, no "
-              "Mendelian law can be unlocked any more in this garden — Mendel never saw "
-              "genes; he found them in his counts.")
+            p("One window for a plant's genetics: its parents at the top (click one to look "
+              "at it instead), the seven traits with the alleles of mother, father and plant "
+              "side by side, and for the chosen trait what its gene does and where it sits. "
+              "Its »?« buttons open one trait: what its gene does, where it sits, and — after "
+              "»Reveal Genotype« — the Punnett square of the cross. But once a genotype has "
+              "been revealed, no Mendelian law can be unlocked any more in this garden — "
+              "Mendel never saw genes; he found them in his counts.")
             h("More")
             bullets([
                 "Hold " + alt + ": the selected plant's brothers and sisters are outlined.",
@@ -22859,6 +22808,30 @@ class GardenApp(InspectorMixin):
         except Exception:
             pass
 
+    def _plant_dies_soon(self, plant, msg, hours=(1, 22)):
+        """A plant has taken its last blow: it dies some hours later (see
+        Plant.schedule_death) — so a cold night or old age doesn't make the
+        whole garden die in the same instant. Old saves' plants without
+        that method die at once, as before."""
+        if hasattr(plant, "schedule_death"):
+            plant.schedule_death(msg, hours=hours)
+            return
+        plant.alive = False
+        self._on_plant_withered(plant, msg)
+
+    def _on_plant_withered(self, plant, msg=None):
+        """A scheduled death has come (garden.next_hour reports it)."""
+        try:
+            plant.death_day = self._get_current_day_number()
+            self.archive_snapshot(plant)
+        except Exception:
+            pass
+        if msg:
+            try:
+                self._toast(msg, level="warning")
+            except Exception:
+                pass
+
     def _season_daily_update(self, sim_date):
         mode = str(getattr(self, "_season_mode", "off")).lower()
         if mode not in ("overlay", "enforce"):
@@ -22876,19 +22849,12 @@ class GardenApp(InspectorMixin):
             import random as _rng
             m, d = sim_date.month, sim_date.day
             late_onset = (m == 9 and d >= 15) or m in (10, 11, 12) or m == 1
-            daily_damage = 0
-            if m == 1:
-                daily_damage = 9999
-            elif m == 12:
-                daily_damage = _rng.randint(20, 30)
-            elif m == 11:
-                daily_damage = _rng.randint(10, 15)
-            elif m == 10:
-                daily_damage = _rng.randint(5, 8)
-            elif m == 9 and d >= 15:
-                daily_damage = _rng.randint(1, 3)
+            # (rolled for each plant: they don't all freeze on the same day)
+            _dmg = ((9999, 9999) if m == 1 else (20, 30) if m == 12 else (10, 15) if m == 11
+                    else (5, 8) if m == 10 else (1, 3) if (m == 9 and d >= 15) else (0, 0))
 
             for plant in list(getattr(self.garden, "plants", []) or []):
+                daily_damage = _rng.randint(*_dmg) if _dmg[1] else 0
                 if plant is None or not getattr(plant, "alive", True):
                     continue
                 pid = getattr(plant, "id", None)
@@ -22903,19 +22869,10 @@ class GardenApp(InspectorMixin):
                     new_h = max(0, cur - daily_damage)
                     plant.health = new_h
                     if new_h <= 0:
-                        plant.alive = False
-                        try:
-                            plant.death_day = self._get_current_day_number()
-                            self.archive_snapshot(plant)
-                        except Exception:
-                            pass
                         _cause = ("killed by January frost" if m == 1
                                   else "killed by December freeze" if m == 12
                                   else "died from autumn cold")
-                        try:
-                            self._toast(f"Plant #{pid} {_cause}.", level="warn")
-                        except Exception:
-                            pass
+                        self._plant_dies_soon(plant, f"Plant #{pid} {_cause}.")
 
         try:
             try:
@@ -22981,24 +22938,15 @@ class GardenApp(InspectorMixin):
                         new_health = max(floor, cur + delta)
                         setattr(plant, "health", new_health)
                         if new_health <= 0 and getattr(plant, "alive", True):
-                            plant.alive = False
-                            plant.death_day = self._get_current_day_number()
-                            try:
-                                self.archive_snapshot(plant)
-                            except Exception:
-                                pass
-                            try:
-                                if "critical_stress" in etype or "chronic" in etype:
-                                    death_msg = f"Plant #{pid} died from prolonged stress"
-                                elif "senescent" in etype:
-                                    death_msg = f"Plant #{pid} died of old age"
-                                elif is_lethal:
-                                    death_msg = f"Plant #{pid} killed by freeze"
-                                else:
-                                    death_msg = f"Plant #{pid} died from health failure"
-                                self._toast(death_msg, level="warning")
-                            except Exception:
-                                pass
+                            if "critical_stress" in etype or "chronic" in etype:
+                                death_msg = f"Plant #{pid} died from prolonged stress"
+                            elif "senescent" in etype or "wither" in etype:
+                                death_msg = f"Plant #{pid} died of old age"
+                            elif is_lethal:
+                                death_msg = f"Plant #{pid} killed by freeze"
+                            else:
+                                death_msg = f"Plant #{pid} died from health failure"
+                            self._plant_dies_soon(plant, death_msg)
                     except Exception:
                         pass
                 
@@ -23014,20 +22962,10 @@ class GardenApp(InspectorMixin):
                 if is_true_freeze:
                     try:
                         if getattr(plant, "alive", False):
-                            plant.alive = False
-                            plant.death_day = self._get_current_day_number()
-                            if hasattr(plant, "health"):
-                                plant.health = 0
-                            try:
-                                self.archive_snapshot(plant)
-                            except Exception:
-                                pass
-                            try:
-                                self._toast(
-                                    f"Plant #{pid} killed by freeze — {ev.get('message','')}",
-                                    level="warning")
-                            except Exception:
-                                pass
+                            # a hard frost night: dead by the morning
+                            self._plant_dies_soon(
+                                plant, f"Plant #{pid} killed by freeze — {ev.get('message','')}",
+                                hours=(1, 8))
                     except Exception:
                         pass
         except Exception:
@@ -23642,12 +23580,23 @@ class GardenApp(InspectorMixin):
         return (not getattr(self, "_tutorial_active", False)
                 or bool(getattr(self, "_tut_allow_tie", False)))
 
+    def _genotype_allowed(self):
+        """The Genotype Viewer (tab) — not in the tutorial until Abbot
+        Cyril asks for it the first time (»Now open the Genotype tab«)."""
+        return (not getattr(self, "_tutorial_active", False)
+                or bool(getattr(self, "_tut_allow_geno", False)))
+
     def open_history_archive_browser(self, parent_window, default_pid=None):
         if not self._tie_allowed():
             return          # TIE is not available during the tutorial (until part 5)
         # Central construction point for every TIE window regardless of
         # caller (the inspector's button, the Genotype Explorer, etc.) —
         # hooking the topmost-yield here covers all of them at once.
+        try:
+            import plant_window as _pw
+            _pw.install(self)
+        except Exception:
+            pass
         tie = TraitInheritanceExplorer(parent_window, self, default_pid=default_pid)
         self._tie_win = tie
         self._let_window_go_above_inspector(tie)
@@ -23788,9 +23737,18 @@ class GardenApp(InspectorMixin):
             try:
                 import missions as _ms
                 if secs < SPEED_REAL_TIME_SECS and _ms.time_blocked(self):
-                    return
+                    return False
             except Exception:
                 pass
+            # the tutorial's watering lesson: no faster than it is now
+            if (secs < float(getattr(self, "day_length_s", secs) or secs) - 1e-6
+                    and secs < SPEED_REAL_TIME_SECS and self._tut_time_held()):
+                return False
+            # while Cyril talks: 1 sec = 1 hour at most
+            _cap = self._tut_speed_cap()
+            if _cap is not None and secs < _cap - 1e-6:
+                self._tut_cap_toast()
+                return False
 
             # Allow very fast speeds but avoid UI lockups
             if secs < 0.1:

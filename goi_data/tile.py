@@ -204,6 +204,22 @@ _STATIC_TAGS = frozenset({"plant_img", "badge_group", "p_badge", "e_badge",
 
 
 class TileCanvas(tk.Canvas):
+    # (every new item may sit above the ones that must stay on top:
+    # see _stack_raise)
+    def _mk_create(_name):
+        _base = getattr(tk.Canvas, _name)
+
+        def _create(self, *args, **kw):
+            self._stack_bump()
+            return _base(self, *args, **kw)
+        _create.__name__ = _name
+        return _create
+    for _n in ("create_image", "create_text", "create_rectangle", "create_line",
+               "create_polygon", "create_oval", "create_arc", "create_window",
+               "create_bitmap"):
+        locals()[_n] = _mk_create(_n)
+    del _n, _mk_create
+
     """
     Visual representation of a single garden plot.
     
@@ -517,11 +533,7 @@ class TileCanvas(tk.Canvas):
                     base_y = top + 3
                 self.itemconfig(self.img_item, anchor="s")
                 self.coords(self.img_item, x0, base_y)
-                try:
-                    ph = int(self.itemcget(self.img_item, "image") and
-                             self.tk.call("image", "height", self.itemcget(self.img_item, "image")))
-                except Exception:
-                    ph = 64
+                ph = self._icon_height()
                 self._icon_topleft = (x0 - ph // 2, base_y - ph)
             else:
                 self.itemconfig(self.img_item, anchor="center")
@@ -530,6 +542,29 @@ class TileCanvas(tk.Canvas):
         except Exception:
             pass
         self._update_snow_top()
+
+    def _icon_height(self):
+        """Height of the picture on img_item. Read from the picture object
+        the tile itself put there (no Tk call, and the collected changes of
+        render() stay together); asks Tk only if that isn't known."""
+        missing = self
+        img = missing
+        b = self.__dict__.get("_batch")
+        if b:
+            img = b.get((self.img_item, "image"), missing)
+        if img is missing:
+            img = self._cfg_cache().get((self.img_item, "image"), missing)
+        try:
+            if img is not missing:
+                if not img:
+                    return 0
+                h = getattr(img, "height", None)
+                if callable(h):
+                    return int(h())
+            name = self.itemcget(self.img_item, "image")
+            return int(self.tk.call("image", "height", name)) if name else 0
+        except Exception:
+            return 64
 
     # Snow lying ON a sown seed / young seedling (drawn above its picture):
     # the seed is under the snow, a seedling pokes out of it.
@@ -567,7 +602,6 @@ class TileCanvas(tk.Canvas):
         """A sown seed (not yet come up) lies under the snow: its picture
         is hidden while the plot is snowed over."""
         try:
-            self.delete("snowtop")
             p = self.plant
             cover = float(getattr(self, "snow_cover", 0.0) or 0.0)
             stage = int(getattr(p, "stage", 0) or 0) if p is not None else 0
@@ -939,7 +973,8 @@ class TileCanvas(tk.Canvas):
             return (None, self.selected)
         alive = p.__dict__.get('alive', True)
         if not alive:
-            return ('dead', id(p), self.selected)
+            return ('dead', id(p), id(p.__dict__.get('_dead_photo')),
+                    '_dead_photo' in p.__dict__, self.selected)
         return (
             id(p),
             p.__dict__.get('stage', 0),
@@ -1095,7 +1130,7 @@ class TileCanvas(tk.Canvas):
             self.itemconfig(self.sel_line_left,   fill=("" if left_suppressed else c))
             self.itemconfig(self.sel_line_bottom, fill=("" if bottom_owned_by_neighbor else c))
             self.itemconfig(self.sel_line_right,  fill=("" if right_owned_by_neighbor else c))
-            self.tag_raise("sel_border")
+            self._stack_raise("sel_border")
             # Lines are now visible (or some may be "") — either way,
             # they're no longer in the known-fully-hidden state the
             # early-return branch above relies on, so the NEXT time this
@@ -1172,6 +1207,42 @@ class TileCanvas(tk.Canvas):
         return None
 
     itemconfig = itemconfigure
+
+    # ------------------------------------------------------------------
+    # Stacking order. Tk redraws an item every time it is raised — even
+    # when it is already on top — and the selection border spans the
+    # whole plot, so raising it on every refresh redrew every plot of the
+    # garden on every refresh (slow on the Mac in particular). The tile
+    # counts every change that can disturb the order (a new item, a raise
+    # or lower from anywhere) and only puts the order right again after
+    # such a change.
+    # ------------------------------------------------------------------
+    def _stack_bump(self):
+        self.__dict__["_stack_gen"] = self.__dict__.get("_stack_gen", 0) + 1
+
+    def _stack_clean(self):
+        return self.__dict__.get("_stack_ok") == self.__dict__.get("_stack_gen", 0)
+
+    def _stack_raise(self, *args):
+        """tag_raise only if the order may have changed since it was last
+        put right (see _stack_mark_clean)."""
+        if self._stack_clean():
+            return
+        tk.Canvas.tag_raise(self, *args)
+
+    def _stack_mark_clean(self):
+        self.__dict__["_stack_ok"] = self.__dict__.get("_stack_gen", 0)
+
+    def tag_raise(self, *args):
+        self._stack_bump()
+        return tk.Canvas.tag_raise(self, *args)
+
+    def tag_lower(self, *args):
+        self._stack_bump()
+        return tk.Canvas.tag_lower(self, *args)
+
+    lift = tkraise = tag_raise
+    lower = tag_lower
 
     def _batch_flush(self, keep=False):
         """Sends the collected changes to Tk — one call per item, and only
@@ -1372,11 +1443,12 @@ class TileCanvas(tk.Canvas):
                 # their bottom edge — but still below the selection border,
                 # which gets raised above these right after.
                 for _heart in getattr(self, "health_heart_items", ()):
-                    self.tag_raise(_heart)
+                    self._stack_raise(_heart)
             except Exception:
                 pass
             try:
-                self.tag_raise("sel_border")
+                self._stack_raise("sel_border")
+                self._stack_mark_clean()
             except Exception:
                 pass
 
@@ -1461,6 +1533,8 @@ class TileCanvas(tk.Canvas):
                 self._place_plant_icon()          # stands where the plant stood
             except Exception:
                 pass
+        elif self.plant is not None and self.plant.__dict__.get("_dead_pending"):
+            pass        # being drawn: the last picture stays until it comes
         else:
             try:
                 self.itemconfig("plant_img", state="hidden")
@@ -1495,7 +1569,7 @@ class TileCanvas(tk.Canvas):
                 left = x1 - 3
                 self.coords(self.label_bg, left, -1, self.w + 1, y2 + 1)
                 self.itemconfig(self.label_bg, state="normal")
-                self.tag_raise("tile_label")
+                self._stack_raise("tile_label")
             else:
                 self.itemconfig(self.label_bg, state="hidden")
         except Exception:
@@ -1643,7 +1717,7 @@ class TileCanvas(tk.Canvas):
                 if cur != x:
                     self.move(tag, x - cur, 0)
                 setattr(self, attr, x)
-                self.tag_raise(tag)
+                self._stack_raise(tag)
         except Exception:
             pass
     
@@ -1663,15 +1737,16 @@ class TileCanvas(tk.Canvas):
         
         # Calculate bar width
         max_w = (self.w - pad) - pad
-        new_x1 = pad + (max_w * (percent / 100))
+        # (whole pixels: a change too small to see doesn't redraw the plot)
+        new_x1 = round(pad + (max_w * (percent / 100)))
         
         # Update bar geometry
         y0 = self.hb_y_start
         y1 = self.hb_y_end
         self.coords(self.hb_fill, pad, y0, new_x1, y1)
         
-        # Color gradient: red → yellow → green
-        t = percent / 100
+        # Color gradient: red → yellow → green (in 5 % steps)
+        t = round(percent / 5) * 5 / 100
         if t < 0.5:
             color = lerp_color(RED, YELLOW, t * 2)
         else:
@@ -1705,7 +1780,7 @@ class TileCanvas(tk.Canvas):
         wb_max_y = self.w - pad
         total_height = wb_max_y - wb_min_y
         
-        new_y0 = wb_max_y - (total_height * (percent / 100))
+        new_y0 = round(wb_max_y - (total_height * (percent / 100)))     # (whole pixels)
         
         # Update bar geometry
         self.coords(
@@ -1899,6 +1974,14 @@ class TileCanvas(tk.Canvas):
                         img = base
                 else:
                     img = base
+                # Soil and grass are opaque: without an alpha channel the
+                # picture is copied rather than blended when drawn (cheaper,
+                # above all on the Mac).
+                try:
+                    if img.mode == "RGBA" and img.getchannel("A").getextrema()[0] >= 255:
+                        img = img.convert("RGB")
+                except Exception:
+                    pass
                 cache[key] = _PilImageTk.PhotoImage(img)
 
             self.itemconfig(self.bg_img_item, image=cache[key])

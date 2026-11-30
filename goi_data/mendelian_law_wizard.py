@@ -1317,6 +1317,43 @@ class MendelianLawWizard(tk.Toplevel):
                 self._show_result(False, pod_note)
                 return
 
+            # Segregation / Independent Assortment: this plant's line isn't
+            # clean yet — a grandparent hasn't proven that it breeds true,
+            # or the F1 family shows both forms. Said plainly.
+            _nt = None
+            if law_num == 2 and len(sel_traits_now) == 1:
+                _nt = (res.get("law2_unproven") or {}).get(next(iter(sel_traits_now)))
+            elif law_num == 3 and len(sel_traits_now) == 2:
+                _nt = (res.get("law3_unproven") or {}).get(frozenset(sel_traits_now))
+            if _nt:
+                try:
+                    from traitinheritanceexplorer import LAW1_PROOF_MIN as _PM
+                except Exception:
+                    _PM = 15
+                lines_ = []
+                seen_ = set()
+                for gp, ff, n_, mixed in _nt.get("unproven", []):
+                    if (gp, ff) in seen_:
+                        continue
+                    seen_.add((gp, ff))
+                    if mixed:
+                        lines_.append(f"\u2022 Grandparent #{gp} ({ff}): its own offspring show both "
+                                      f"forms \u2014 it does not breed true.")
+                    else:
+                        lines_.append(f"\u2022 Grandparent #{gp} ({ff}): has not proven yet that it "
+                                      f"breeds true ({n_}/{_PM} of its own offspring seen).")
+                for a_, b_ in sorted(set(_nt.get("impure", []))):
+                    lines_.append(f"\u2022 The hybrids of #{a_} \u00d7 #{b_} show both forms: "
+                                  f"that family isn't clean.")
+                self._show_result(False,
+                    "This line isn't a clean experiment yet.\n\n"
+                    "Its grandparents must first prove that they breed true (each "
+                    f"pollinated itself, {_PM} offspring all like it, or came by selfing from "
+                    "a plant that proved it), and their hybrids "
+                    "(F1) must all look alike. Only then do the grandchildren count.\n\n"
+                    + "\n".join(lines_))
+                return
+
             # Same idea, but for the "ratio looks right, lineage unconfirmed"
             # case: the raw sibling pool (what the Punnett Square tab shows)
             # passed the numeric threshold, but this family can't be
@@ -1332,33 +1369,99 @@ class MendelianLawWizard(tk.Toplevel):
                     self._show_result(False, note)
                     return
 
-            # Law 2, one trait chosen, and the right kind of F2 family is
-            # there: say exactly what is still missing — too few plants, or
-            # a count that chance pushed just outside the accepted range.
-            if law_num == 2 and len(sel_traits_now) == 1:
-                near = (res.get("law2_near") or {}).get(next(iter(sel_traits_now)))
-                if near:
-                    self._show_result(False, self._law2_near_text(next(iter(sel_traits_now)), near))
+            # Fortune's trick: a parent passed its proof (15 own offspring,
+            # all alike) by pure chance — it carries the other form hidden,
+            # so its crosses can't count. Rare (about 1 in 75): said plainly,
+            # with an achievement for the bad luck.
+            _lucky = res.get("lucky") or {}
+            _lk = [(pp, ff, tk_) for tk_ in sorted(sel_traits_now)
+                   for pp, ff in (_lucky.get(tk_) or [])]
+            if _lk:
+                try:
+                    from traitinheritanceexplorer import LAW1_PROOF_MIN as _PMx
+                except Exception:
+                    _PMx = 15
+                who = ", ".join(f"#{pp} ({ff})" for pp, ff, _t in _lk[:3])
+                self._show_result(False,
+                    "Fortune played a trick on you, Gregor!\n\n"
+                    f"{who} passed its test: {_PMx} of its own offspring, all alike. And yet it "
+                    "carries the other form hidden. With "
+                    f"{_PMx} offspring that happens only about once in 75 times \u2014 the very "
+                    "reason Mendel counted so many plants.\n\n"
+                    "Its crosses can't prove the law. Raise more of its hybrids: the hidden "
+                    "form will show. Or prove another plant and cross that one.")
+                try:
+                    if app._award_achievement("lucky_proof"):
+                        app.root.after(500, lambda: app._show_cyril_congrats(
+                            "Fortune's Trick",
+                            "A plant passed its test of true breeding by pure chance and still "
+                            "carried the other form hidden. About one in 75! Even Mendel's "
+                            "careful counting could not rule it out entirely."))
+                except Exception:
+                    pass
+                return
+
+            # Law of Dominance: a parent that hasn't proven that it breeds
+            # true, or a family that turned out not clean — said plainly
+            if law_num == 1 and len(sel_traits_now) == 1:
+                tk_ = next(iter(sel_traits_now))
+                unp = (res.get("law1_unproven") or {}).get(tk_) or []
+                if unp:
+                    try:
+                        from traitinheritanceexplorer import LAW1_PROOF_MIN as _PM
+                    except Exception:
+                        _PM = 15
+                    lines_ = []
+                    for pp, ff, n_, mixed in unp:
+                        if mixed:
+                            lines_.append(f"\u2022 #{pp} ({ff}): its own offspring show both forms "
+                                          f"\u2014 it does not breed true. Its crosses can't count.")
+                        else:
+                            lines_.append(f"\u2022 #{pp} ({ff}): has not proven yet that it breeds "
+                                          f"true ({n_}/{_PM} of its own offspring seen).")
+                    self._show_result(False,
+                        "This cross isn't a clean experiment yet.\n\n"
+                        "Both parents must first prove that they breed true: let each "
+                        "pollinate itself and show at least "
+                        f"{_PM} offspring, all like itself (for seed shape or colour: its own "
+                        "harvested peas). A plant grown by selfing from a proven true breeder "
+                        "is proven too: its line breeds true.\n\n" + "\n".join(lines_) +
+                        "\n\nMendel tested his varieties for two years before he crossed them.")
                     return
+                imp = (res.get("law1_impure") or {}).get(tk_) or []
+                if imp:
+                    fam_ = ", ".join(f"#{a} \u00d7 #{b}" for a, b in imp)
+                    extra_ = ("\n\nThe hybrids of " + fam_ + " show both forms: a parent did "
+                              "not breed true after all, so that family is set aside. ")
+                else:
+                    extra_ = ""
+            else:
+                extra_ = ""
 
             # Build a helpful explanation
+            try:
+                from traitinheritanceexplorer import LAW1_MIN_F1 as _L1N, LAW1_PROOF_MIN as _PM1
+            except Exception:
+                _L1N, _PM1 = 16, 15
             msgs = {
                 1: (
-                    "No evidence for the Law of Dominance found.\n\n"
-                    "Make sure 15 sibling plants show the same (dominant) phenotype."
+                    "No evidence for the Law of Dominance found yet." + extra_ + "\n\n"
+                    f"You need {_L1N} hybrids (F1) showing the same, dominant form, from "
+                    "crosses of parents with contrasting forms that each proved first that "
+                    f"they breed true ({_PM1} of their own offspring, all like them). Hybrids "
+                    "of several clean crosses count together."
                 ),
                 2: (
                     "The Law of Segregation hasn't been demonstrated yet.\n\n"
-                    "You need 65 offspring showing a ~3:1 ratio of "
-                    "dominant to recessive phenotype: F2 plants from a cross of two "
-                    "true-breeding parents with opposite forms, of which 67.7 % to "
-                    "79.6 % show the dominant form (about 2.1:1 to 3.9:1; with 65 "
-                    "plants that is 45 to 51 dominant ones)."
+                    "You need 65 grandchildren (F2) showing a ~3:1 ratio of "
+                    "dominant to recessive phenotype, from hybrids of grandparents that "
+                    "each proved first that they breed true."
                 ),
                 3: (
                     "No evidence for the Law of Independent Assortment found.\n\n"
-                    "You need 80 offspring showing a ~9:3:3:1 "
-                    "ratio for two independent traits."
+                    "You need 80 grandchildren (F2) showing a ~9:3:3:1 "
+                    "ratio for two independent traits, from hybrids of grandparents that "
+                    "each proved first that they breed true."
                 ),
             }
             self._show_result(False, msgs.get(law_num, "The law conditions were not met yet."))
@@ -1581,42 +1684,6 @@ class MendelianLawWizard(tk.Toplevel):
         return {"dwarf": "short", "swollen": "inflated"}.get(v, v)
 
     # ── result popup ──────────────────────────────────────────────────────────
-
-    def _law2_near_text(self, trait_key, near):
-        """What still keeps an F2 family from showing the Law of Segregation:
-        too few plants, or a dominant share just outside 67.7–79.6 %."""
-        try:
-            from traitinheritanceexplorer import (LAW2_MIN_N, LAW2_DOM_FRAC_MIN,
-                                                  LAW2_DOM_FRAC_MAX)
-        except Exception:
-            LAW2_MIN_N, LAW2_DOM_FRAC_MIN, LAW2_DOM_FRAC_MAX = 65, 0.677, 0.796
-        label = dict((k, lbl) for k, lbl, *_ in self.TRAITS).get(trait_key, trait_key)
-        label = str(label).replace("\n", " ")
-        vl = getattr(self, "VALUE_LABELS", {}) or {}
-        dom_v = vl.get(near.get("dom_value", ""), str(near.get("dom_value", "")).capitalize())
-        rec_v = vl.get(near.get("rec_value", ""), str(near.get("rec_value", "")).capitalize())
-        d, r, n = int(near.get("dom", 0)), int(near.get("rec", 0)), int(near.get("total", 0))
-        share = 100.0 * d / n if n else 0.0
-        lo, hi = 100 * LAW2_DOM_FRAC_MIN, 100 * LAW2_DOM_FRAC_MAX
-        n_ok = max(n, LAW2_MIN_N)
-        d_lo = int(-(-LAW2_DOM_FRAC_MIN * n_ok // 1))          # smallest count inside
-        d_hi = int(LAW2_DOM_FRAC_MAX * n_ok // 1)
-        counts = (f"Your F2 plants for {label} (from the right kind of cross): "
-                  f"{d} {dom_v} : {r} {rec_v} — {n} plants, {share:.1f} % {dom_v}.")
-        window = (f"The dominant form has to make up {lo:.1f} % to {hi:.1f} % of them "
-                  f"(about 2.1:1 to 3.9:1)")
-        if n < LAW2_MIN_N:
-            more = LAW2_MIN_N - n
-            return (f"Nearly there — the cross is the right one!\n\n{counts}\n\n"
-                    f"At least {LAW2_MIN_N} are needed: grow {more} more F2 plant"
-                    f"{'s' if more != 1 else ''} from the same cross. {window}; "
-                    f"with {LAW2_MIN_N} plants that is {d_lo} to {d_hi} {dom_v}.")
-        side = "too many" if share > hi else "too few"
-        return (f"The cross is the right one, but chance played against you.\n\n"
-                f"{counts}\n\n{window}; with {n} plants that is {d_lo} to {d_hi} "
-                f"{dom_v} — you have {side}.\n\n"
-                f"Grow more F2 plants from the same cross: the more plants, the closer "
-                f"the count comes to 3:1.")
 
     def _show_result(self, success, message, close_after=False):
         """Show a result banner between the title bar and the scrollable body."""

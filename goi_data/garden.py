@@ -147,6 +147,17 @@ class GardenEnvironment:
                         pass
             else:
                 self.unregister_plant(plant)
+        # plants whose scheduled death came this hour (Plant.schedule_death)
+        for plant in list(self.plants):
+            msg = plant.__dict__.pop("just_died", None)
+            if msg:
+                try:
+                    app = getattr(self, "_app", None) or self
+                    fn = getattr(app, "_on_plant_withered", None)
+                    if fn is not None:
+                        fn(plant, msg if isinstance(msg, str) else None)
+                except Exception:
+                    pass
         
         # Advance clock
         try:
@@ -254,13 +265,17 @@ class GardenEnvironment:
                         severe_decline = random.randint(8, 15)
                         plant.health = max(0, int(plant.health) - severe_decline)
                         
-                        # Only die when health reaches 0 (natural death)
+                        # Only die when health reaches 0 (natural death) —
+                        # some hours later, not all at the stroke of midnight
                         if plant.health <= 0:
-                            plant.alive = False
                             try:
                                 plant.stage = max(int(plant.stage), 7)
                             except Exception:
                                 pass
+                            if hasattr(plant, "schedule_death"):
+                                plant.schedule_death(f"Plant #{getattr(plant, 'id', '?')} died of old age.")
+                            else:
+                                plant.alive = False
                 except Exception:
                     pass
                 

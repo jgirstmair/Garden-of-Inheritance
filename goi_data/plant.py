@@ -173,6 +173,14 @@ class Plant:
     sprout_fails: bool = False         # the seed never comes up
     fruit_fails: bool = False          # grows and flowers, but sets no pods
     failed_to_sprout: bool = False     # it happened: the seed didn't come up
+    # How well this plant stands drought / waterlogging (1.0 = average;
+    # rolled once, so plants under the same stress don't all die in the
+    # same hour) — see _update_health_from_water.
+    hardiness: float = 0.0
+    # A plant that has taken its last blow (old age, cold) dies some hours
+    # later, not all of them at the stroke of midnight (see schedule_death).
+    wither_in: Optional[int] = None
+    wither_msg: Optional[str] = None
 
     # Late-season stress flag (enforce/realistic mode only).
     # Set externally by _season_daily_update when the calendar enters autumn.
@@ -775,6 +783,29 @@ class Plant:
         
         # Health adjustments based on water level
         self._update_health_from_water()
+
+    def schedule_death(self, msg=None, hours=(1, 22)):
+        """The plant has taken its last blow: it dies within the next hours
+        (a random number of them), so plants struck on the same day don't
+        all die at once. `msg` is shown when it happens."""
+        if not self.alive:
+            return
+        self.health = 1
+        if self.wither_in is None:
+            self.wither_in = random.randint(*hours)
+            self.wither_msg = msg
+
+    def _stress_hit(self, penalty):
+        """Health lost to water stress, scaled by the plant's own hardiness
+        and a little chance each hour; fractions are carried over."""
+        if not self.hardiness:
+            self.hardiness = random.uniform(0.8, 1.25)
+        debt = (float(self.__dict__.get("_stress_debt", 0.0) or 0.0)
+                + penalty * random.uniform(0.55, 1.45) / self.hardiness)
+        whole = int(debt)
+        self._stress_debt = debt - whole
+        if whole:
+            self.health = max(0, self.health - whole)
     
     def tick_hour(self, weather: str, temp: float):
         """
@@ -786,6 +817,14 @@ class Plant:
         """
         if not self.alive:
             return
+        if self.wither_in is not None:
+            self.wither_in -= 1
+            if self.wither_in <= 0:
+                self.wither_in = None
+                self.health = 0
+                self.alive = False
+                self.just_died = self.wither_msg or True
+                return
         
         # Temperature-adjusted evaporation
         try:
@@ -851,7 +890,7 @@ class Plant:
         if self.water <= 25 or self.water > 90:
             # Dry (0-25) or Waterlogged (91-100)
             penalty = 3 if _weak else 2
-            self.health = max(0, self.health - penalty)
+            self._stress_hit(penalty)
         elif 51 <= self.water <= 75:
             # Evenly moist (51-75)
             # Senescent, weak, or late-season-stressed plants cannot recover health
@@ -861,11 +900,14 @@ class Plant:
         else:
             # Slightly moist (26-50) or Soggy (76-90)
             if _weak:
-                self.health = max(0, self.health - 1)  # weak plants decline even in neutral band
+                self._stress_hit(1)  # weak plants decline even in neutral band
 
         # Death check
         if self.health <= 0:
             self.alive = False
+            if self.wither_in is not None:      # was dying anyway: its message
+                self.wither_in = None
+                self.just_died = self.wither_msg or True
             # Don't change stage - dead plant keeps its stage at time of death
     
     # Watering in the heat of the day: on a hot, sunny midday a good part of

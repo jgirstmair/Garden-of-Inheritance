@@ -35,9 +35,21 @@ def main():
         jid = job[0]
         try:
             _jid, traits, seed, args, size, health = job
+            # a dead plant on its stake: the weathered stake is put behind it
+            stake = args.pop("_stake_args", None) if isinstance(args, dict) else None
             im = pea_render.final_image(traits, seed, args, size, health)
             if im.mode != "RGBA":
                 im = im.convert("RGBA")
+            if stake is not None and im.getbbox():
+                from PIL import Image
+                st = pea_render.stake_layer(traits, seed, stake, im.width)
+                if st is not None:
+                    if stake.get("flipped"):
+                        st = st.transpose(Image.FLIP_LEFT_RIGHT)
+                    both = Image.new("RGBA", im.size, (0, 0, 0, 0))
+                    both.alpha_composite(st.convert("RGBA"))
+                    both.alpha_composite(im)
+                    im = both
             res = (jid, im.size, im.tobytes(), None)
         except Exception as e:                 # report, keep running
             res = (jid, None, None, repr(e))

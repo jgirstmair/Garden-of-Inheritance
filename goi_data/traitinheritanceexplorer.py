@@ -541,6 +541,90 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
     mother_snap = father_snap = None
 
     # ---------------- Law 1 (Dominance) ----------------
+    # Only a clean experiment counts, as Mendel did it: both parents must
+    # first have PROVEN that they breed true — they pollinated themselves
+    # and at least LAW1_PROOF_MIN offspring all showed the parent's form
+    # (seed shape / colour: its own harvested peas). Hybrids of all such
+    # crosses are pooled; a family whose hybrids show both forms is set
+    # aside. Only forms the player has seen count (revealed traits).
+    law1_unproven = {}      # trait -> [(parent id, its form, offspring seen, mixed?)]
+    law1_impure = {}        # trait -> [(mother id, father id)] families with both forms
+    _SEED_TK = ("seed_shape", "seed_color")
+    try:
+        _pod_store = (archive or {}).get("pod_seeds") or {}
+    except Exception:
+        _pod_store = {}
+
+    def _l1_shown(snap, tk):
+        """The form of tk the player has seen on this plant ('' if not)."""
+        try:
+            tr = (snap.get("traits") if isinstance(snap, dict) else getattr(snap, "traits", None)) or {}
+            if tk not in _SEED_TK:
+                rt = (snap.get("revealed_traits") if isinstance(snap, dict)
+                      else getattr(snap, "revealed_traits", None))
+                if isinstance(rt, dict) and tk not in rt:
+                    return ""
+            return str(tr.get(tk, "") or "").strip().lower()
+        except Exception:
+            return ""
+
+    _l1_const_cache = {}
+
+    def _l1_constancy(pid_, tk):
+        """(forms seen among the plant's own offspring: Counter) — selfed
+        plants raised, or for seed traits its own harvested peas."""
+        from collections import Counter
+        key_ = (str(pid_), tk)
+        if key_ in _l1_const_cache:
+            return _l1_const_cache[key_]
+        c = Counter()
+        if tk in _SEED_TK:
+            recs = _pod_store.get(str(pid_)) or _pod_store.get(pid_) or []
+            for r in recs:
+                d = r.get("donor") if isinstance(r, dict) else None
+                if d not in (None, "") and str(d) != str(pid_):
+                    continue                    # a crossed pea: not its own
+                v = str((r or {}).get(tk, "") or "").strip().lower()
+                if v:
+                    c[v] += 1
+        else:
+            for _cid, cs in arch_plants.items():
+                cm, cf = _parents_from_snapshot(cs if isinstance(cs, dict) else {})
+                if cm in (None, "", -1) or str(cm) != str(pid_):
+                    continue
+                if cf not in (None, "", -1) and str(cf) != str(pid_):
+                    continue                    # crossed: not its own
+                v = _l1_shown(cs, tk)
+                if v:
+                    c[v] += 1
+        _l1_const_cache[key_] = c
+        return c
+
+    def _l1_proven(pid_, tk, form, _depth=0):
+        """Proven true-breeding for tk: its own offspring (LAW1_PROOF_MIN,
+        all of its form) — or it comes, by selfing, from a proven plant of
+        the same form: a proven LINE stays proven (a selfed AA gives only
+        AA), as Mendel's varieties did. Nothing in the line may ever have
+        shown the other form."""
+        form = str(form or "").strip().lower()
+        if not form or _depth > 40:
+            return False
+        c = _l1_constancy(pid_, tk)
+        if c and set(c) != {form}:
+            return False                        # the other form showed: not pure
+        if sum(c.values()) >= LAW1_PROOF_MIN:
+            return True
+        s_ = _get_arch_snap(pid_)
+        if not s_:
+            return False
+        am, af = _parents_from_snapshot(s_ if isinstance(s_, dict) else {})
+        if am in (None, "", -1):
+            return False
+        if af not in (None, "", -1) and str(af) != str(am):
+            return False                        # from a cross: no line to inherit
+        anc = _get_arch_snap(am)
+        return bool(anc) and _l1_shown(anc, tk) == form and _l1_proven(am, tk, form, _depth + 1)
+
     if not revealed:
         mother_snap = _get_arch_snap(mid)
         father_snap = _get_arch_snap(fid)
@@ -561,11 +645,20 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             dominant_candidates = []
 
             for tk in law_trait_keys:
-                cv = str(traits.get(tk, "")).strip()
-                mv = str(m_traits.get(tk, "")).strip()
-                fv = str(f_traits.get(tk, "")).strip()
+                # (forms the player has seen: this plant and its parents)
+                cv = _l1_shown(snap, tk) if snap is not None else ""
+                mv = _l1_shown(mother_snap, tk)
+                fv = _l1_shown(father_snap, tk)
 
                 if not (cv and mv and fv and mv != fv and (cv == mv or cv == fv)):
+                    continue
+
+                # both parents must have proven that they breed true
+                _unp = [(pp, ff, sum(_l1_constancy(pp, tk).values()),
+                         len(_l1_constancy(pp, tk)) > 1)
+                        for pp, ff in ((mid, mv), (fid, fv)) if not _l1_proven(pp, tk, ff)]
+                if _unp:
+                    law1_unproven[tk] = _unp
                     continue
 
                 loc = trait_to_locus.get(tk)
@@ -590,13 +683,17 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 if m_a1 == f_a1:
                     continue
 
-                same_pheno_total = 0
+                # Pool: the hybrids of every cross of two PROVEN true
+                # breeders of contrasting forms; a family showing both
+                # forms is set aside whole (its parents weren't pure)
+                from collections import Counter as _Ctr
+                fams = {}
                 for _cid, csnap in arch_plants.items():
                     if isinstance(csnap, dict) and not csnap.get("alive", True):
                         continue
 
                     smid, sfid = _parents_from_snapshot(csnap if isinstance(csnap, dict) else {})
-                    if smid in (None, "", -1) or sfid in (None, "", -1):
+                    if smid in (None, "", -1) or sfid in (None, "", -1) or str(smid) == str(sfid):
                         continue
 
                     m_snap2 = _get_arch_snap(smid)
@@ -607,14 +704,20 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                     sig2 = _law1_cross_signature_for_trait(m_snap2, f_snap2, loc)
                     if sig2 is None or sig2 != cross_sig:
                         continue
-
-                    try:
-                        s_traits = csnap.get("traits", {}) if isinstance(csnap, dict) else getattr(csnap, "traits", {}) or {}
-                    except Exception:
-                        s_traits = {}
-                    sv = str(s_traits.get(tk, "")).strip()
-                    if sv == cv:
-                        same_pheno_total += 1
+                    mv2, fv2 = _l1_shown(m_snap2, tk), _l1_shown(f_snap2, tk)
+                    if not (mv2 and fv2 and mv2 != fv2):
+                        continue
+                    if not (_l1_proven(smid, tk, mv2) and _l1_proven(sfid, tk, fv2)):
+                        continue
+                    sv = _l1_shown(csnap, tk)
+                    if sv:
+                        fams.setdefault(tuple(sorted((str(smid), str(sfid)))), _Ctr())[sv] += 1
+                same_pheno_total = 0
+                for fam, cnt in fams.items():
+                    if len(cnt) > 1:
+                        law1_impure.setdefault(tk, []).append(fam)
+                        continue
+                    same_pheno_total += cnt.get(cv, 0)
 
                 if same_pheno_total < LAW1_MIN_F1:
                     continue
@@ -632,8 +735,8 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 law1_reason = (
                     f"Observed in cross #{mid} × #{fid} for trait '{trait_label}': "
                     f"parents {mv} × {fv} → offspring {cv} "
-                    f"in at least {sib_count + 1} F1 plants (including this plant), "
-                    f"from true-breeding parental lines."
+                    f"in {sib_count} hybrids (F1) of clean crosses, pooled — every parent "
+                    f"proved first that it breeds true."
                 )
 
     # ---------------- Law 2 (Segregation) ----------------
@@ -694,6 +797,118 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
         gp_f = _get_arch_snap(pfid)
         return gp_m, gp_f
 
+    # A clean line (Segregation, Independent Assortment): the F1 plant
+    # comes from a cross of two grandparents that each PROVED they breed
+    # true for the trait (as for the Law of Dominance), and its F1 family
+    # shows one form only.
+    _l2_fam_cache = {}
+
+    def _l2_family_forms(a, b, tk):
+        from collections import Counter as _C
+        key_ = (tuple(sorted((str(a), str(b)))), tk)
+        if key_ not in _l2_fam_cache:
+            c = _C()
+            for _cid, cs in arch_plants.items():
+                cm, cf = _parents_from_snapshot(cs if isinstance(cs, dict) else {})
+                if {str(cm), str(cf)} == {str(a), str(b)}:
+                    v = _l1_shown(cs, tk)
+                    if v:
+                        c[v] += 1
+            _l2_fam_cache[key_] = c
+        return _l2_fam_cache[key_]
+
+    def _l2_clean_line(f1_snap, tk, notes=None):
+        """True when the F1 plant's line is clean for tk. `notes` (dict):
+        filled with why not — 'unproven': [(gp, form, n, mixed)],
+        'impure': [(gp_m, gp_f)]."""
+        try:
+            a, b = _parents_from_snapshot(f1_snap if isinstance(f1_snap, dict) else {})
+        except Exception:
+            return False
+        if a in (None, "", -1) or b in (None, "", -1) or str(a) == str(b):
+            return False
+        sa, sb = _get_arch_snap(a), _get_arch_snap(b)
+        fa, fb = _l1_shown(sa, tk) if sa else "", _l1_shown(sb, tk) if sb else ""
+        if not (fa and fb and fa != fb):
+            return False
+        ok = True
+        for gp, ff in ((a, fa), (b, fb)):
+            if not _l1_proven(gp, tk, ff):
+                ok = False
+                if notes is not None:
+                    c = _l1_constancy(gp, tk)
+                    notes.setdefault("unproven", []).append(
+                        (str(gp), ff, sum(c.values()), len(c) > 1))
+        if len(_l2_family_forms(a, b, tk)) > 1:
+            ok = False
+            if notes is not None:
+                notes.setdefault("impure", []).append(tuple(sorted((str(a), str(b)))))
+        return ok
+
+    def _f2_peas(fam_ok, need_keys):
+        """Seed shape / colour of the F2, counted as Mendel did: on the peas
+        the hybrids (F1) bore by themselves (their own pollen, or a sister
+        hybrid's of the same family) — not on grandchildren sown, which
+        are the same peas once more. fam_ok(f1 snap) -> bool picks the F1.
+        Yields one tuple of forms per pea (need_keys order)."""
+        for f1id, f1s in arch_plants.items():
+            if not fam_ok(f1s):
+                continue
+            recs = _pod_store.get(str(f1id)) or _pod_store.get(f1id) or []
+            for r in recs:
+                if not isinstance(r, dict):
+                    continue
+                d = r.get("donor")
+                if d not in (None, "") and str(d) != str(f1id):
+                    ds = _get_arch_snap(d)
+                    if not (ds and fam_ok(ds)):
+                        continue            # crossed with an outsider: not the F2
+                vals = tuple(str(r.get(k, "") or "").strip().lower() for k in need_keys)
+                if all(vals):
+                    yield vals
+
+    def _lucky_parents():
+        """{trait: [(pid, form)]} — parents that PASSED the visible proof
+        (15 own offspring, all alike) and whose crosses look clean so far,
+        yet carry the other form hidden (heterozygous): fortune's trick, a
+        chance of about (3/4)^15. Their crosses never count for a law (the
+        hidden-gene check), and the wizard tells the player so."""
+        out = {}
+        seen = set()
+        try:
+            for _cid, cs in arch_plants.items():
+                a, b = _parents_from_snapshot(cs if isinstance(cs, dict) else {})
+                if a in (None, "", -1) or b in (None, "", -1) or str(a) == str(b):
+                    continue
+                fam = tuple(sorted((str(a), str(b))))
+                if fam in seen:
+                    continue
+                seen.add(fam)
+                sa, sb = _get_arch_snap(a), _get_arch_snap(b)
+                if not (sa and sb):
+                    continue
+                for tk in law_trait_keys:
+                    loc = trait_to_locus.get(tk)
+                    if not loc:
+                        continue
+                    fa, fb = _l1_shown(sa, tk), _l1_shown(sb, tk)
+                    if not (fa and fb and fa != fb):
+                        continue
+                    if not (_l1_proven(a, tk, fa) and _l1_proven(b, tk, fb)):
+                        continue
+                    if len(_l2_family_forms(a, b, tk)) > 1:
+                        continue            # it showed already: no trick, just impure
+                    for pp, sp, ff in ((a, sa, fa), (b, sb, fb)):
+                        g = _geno_from_snap_law2(sp).get(loc)
+                        if isinstance(g, (list, tuple)) and len(g) >= 2 and g[0] != g[1]:
+                            out.setdefault(tk, set()).add((str(pp), ff))
+        except Exception:
+            pass
+        return {k: sorted(v) for k, v in out.items()}
+
+    law2_unproven = {}   # trait -> {"unproven": [...], "impure": [...]} (this plant's line)
+    law3_unproven = {}   # frozenset({tk1, tk2}) -> the same, for either trait
+
     gp_m = gp_f = None
     parent_snap = None
     parent_traits = None
@@ -714,6 +929,22 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
 
         gp_m, gp_f = _get_grandparents_for_parent(parent_snap)
 
+    # The selected plant may itself be the hybrid (F1) whose own harvested
+    # peas are the F2 (seed shape / colour, counted on the peas): then it is
+    # the reference, and its parents the grandparents.
+    if (not revealed and snap is not None and mid not in (None, "", -1)
+            and fid not in (None, "", -1) and str(mid) != str(fid)
+            and (_pod_store.get(str(pid)) or _pod_store.get(pid))):
+        _self_snap = _get_arch_snap(pid) or snap
+        _gm, _gf = _get_grandparents_for_parent(_self_snap)
+        if _gm and _gf:
+            parent_snap = _self_snap
+            gp_m, gp_f = _gm, _gf
+            try:
+                parent_traits = dict(parent_snap.get("traits", {}) or {}) if isinstance(parent_snap, dict) else dict(getattr(parent_snap, "traits", {}) or {})
+            except Exception:
+                parent_traits = {}
+
     if not revealed and parent_snap and gp_m and gp_f:
         parent_geno = _geno_from_snap_law2(parent_snap)
         # need a valid heterozygous locus with opposite homozygous grandparents and enough F2
@@ -728,8 +959,15 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             if fam_sig is None:
                 continue
 
+            # this plant's own line must be clean (proven grandparents)
+            _nt = {}
+            if not _l2_clean_line(parent_snap, tk, _nt):
+                if _nt:
+                    law2_unproven[tk] = _nt
+                continue
+
             # collect F2 offspring for this family
-            dom_pheno = str(parent_traits.get(tk, "")).strip().lower()
+            dom_pheno = _l1_shown(parent_snap, tk) or str(parent_traits.get(tk, "")).strip().lower()
             counts = {"dom": 0, "rec": 0}
             total = 0
 
@@ -764,13 +1002,12 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 sig_f = _law2_family_signature(pf, gp_m3, gp_f3, loc) if (gp_m3 and gp_f3) else None
                 if sig_m != fam_sig or sig_f != fam_sig:
                     continue
+                # both F1 parents from clean lines (proven grandparents)
+                if not (_l2_clean_line(pm, tk) and _l2_clean_line(pf, tk)):
+                    continue
 
-                # classify phenotype
-                try:
-                    ctraits2 = csnap2.get("traits", {}) if isinstance(csnap2, dict) else getattr(csnap2, "traits", {}) or {}
-                except Exception:
-                    ctraits2 = {}
-                ph = str(ctraits2.get(tk, "")).strip().lower()
+                # classify phenotype (only what the player has seen)
+                ph = _l1_shown(csnap2, tk)
                 if not ph:
                     continue
 
@@ -780,6 +1017,30 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 else:
                     counts["rec"] += 1
                     counts["rec_value"] = ph
+
+            if tk in _SEED_TK:
+                # seed shape / colour: on the hybrids' own peas (see _f2_peas)
+                def _fam_ok2(f1s, _loc=loc, _sig=fam_sig, _tk=tk):
+                    try:
+                        g_ = _geno_from_snap_law2(f1s).get(_loc)
+                        if not (isinstance(g_, (list, tuple)) and len(set(g_[:2])) == 2):
+                            return False
+                        a_, b_ = _get_grandparents_for_parent(f1s)
+                        if not (a_ and b_):
+                            return False
+                        return (_law2_family_signature(f1s, a_, b_, _loc) == _sig
+                                and _l2_clean_line(f1s, _tk))
+                    except Exception:
+                        return False
+                counts = {"dom": 0, "rec": 0}
+                total = 0
+                for (ph,) in _f2_peas(_fam_ok2, (tk,)):
+                    total += 1
+                    if ph == dom_pheno:
+                        counts["dom"] += 1
+                    else:
+                        counts["rec"] += 1
+                        counts["rec_value"] = ph
 
             if total and (tk not in law2_near or total > law2_near[tk]["total"]):
                 law2_near[tk] = {"dom_value": dom_pheno, "rec_value": counts.get("rec_value", ""),
@@ -810,7 +1071,8 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
 
                 law2_reason = (
                     f"Observed in F2 offspring (N = {total}) for trait '{trait_label}': "
-                    f"dominant vs recessive phenotypes appear close to 3:1."
+                    f"dominant vs recessive phenotypes appear close to 3:1 — from hybrids of "
+                    f"grandparents that each proved first that they breed true."
                 )
                 law2_all_valid.append((tk, dom_pheno))
                 law2_all_valid_ratios[tk] = law2_ratio_str
@@ -950,9 +1212,18 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             if fam_sig is None:
                 continue
 
+            # this plant's line must be clean for both traits
+            _nt = {}
+            _ok1 = _l2_clean_line(parent_snap, tk1, _nt)
+            _ok2 = _l2_clean_line(parent_snap, tk2, _nt)
+            if not (_ok1 and _ok2):
+                if _nt:
+                    law3_unproven[frozenset({tk1, tk2})] = _nt
+                continue
+
             combo_counts = Counter()
-            dom1 = str((parent_traits or {}).get(tk1, "")).strip().lower()
-            dom2 = str((parent_traits or {}).get(tk2, "")).strip().lower()
+            dom1 = _l1_shown(parent_snap, tk1) or str((parent_traits or {}).get(tk1, "")).strip().lower()
+            dom2 = _l1_shown(parent_snap, tk2) or str((parent_traits or {}).get(tk2, "")).strip().lower()
 
             for _cid2, csnap2 in arch_plants.items():
                 if isinstance(csnap2, dict) and not csnap2.get("alive", True):
@@ -974,19 +1245,32 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 sig_f = _law3_family_signature(pf, gp_m3, gp_f3, loc1, loc2) if (gp_m3 and gp_f3) else None
                 if sig_m != fam_sig or sig_f != fam_sig:
                     continue
+                if not all(_l2_clean_line(pp, tt) for pp in (pm, pf) for tt in (tk1, tk2)):
+                    continue
 
-                try:
-                    ctraits2 = csnap2.get("traits", {}) if isinstance(csnap2, dict) else getattr(csnap2, "traits", {}) or {}
-                except Exception:
-                    ctraits2 = {}
-                ph1 = str(ctraits2.get(tk1, "")).strip().lower()
-                ph2 = str(ctraits2.get(tk2, "")).strip().lower()
+                ph1 = _l1_shown(csnap2, tk1)
+                ph2 = _l1_shown(csnap2, tk2)
                 if not ph1 or not ph2:
                     continue
 
                 a = "D" if ph1 == dom1 else "r"
                 b = "D" if ph2 == dom2 else "r"
                 combo_counts[(a, b)] += 1
+
+            if tk1 in _SEED_TK and tk2 in _SEED_TK:
+                # both on the hybrids' own peas (see _f2_peas)
+                def _fam_ok3(f1s, _l1=loc1, _l2=loc2, _sig=fam_sig, _t1=tk1, _t2=tk2):
+                    try:
+                        a_, b_ = _get_grandparents_for_parent(f1s)
+                        if not (a_ and b_):
+                            return False
+                        return (_law3_family_signature(f1s, a_, b_, _l1, _l2) == _sig
+                                and _l2_clean_line(f1s, _t1) and _l2_clean_line(f1s, _t2))
+                    except Exception:
+                        return False
+                combo_counts = Counter()
+                for ph1, ph2 in _f2_peas(_fam_ok3, (tk1, tk2)):
+                    combo_counts[("D" if ph1 == dom1 else "r", "D" if ph2 == dom2 else "r")] += 1
 
             needed_keys = [("D","D"), ("D","r"), ("r","D"), ("r","r")]
             total = sum(combo_counts.values())
@@ -1233,6 +1517,11 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
         "law1_trait": law1_trait_name if law1_discovered else None,
         "law1_dominant_value": law1_dominant_value if law1_discovered else None,
         "law1_all_valid": law1_all_valid if law1_discovered else [],
+        "lucky": _lucky_parents(),
+        "law1_unproven": law1_unproven,
+        "law1_impure": law1_impure,
+        "law2_unproven": law2_unproven,
+        "law3_unproven": law3_unproven,
         "law1_reason": law1_reason if law1_discovered else "",
         "law2_trait": law2_trait_name if law2_discovered else None,
         "law2_dominant_value": law2_dominant_value if law2_discovered else None,
@@ -1266,6 +1555,9 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
 
 # Law 1 (Dominance): how many phenotype-only F1 offspring (same phenotype) needed
 LAW1_MIN_F1 = 16
+# Law of Dominance: a parent has proven that it breeds true when at least
+# this many of its own (selfed) offspring showed the trait, all in its form
+LAW1_PROOF_MIN = 15
 
 # Law 2 (Segregation, ~3:1): minimum F2 sample size and acceptable dominant fraction band
 LAW2_MIN_N = 65
@@ -1295,7 +1587,13 @@ TRAIT_LOCI = {
 SEED_TRAITS = ("seed_color", "seed_shape")
 
 
-class TraitInheritanceExplorer(tk.Toplevel):
+try:                                     # a tab of the shared plant window
+    from plant_window import PlantPane as _TIEBase
+except Exception:
+    _TIEBase = tk.Toplevel
+
+
+class TraitInheritanceExplorer(_TIEBase):
     BG = "#f5f0e6"
     PANEL = "#efe8d8"
     CARD = "#fbf7ee"
@@ -1613,7 +1911,10 @@ class TraitInheritanceExplorer(tk.Toplevel):
         self.after(150, _poll)
 
     def __init__(self, parent_window, app, default_pid=None):
-        tk.Toplevel.__init__(self, parent_window)
+        if _TIEBase is tk.Toplevel:
+            tk.Toplevel.__init__(self, parent_window)
+        else:
+            _TIEBase.__init__(self, parent_window, key="tie")
         # invisible until it has settled (see _reveal_when_ready)
         try:
             self.attributes("-alpha", 0.0)
@@ -1785,7 +2086,7 @@ class TraitInheritanceExplorer(tk.Toplevel):
                                          font=("Segoe UI", 12))
         self.lbl_left_parents.pack(side="left", padx=(10, 0))
 
-        _mkbtn(tb, "Close", self.destroy).pack(side="right")
+        # (closed with the shared plant window's »X« tab)
         # Export: a small picture, its name on hover
         self._export_btn = self._make_export_button(tb)
         self._export_btn.pack(side="right", padx=(6, 6))
@@ -3350,16 +3651,20 @@ class TraitInheritanceExplorer(tk.Toplevel):
         _add_line("---------------------------------------------------")
 
         # Concise requirement strings (single source of truth)
-        law1_req = f"Unlock: N ≥ {LAW1_MIN_F1} phenotype-only F1 offspring showing the same dominant phenotype."
+        law1_req = (f"Unlock: N ≥ {LAW1_MIN_F1} F1 hybrids showing the same dominant phenotype, "
+                    f"from parents that each proved they breed true "
+                    f"({LAW1_PROOF_MIN} of their own offspring, all alike).")
 
         law2_req = (
             f"Unlock: N ≥ {LAW2_MIN_N} F2 offspring, dominant-to-recessive ratio "
-            f"between 2.1:1 and 3.9:1 (≈3:1)."
+            f"between 2.1:1 and 3.9:1 (≈3:1); grandparents proven true-breeding "
+            f"({LAW1_PROOF_MIN} own offspring each, all alike)."
         )
 
         law3_req = (
             f"Unlock: N ≥ {LAW3_MIN_N} dihybrid F2 offspring, "
-            f"all 4 phenotype classes present, χ² ≤ {LAW3_CHI2_MAX:g} vs 9:3:3:1."
+            f"all 4 phenotype classes present, χ² ≤ {LAW3_CHI2_MAX:g} vs 9:3:3:1; "
+            f"grandparents proven true-breeding for both traits."
         )
 
         # ---------------- Law 1 — Dominance ----------------
@@ -8472,9 +8777,9 @@ class TraitInheritanceExplorer(tk.Toplevel):
         known = (f"  —  {total} known of {m_all}" if m_all > total else "")
         if total == 0:
             return "Observed ratio: — (no data)" + known
-        parts = [f"{c}" for c in counts]
-        ratio = " : ".join(parts)
-        pct = "  |  " + "  /  ".join(
+        ratio = " : ".join(f"{c}" for c in counts)
+        # the ratio on its own line, the shares of the classes below it
+        pct = "  /  ".join(
             f"{labels[i]}: {counts[i]/total*100:.0f}%"
             for i in range(len(counts)) if counts[i] > 0)
-        return f"Observed ratio: {ratio}{pct}  (N={total}){known}"
+        return f"Observed ratio: {ratio}   (N = {total}){known}\n{pct}"
