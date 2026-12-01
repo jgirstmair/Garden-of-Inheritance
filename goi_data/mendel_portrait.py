@@ -204,25 +204,11 @@ _SNOW_FRAMES = 48               # snow falls slowly, so its loop is longer
 def _frame_ms(style):
     # On a Mac every new picture makes Tk repaint far more of the window,
     # so the rain there falls at half the frame rate (still smooth).
-    ms = _RAIN_FRAME_MS * (2 if sys.platform == "darwin" else 1)
-    return max(ms, int(3000 * _REPAINT_COST_S))
-
-
-# How long one repaint of the window takes (measured by the game). Where
-# it is slow (a Mac with a big garden: Tk repaints the whole window for
-# every new rain frame), the rain stays a still picture.
-_REPAINT_COST_S = 0.0
-
-
-def set_repaint_cost(cost):
-    global _REPAINT_COST_S
-    _REPAINT_COST_S = max(0.0, float(cost or 0.0))
+    return _RAIN_FRAME_MS * (2 if sys.platform == "darwin" else 1)
 
 
 def _anim_on(app):
     """Game Settings > "Animate rain and snow in Mendel's picture"."""
-    if _REPAINT_COST_S > 0.1:
-        return False
     return bool(getattr(app, "_portrait_weather_anim", True))
 
 
@@ -289,54 +275,34 @@ def _rain_image(path, style, frame, step=0, flash=False, whole_loop=True):
     key = (path, style, step, frame, flash)
     if key in _rain_photos:
         return _rain_photos[key]
-    # Each frame is made when it is first needed (`whole_loop` is no
-    # longer used): the dimmed picture underneath is prepared only once
-    # per picture, darkness step and flash (_rain_base), so a frame only
-    # adds its streaks. Building all frames at once — from the file, at
-    # every new darkness step during dusk and at every lightning flash —
-    # made the window stall now and then.
+    if not _rain_photos and not flash and whole_loop:               # first frame of this picture:
+        for f in range(_nframes(style)):               # build the whole loop now so
+            if f != frame % _nframes(style):              # the animation never stalls
+                _rain_image_build(path, style, f, step, False)
     return _rain_image_build(path, style, frame, step, flash)
-
-
-_rain_bases = {}            # (path, style, step, flash) -> dimmed RGBA picture
-
-
-def _rain_base(path, style, step, flash):
-    """The picture at `path` dimmed for rain (and dusk/night, and a
-    lightning flash), without streaks. Cached."""
-    key = (path, style, step, flash)
-    im = _rain_bases.get(key)
-    if im is not None:
-        return im
-    from PIL import Image, ImageEnhance
-    amt = _RAIN_STYLES[style][1]
-    im = Image.open(path).convert("RGBA")
-    r, g, b, a = im.split()
-    rgb = Image.merge("RGB", (r, g, b))
-    if step > 0:                                  # dusk/night as well
-        dn = step / float(_NIGHT_STEPS)
-        rgb = ImageEnhance.Brightness(rgb).enhance(1.0 - 0.58 * dn)
-        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (28, 44, 96)), 0.22 * dn)
-    rgb = ImageEnhance.Brightness(rgb).enhance(1 - 0.40 * amt)
-    rgb = ImageEnhance.Color(rgb).enhance(1 - 0.30 * amt)
-    rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (70, 84, 110)), 0.16 * amt)
-    r, g, b = rgb.split()
-    if flash:                                     # lightning: bright, bluish-white
-        rgb = ImageEnhance.Brightness(Image.merge("RGB", (r, g, b))).enhance(2.3)
-        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (225, 235, 255)), 0.30)
-        r, g, b = rgb.split()
-    im = Image.merge("RGBA", (r, g, b, a))
-    if len(_rain_bases) > 24:
-        _rain_bases.clear()
-    _rain_bases[key] = im
-    return im
 
 
 def _rain_image_build(path, style, frame, step, flash=False):
     key = (path, style, step, frame, flash)
     try:
-        from PIL import Image, ImageTk
-        im = _rain_base(path, style, step, flash)
+        from PIL import Image, ImageEnhance, ImageTk
+        amt = _RAIN_STYLES[style][1]
+        im = Image.open(path).convert("RGBA")
+        r, g, b, a = im.split()
+        rgb = Image.merge("RGB", (r, g, b))
+        if step > 0:                                  # dusk/night as well
+            dn = step / float(_NIGHT_STEPS)
+            rgb = ImageEnhance.Brightness(rgb).enhance(1.0 - 0.58 * dn)
+            rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (28, 44, 96)), 0.22 * dn)
+        rgb = ImageEnhance.Brightness(rgb).enhance(1 - 0.40 * amt)
+        rgb = ImageEnhance.Color(rgb).enhance(1 - 0.30 * amt)
+        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (70, 84, 110)), 0.16 * amt)
+        r, g, b = rgb.split()
+        if flash:                                     # lightning: bright, bluish-white
+            rgb = ImageEnhance.Brightness(Image.merge("RGB", (r, g, b))).enhance(2.3)
+            rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (225, 235, 255)), 0.30)
+            r, g, b = rgb.split()
+        im = Image.merge("RGBA", (r, g, b, a))
         im = Image.alpha_composite(im, _rain_overlay_frames(im.size, style)[frame % _nframes(style)])
         photo = ImageTk.PhotoImage(im)
     except Exception:
@@ -682,12 +648,22 @@ class MendelPortrait:
         step = 0 if is_night_scene else self._night_step
         if not getattr(self.app, "enable_daynight", True):
             step = 0
+        # 20 July: the birthday hat, once its pod was harvested (birthday.py)
+        hat = False
+        if not scene:
+            try:
+                import birthday as _bd
+                hat = _bd.hat_on(self.app)
+            except Exception:
+                hat = False
         rain = self._rain_style()
         if rain:
             self._rain_ctx = (path, rain, step, key)
             key = key + (step, "rain", rain, self._rain_frame, self._lightning and rain == "storm")
         else:
             key = key + (step,)
+        if hat:
+            key = key + ("hat",)
         if key == self._shown and not force:
             return
         if not os.path.isfile(path):
@@ -701,6 +677,8 @@ class MendelPortrait:
                 img = _night_image(path, step) if step > 0 else None
             if img is None:
                 img = safe_image(path)
+            if hat:
+                img = self._with_hat(img, key) or img
             self.label.configure(image=img)
             self.label.image = img
             self._shown = key
@@ -711,6 +689,25 @@ class MendelPortrait:
                     _frame_ms(rain) if _anim_on(self.app) else 1000, self._rain_anim_tick)
         except Exception:
             pass
+
+    _hat_cache = {}
+
+    def _with_hat(self, img, key):
+        """The picture with Mendel's birthday hat on (cached per picture)."""
+        hit = MendelPortrait._hat_cache.get(key)
+        if hit is not None:
+            return hit
+        try:
+            from PIL import ImageTk
+            import birthday as _bd
+            pil = _bd.portrait_with_hat(ImageTk.getimage(img), self.mood)
+            out = ImageTk.PhotoImage(pil, master=self.label)
+        except Exception:
+            return None
+        if len(MendelPortrait._hat_cache) > 40:
+            MendelPortrait._hat_cache.clear()
+        MendelPortrait._hat_cache[key] = out
+        return out
 
     def refresh(self):
         """Re-apply the current expression (e.g. after the tutorial ended)."""

@@ -131,13 +131,29 @@ class GardenEnvironment:
         except Exception:
             pass
         
+        # This hour's rain in mm (the day's millimetres shared over its shower
+        # hours; none while it snows)
+        rain_mm = None
+        try:
+            climate = globals().get("_CLIMATE_V2_SINGLETON", None)
+            if climate is not None and getattr(self, 'weather', None) in ("🌧", "⛈"):
+                st = climate.daily_state(dt.date(int(self.year), int(self.month),
+                                                 int(self.day_of_month)))
+                hrs = st.get('rain_hours') or []
+                wet = [h for h in hrs if h not in (st.get('snow_hours') or ())]
+                if wet:
+                    rain_mm = float(st.get('rain_mm', 0.0)) * (len(wet) / float(len(hrs))) / len(wet)
+        except Exception:
+            rain_mm = None
+
         # Update all living plants
         for plant in list(self.plants):
             if plant.alive:
                 try:
                     plant.tick_hour(
                         getattr(self, 'weather', '☀️'),
-                        float(getattr(self, 'temp', 15.0))
+                        float(getattr(self, 'temp', 15.0)),
+                        rain_mm=rain_mm,
                     )
                 except Exception:
                     # Fallback to phase-based update
@@ -387,76 +403,73 @@ class GardenEnvironment:
         # Determine time slot for hourly evaluation
         time_slot = 0 if hour is None else int(hour) % 24
         
-        # Handle precipitation overrides
+        # Precipitation: the climate says in which hours it falls (showers
+        # of a few hours on a wet day, a thunderstorm, snow when it is cold)
         try:
-            hours_data = state.get('hours', [])
-            current_temp = float(hours_data[time_slot]) if (hours_data and time_slot < len(hours_data)) else 0.0
-
-            # Snow day but current hour is warm enough for rain → fall as rain
-            if state.get('rain_today') or (state.get('snow_today') and current_temp > 3.0):
-                icon = '⛈' if state.get('thunder_today') else '🌧'
-                self.weather = self._night_icon_adjust(icon, sim_date, time_slot)
-                return
-
-            if state.get('snow_today') and current_temp <= 3.0:
-                icon = '❄️'
-                self.weather = self._night_icon_adjust(icon, sim_date, time_slot)
-                return
-        except Exception:
-            pass
-        
-        # Compute weather from cloudiness and temperature
-        cloudiness = state.get('cloud_0_10', 5.0)
-        
-        # Temperature bias (warmer hours → more sun, cooler → more clouds)
-        temp_bias = self._compute_temperature_bias(state, time_slot)
-        
-        # Base weights from cloudiness
-        if cloudiness < 3:
-            weights = [0.70, 0.30, 0.00]  # ☀️, ⛅, ☁️
-        elif cloudiness < 5:
-            weights = [0.30, 0.60, 0.10]
-        elif cloudiness < 7:
-            weights = [0.15, 0.55, 0.30]
-        else:
-            weights = [0.05, 0.35, 0.60]
-        
-        # Apply temperature bias
-        try:
-            boost = 0.25
-            if temp_bias > 0:
-                weights[0] += boost * temp_bias
-                weights[2] -= boost * temp_bias
-            elif temp_bias < 0:
-                weights[2] += boost * (-temp_bias)
-                weights[0] -= boost * (-temp_bias)
-            
-            # Normalize weights
-            weights = [max(0.0, min(1.0, w)) for w in weights]
-            total = sum(weights) or 1.0
-            weights = [w / total for w in weights]
-        except Exception:
-            pass
-        
-        # Deterministic RNG for this hour
-        rng = random.Random((int(sim_date.toordinal()) * 24 + time_slot) ^ 0xA5F17D)
-        candidate = rng.choices(['☀️', '⛅', '☁️'], weights=weights)[0]
-        
-        # Apply weather persistence (stickiness)
-        try:
-            if prev_icon in ('☀️', '⛅', '☁️', '🌧', '⛈', '❄️'):
-                cloudiness_factor = max(0.0, min(1.0, cloudiness / 10.0))
-                persistence = max(0.5, min(0.95, stickiness + 0.15 * cloudiness_factor))
-                
-                if rng.random() < persistence:
-                    self.weather = self._night_icon_adjust(prev_icon, sim_date, time_slot)
+            if 'rain_hours' in state:
+                if time_slot in (state.get('snow_hours') or ()):
+                    self.weather = self._night_icon_adjust('❄️', sim_date, time_slot)
+                    return
+                if time_slot in (state.get('storm_hours') or ()):
+                    self.weather = self._night_icon_adjust('⛈', sim_date, time_slot)
+                    return
+                if time_slot in (state.get('rain_hours') or ()):
+                    self.weather = self._night_icon_adjust('🌧', sim_date, time_slot)
+                    return
+            else:
+                # (an older climate: the whole day)
+                hours_data = state.get('hours', [])
+                current_temp = float(hours_data[time_slot]) if (hours_data and time_slot < len(hours_data)) else 0.0
+                if state.get('rain_today') or (state.get('snow_today') and current_temp > 3.0):
+                    icon = '⛈' if state.get('thunder_today') else '🌧'
+                    self.weather = self._night_icon_adjust(icon, sim_date, time_slot)
+                    return
+                if state.get('snow_today') and current_temp <= 3.0:
+                    self.weather = self._night_icon_adjust('❄️', sim_date, time_slot)
                     return
         except Exception:
             pass
+
+        # Compute weather from cloudiness and temperature
+        cloudiness = state.get('cloud_0_10', 5.0)
+        # around a shower the sky is grey: the hours just before and after
+        try:
+            wet_h = set(state.get('rain_hours') or ())
+            if wet_h and any(((time_slot + d) % 24) in wet_h for d in (-2, -1, 1, 2)):
+                cloudiness = max(cloudiness, 8.0)
+            elif wet_h:
+                cloudiness = min(10.0, cloudiness + 1.5)
+        except Exception:
+            pass
         
-        # Use new candidate
+        # The sky follows the month's cloudiness (Mendel's 0-10 scale):
+        # about 5 means a mix of clear, partly cloudy and overcast hours.
+        c = max(0.0, min(10.0, float(cloudiness)))
+        w_clear = max(0.02, 0.58 - 0.075 * c)
+        w_over = max(0.02, -0.18 + 0.105 * c)
+        w_part = max(0.10, 1.0 - w_clear - w_over)
+        weights = [w_clear, w_part, w_over]
+        total = sum(weights)
+        weights = [w / total for w in weights]
+
+        # Deterministic RNG for this hour
+        rng = random.Random((int(sim_date.toordinal()) * 24 + time_slot) ^ 0xA5F17D)
+        candidate = rng.choices(['☀️', '⛅', '☁️'], weights=weights)[0]
+
+        # The sky changes slowly: it mostly stays as it was. The sky itself is
+        # remembered (at night sun and few clouds both show as 🌙, so the
+        # icon alone would forget which it was). Rain, storms and snow don't
+        # carry on: they keep to the hours the climate gives them.
+        sky = getattr(self, "_sky", None)
+        if sky not in ('☀️', '⛅', '☁️'):
+            sky = prev_icon if prev_icon in ('☀️', '⛅', '☁️') else None
+        if sky is not None:
+            persistence = max(0.5, min(0.9, stickiness + 0.1 * (c / 10.0)))
+            if rng.random() < persistence:
+                candidate = sky
+        self._sky = candidate
         self.weather = self._night_icon_adjust(candidate, sim_date, time_slot)
-    
+
     def _compute_temperature_bias(self, state, time_slot):
         """
         Compute temperature bias for weather selection.

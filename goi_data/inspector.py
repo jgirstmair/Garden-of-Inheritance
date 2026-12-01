@@ -1092,6 +1092,13 @@ class InspectorMixin:
             _style_btn(key)
             _fit_window()
 
+        def _open_section(key):
+            # (the tutorial opens a section for the player, e.g. Crossing
+            # while Cyril shows the buds)
+            if not sections.get(key, False):
+                _toggle(key)
+        self._inspector_open_section = _open_section
+
         for key, label in self._INSPECTOR_SECTIONS:
             b = tk.Label(tabs, text=label, font=("Segoe UI", 12, "bold"), padx=10, pady=4,
                          cursor="hand2", relief="flat")
@@ -1844,8 +1851,15 @@ class InspectorMixin:
                       and plant.flower_sets_pod(f) and not f.get("harvested")]
             pod_list = [plant.pod_is_ripe(fls[k]) for k in pod_ks]
             ripe = sum(1 for r in pod_list if r)
+            # (a little secret of 20 July: see birthday.py)
+            try:
+                import birthday as _bd
+                _ripe_x = [k for r, k in zip(pod_list, pod_ks) if r and fls[k].get("pollen")]
+                bday_k = _bd.birthday_pod(self, fls, _ripe_x)
+            except Exception:
+                _bd, bday_k = None, None
             key = (stage >= 6, tuple(pod_list), tuple(pod_ks), harvested,
-                   bool(getattr(plant, "fully_harvested", False)))
+                   bool(getattr(plant, "fully_harvested", False)), bday_k)
             if key == last["key"]:
                 return
             # A pod (or a few) harvested and nothing else changed: take that
@@ -1954,6 +1968,8 @@ class InspectorMixin:
                     try:
                         img = (safe_image(icon_path) if can else
                                self._greyscale_icon_from_path(icon_path, fade_to_bg=BG, opacity=0.4))
+                        if can and k == bday_k and _bd is not None:
+                            img = _bd.pod_photo(icon_path, master=box) or img
                     except Exception:
                         img = None
                 pcell = tk.Frame(prow, bg=BG)          # keeps its place when the pod is gone

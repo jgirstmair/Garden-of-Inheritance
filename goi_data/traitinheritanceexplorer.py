@@ -27,6 +27,7 @@ import math
 import os
 import platform
 import re
+import time
 import traceback
 from collections import Counter
 from itertools import combinations
@@ -1593,6 +1594,9 @@ except Exception:
     _TIEBase = tk.Toplevel
 
 
+_TIE_DEBUG = False   # True: the window-layout steps are printed to the console
+
+
 class TraitInheritanceExplorer(_TIEBase):
     BG = "#f5f0e6"
     PANEL = "#efe8d8"
@@ -1741,6 +1745,10 @@ class TraitInheritanceExplorer(_TIEBase):
         st = dict(self._sections)
         if key in self._SECTION_TAB:
             idx = self._SECTION_TAB[key]
+            if st.get("tab") is not None and st.get("tab") != idx:
+                # from one of the three views to another: the window keeps
+                # its size (only grows if the new view needs more room)
+                self._follow_until = time.time() + 1.5
             st["tab"] = None if st.get("tab") == idx else idx
         else:
             st[key] = not st.get(key)
@@ -1821,9 +1829,12 @@ class TraitInheritanceExplorer(_TIEBase):
                 rs.forget(self._tabs_pane)
             if tab is not None:
                 if self.tie_notebook.index(self.tie_notebook.select()) != tab:
-                    self.tie_notebook.select(tab)        # (draws it: _on_tab_changed)
-                else:
-                    self._on_tab_changed()
+                    self.tie_notebook.select(tab)
+                # drawn right here — not left to the notebook's
+                # <<NotebookTabChanged>> signal, which on the Mac did not
+                # always arrive: the view then showed nothing new until
+                # Family tree or Archive was clicked
+                self._on_tab_changed()
         except Exception as e:
             print(f"[TIE _apply_sections] {e!r}")
         self._schedule_auto_resize(40 if not initial else 10)
@@ -2334,7 +2345,7 @@ class TraitInheritanceExplorer(_TIEBase):
         # Holds which of Pod Seeds / Punnett Square / Trait Ratio is chosen;
         # its own tab row is not shown (the section buttons do that now).
         self.tie_notebook = ttk.Notebook(tabs_pane, style="TIE.TNotebook")
-        self.tie_notebook.bind("<<NotebookTabChanged>>", lambda e: self._on_tab_changed())
+        self.tie_notebook.bind("<<NotebookTabChanged>>", lambda e: self._on_tab_event())
 
         # ── Small toolbar of the open view (its size buttons) ─────────────────
         shared_toolbar = tk.Frame(tabs_pane, bg=self.PANEL)
@@ -2662,7 +2673,7 @@ class TraitInheritanceExplorer(_TIEBase):
                 # correct.
                 already_wide = self.winfo_width() >= total_w
 
-                print(f"[TIE _fix_sash] screen_w={self.winfo_screenwidth()} "
+                if _TIE_DEBUG: print(f"[TIE _fix_sash] screen_w={self.winfo_screenwidth()} "
                       f"winfo_width={self.winfo_width()} state={self.state()!r} "
                       f"maximized={maximized} already_wide={already_wide} "
                       f"computed_lineage_w={lineage_w} total_w={total_w}")
@@ -2673,19 +2684,19 @@ class TraitInheritanceExplorer(_TIEBase):
                     # maximized, explicitly size the window wide enough to
                     # actually fit the generous lineage_w computed above.
                     cur_h = self.winfo_height()
-                    print(f"[TIE _fix_sash] calling geometry() -> {total_w}x...")
+                    if _TIE_DEBUG: print(f"[TIE _fix_sash] calling geometry() -> {total_w}x...")
                     self.geometry(f"{total_w}x{max(600, cur_h if cur_h > 1 else 700)}")
 
                 pw.sashpos(0, left_w)
                 self._set_right_split_sash(lineage_w)
-                print(f"[TIE _fix_sash] sash right after set: "
+                if _TIE_DEBUG: print(f"[TIE _fix_sash] sash right after set: "
                       f"{self._get_right_split_sash()} (requested {lineage_w})")
                 # Retry a few times shortly after — the Panedwindow may
                 # still be catching up with the maximized window's actual
                 # size right after open, same race _auto_resize_window
                 # already guards against via _repin_sashes.
                 self.after(60, lambda: self._repin_sashes(left_w, lineage_w))
-                self.after(400, lambda: print(
+                if _TIE_DEBUG: self.after(400, lambda: print(
                     f"[TIE _fix_sash] sash 400ms later: {self._get_right_split_sash()} "
                     f"(requested {lineage_w}), window size now: "
                     f"{self.winfo_width()}x{self.winfo_height()}, state now: {self.state()!r}"))
@@ -2761,6 +2772,35 @@ class TraitInheritanceExplorer(_TIEBase):
 
     def _seed_from_live(self):
         self.app.seed_archive_from_live()
+
+    def follow_plant(self, pid):
+        """Another plant selected in the garden: shown in THIS window, in
+        place (as a click in its own plant list does) — no new window, no
+        new layout. While it follows the selection the window keeps its
+        size and only grows where the new plant needs more room, so it
+        stays calm. Returns False if the plant can't be shown here."""
+        key = str(pid)
+        try:
+            ids = [str(x) for x in self._ids]
+            if key not in ids:
+                # a plant the list doesn't know yet (sown since it opened)
+                self._seed_from_live()
+                self._reload_ids()
+                ids = [str(x) for x in self._ids]
+            if key not in ids:
+                return False
+            if str(getattr(self, "current_pid", None)) == key:
+                return True
+            i = ids.index(key)
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(i)
+            self.listbox.see(i)
+            self._follow_until = time.time() + 1.5
+            self._render_pid(self._ids[i])
+            self._schedule_settle_resize()
+            return True
+        except Exception:
+            return False
 
     def _reload_ids(self):
         self.listbox.delete(0, "end")
@@ -7623,6 +7663,20 @@ class TraitInheritanceExplorer(_TIEBase):
             except Exception:
                 pass
 
+    def _tab_state(self):
+        try:
+            return (self._active_tab(), str(getattr(self, "current_pid", None)),
+                    str(getattr(self, "preview_pid", None)))
+        except Exception:
+            return None
+
+    def _on_tab_event(self):
+        """The notebook's own signal: only draws if the view wasn't drawn
+        for this tab and plant already (normally it was, directly)."""
+        if self._tab_state() == getattr(self, "_tab_drawn", None):
+            return
+        self._on_tab_changed()
+
     def _on_tab_changed(self):
         """Re-render active tab when tab is switched.
 
@@ -7666,6 +7720,29 @@ class TraitInheritanceExplorer(_TIEBase):
             self._render_cross_tab(getattr(self, "_cross_pid", None) or pods_pid)
         elif tab_idx == 2:  # Trait Ratio
             self._render_ratio_tab(pods_pid)
+        self._tab_drawn = self._tab_state()
+        self._schedule_settle_resize()
+
+    def _schedule_settle_resize(self, delay_ms=350):
+        """One more fit of the window a moment after a tab or plant change:
+        the first fit can measure the new view before it has its final size
+        (seen on the Mac), and the window then stayed wrong until another
+        section (Family tree, Archive) was clicked."""
+        try:
+            job = getattr(self, "_settle_after_id", None)
+            if job is not None:
+                self.after_cancel(job)
+        except Exception:
+            pass
+
+        def _go():
+            self._settle_after_id = None
+            if getattr(self, "_resize_after_id", None) is None:   # (none still waiting)
+                self._auto_resize_window()
+        try:
+            self._settle_after_id = self.after(delay_ms, _go)
+        except Exception:
+            self._settle_after_id = None
 
     def _update_combo_scrollregion(self):
         """Set combo main canvas scrollregion from actual inner content bbox."""
@@ -7875,6 +7952,17 @@ class TraitInheritanceExplorer(_TIEBase):
                 total_w = max(420, head_w, min(total_w, screen_w - 20))
                 total_w = min(total_w, screen_w - 20)
                 total_h = max(320, min(notebook_h, MAX_H, screen_h - 80))
+                if (getattr(self, "_placed", False)
+                        and time.time() < float(getattr(self, "_follow_until", 0) or 0)):
+                    # following the garden's selection: keep the size,
+                    # only grow (a window jumping with every click is restless)
+                    try:
+                        cw, ch = int(self.winfo_width()), int(self.winfo_height())
+                        if cw > 1 and ch > 1:
+                            total_w = min(max(total_w, cw), screen_w - 20)
+                            total_h = max(total_h, ch)
+                    except Exception:
+                        pass
 
                 if not getattr(self, "_placed", False):
                     # first time: where the Inspect window opens — its top
@@ -7901,8 +7989,16 @@ class TraitInheritanceExplorer(_TIEBase):
                     if cur_x + total_w > screen_w - 4:
                         cur_x = max(0, screen_w - total_w - 4)
                     total_h = max(320, min(total_h, screen_h - cur_y - 60))
-                self.geometry(f"{total_w}x{total_h}+{cur_x}+{cur_y}")
-                self.update_idletasks()
+                try:
+                    same = (abs(int(self.winfo_width()) - total_w) <= 2
+                            and abs(int(self.winfo_height()) - total_h) <= 2
+                            and abs(int(self.winfo_x()) - cur_x) <= 2
+                            and abs(int(self.winfo_y()) - cur_y) <= 2)
+                except Exception:
+                    same = False
+                if not same:                  # (no needless re-layout of the window)
+                    self.geometry(f"{total_w}x{total_h}+{cur_x}+{cur_y}")
+                    self.update_idletasks()
 
             # Re-pin the sashes on a short deferred call rather than right
             # here. ttk.Panedwindow.sashpos() clamps its requested position
@@ -7968,7 +8064,7 @@ class TraitInheritanceExplorer(_TIEBase):
             actual = self._get_right_split_sash()
             if actual is None:
                 actual = lineage_w
-            print(f"[TIE _repin_sashes retry={_retry}] requested={lineage_w} "
+            if _TIE_DEBUG: print(f"[TIE _repin_sashes retry={_retry}] requested={lineage_w} "
                   f"actual={actual} right_split_width={self._right_split.winfo_width()} "
                   f"window={self.winfo_width()}x{self.winfo_height()}")
 
@@ -8010,6 +8106,7 @@ class TraitInheritanceExplorer(_TIEBase):
             self._render_cross_tab(g('id', pid))
         elif tab_idx == 2:  # Trait Ratio
             self._render_ratio_tab(g('id', pid))
+        self._tab_drawn = self._tab_state()
     # =========================================================================
     # Cross Diagrams tab — Punnett square renderer
     # =========================================================================

@@ -57,6 +57,7 @@ Author: Based on Gregor Mendel's pea experiments (1856-1863)
 # --- Standard Library (Built-ins) ---
 import csv
 import glob
+import fnmatch
 import json
 import logging
 import os
@@ -120,6 +121,182 @@ def _safe_misc_destroy(self):
 
 
 tk.Misc.destroy = _safe_misc_destroy
+
+
+# --- Windows always usable --------------------------------------------------
+# Several windows stay "always on top" (the plant window, info windows). A
+# new window could open BELOW one of them - and if it was one that waits for
+# an answer (it holds every click: a "grab"), nothing else reacted either,
+# while it sat hidden. So:
+#   * a window that takes the clicks comes to the very front, and the
+#     always-on-top windows step back until it lets go (or closes);
+#   * any new window opens in front of the always-on-top ones.
+
+def _all_toplevels(root):
+    """The windows on screen (Tk's own list: cheap - no walk through the
+    garden's thousands of widgets)."""
+    out = []
+    try:
+        names = root.tk.splitlist(root.tk.call("wm", "stackorder", "."))
+    except Exception:
+        names = ()
+    for n in names:
+        try:
+            w = root.nametowidget(n)
+        except Exception:
+            continue
+        if isinstance(w, tk.Toplevel):
+            out.append(w)
+    return out
+
+
+def _is_topmost(w):
+    try:
+        return bool(int(w.attributes("-topmost")))
+    except Exception:
+        return False
+
+
+def _is_overlay(w):
+    """Tooltips, toasts and similar borderless overlays: left alone."""
+    try:
+        return bool(int(w.wm_overrideredirect() or 0))
+    except Exception:
+        return False
+
+
+def _bring_to_front(top, step_aside=False):
+    """`top` in front of every other window. With step_aside the other
+    always-on-top windows give up that place until `top` releases it."""
+    try:
+        if not top.winfo_exists():
+            return
+        if step_aside:
+            aside = top.__dict__.setdefault("_front_aside", [])
+            for w in _all_toplevels(top._root()):
+                if w is top or _is_overlay(w) or w in aside:
+                    continue
+                if _is_topmost(w):
+                    try:
+                        w.attributes("-topmost", False)
+                        aside.append(w)
+                    except Exception:
+                        pass
+        if "_front_was_topmost" not in top.__dict__:
+            top._front_was_topmost = _is_topmost(top)
+        top.attributes("-topmost", True)
+        top.lift()
+    except Exception:
+        pass
+
+
+def _give_back_front(top):
+    """Undo _bring_to_front's step-aside: the others are on top again."""
+    aside = top.__dict__.pop("_front_aside", None) or []
+    for w in aside:
+        try:
+            if w.winfo_exists():
+                w.attributes("-topmost", True)
+        except Exception:
+            pass
+    try:
+        was = top.__dict__.pop("_front_was_topmost", None)
+        if was is False and top.winfo_exists():
+            top.attributes("-topmost", False)
+    except Exception:
+        pass
+
+
+_orig_grab_set = tk.Misc.grab_set
+_orig_grab_release = tk.Misc.grab_release
+
+
+def _grab_set_in_front(self):
+    top = self.winfo_toplevel()
+    if isinstance(top, tk.Toplevel) and not _is_overlay(top):
+        _bring_to_front(top, step_aside=True)
+        try:
+            if not top.__dict__.get("_front_bound"):
+                top._front_bound = True
+                top.bind("<Destroy>", lambda e, t=top: (e.widget is t) and _give_back_front(t), add="+")
+        except Exception:
+            pass
+    try:
+        return _orig_grab_set(self)
+    except tk.TclError:
+        # (not on screen yet, common on the Mac: take the clicks a moment later)
+        try:
+            self.after(60, lambda: self.winfo_exists() and _orig_grab_set(self))
+        except Exception:
+            pass
+
+
+def _grab_release_and_give_back(self):
+    try:
+        _orig_grab_release(self)
+    finally:
+        top = self.winfo_toplevel()
+        if isinstance(top, tk.Toplevel):
+            _give_back_front(top)
+
+
+tk.Misc.grab_set = _grab_set_in_front
+tk.Misc.grab_release = _grab_release_and_give_back
+
+_orig_toplevel_init = tk.Toplevel.__init__
+
+
+def _toplevel_init_in_front(self, *args, **kw):
+    _orig_toplevel_init(self, *args, **kw)
+
+    def _front():
+        try:
+            if (not self.winfo_exists() or _is_overlay(self) or _is_topmost(self)
+                    or not self.winfo_viewable()):
+                return
+            others = [w for w in _all_toplevels(self._root())
+                      if w is not self and _is_topmost(w) and not _is_overlay(w)]
+            if others:
+                # in front of the always-on-top windows, as one of them
+                self.attributes("-topmost", True)
+            self.lift()
+        except Exception:
+            pass
+    try:
+        self.after_idle(_front)
+        self.after(120, _front)         # (the Mac maps a little later)
+    except Exception:
+        pass
+
+
+tk.Toplevel.__init__ = _toplevel_init_in_front
+
+_orig_deiconify = tk.Wm.wm_deiconify
+
+
+def _deiconify_in_front(self):
+    """A window built hidden and shown now: in front, like a new one."""
+    r = _orig_deiconify(self)
+    if isinstance(self, tk.Toplevel) and not _is_overlay(self):
+        def _front():
+            try:
+                if not self.winfo_exists() or _is_topmost(self):
+                    return
+                if any(_is_topmost(w) for w in _all_toplevels(self._root())
+                       if w is not self and not _is_overlay(w)):
+                    self.attributes("-topmost", True)
+                self.lift()
+            except Exception:
+                pass
+        try:
+            self.after_idle(_front)
+        except Exception:
+            pass
+    return r
+
+
+tk.Wm.wm_deiconify = _deiconify_in_front
+tk.Wm.deiconify = _deiconify_in_front
 
 # One of Mendel's own sentences (English, then German), shown under the
 # console loading line below.
@@ -205,6 +382,12 @@ class _LoadingCover:
                 # there the cover is a frame laid over the main window.
                 win = tk.Frame(root, bg=bg)
                 win.place(x=0, y=0, relwidth=1, relheight=1)
+                # Widgets made later lie above it (Tk stacks newer ones on
+                # top), and the game draws itself in between while it is
+                # built (update calls): Mendel's old start-up picture showed
+                # through. So the cover is raised before every such update
+                # until it closes.
+                self._hook_updates(win)
             else:
                 win = tk.Toplevel(root, bg=bg)
                 win.overrideredirect(True)
@@ -238,11 +421,11 @@ class _LoadingCover:
             self._status.pack(pady=(10, 12))
             try:
                 de, en = random.choice(_MENDEL_QUOTES)
-                tk.Label(box, text="\u201c" + en + "\u201d", font=("Segoe UI", 12, "italic"),
-                         bg=bg, fg=fg, wraplength=min(760, int(w * 0.7)),
+                tk.Label(box, text="\u201c" + en + "\u201d", font=("Segoe UI", 14, "italic"),
+                         bg=bg, fg=fg, wraplength=min(880, int(w * 0.75)),
                          justify="center").pack()
                 tk.Label(box, text="\u2014 Gregor Mendel, Versuche \u00fcber Pflanzenhybriden (1866)",
-                         font=("Segoe UI", 10), bg=bg, fg="#7a6a55").pack(pady=(8, 0))
+                         font=("Segoe UI", 12), bg=bg, fg="#7a6a55").pack(pady=(10, 0))
             except Exception:
                 pass
             win.lift()
@@ -253,6 +436,40 @@ class _LoadingCover:
         except Exception:
             logging.debug("Loading screen failed", exc_info=True)
             self.win = None
+
+    _orig_update = None
+    _orig_update_idle = None
+
+    def _hook_updates(self, frame):
+        cls = type(self)
+        if cls._orig_update is not None:
+            return
+        cls._orig_update = tk.Misc.update
+        cls._orig_update_idle = tk.Misc.update_idletasks
+
+        def _raise():
+            try:
+                if frame.winfo_exists():
+                    frame.tk.call("raise", frame._w)
+            except Exception:
+                pass
+
+        def update(w):
+            _raise()
+            return cls._orig_update(w)
+
+        def update_idletasks(w):
+            _raise()
+            return cls._orig_update_idle(w)
+        tk.Misc.update = update
+        tk.Misc.update_idletasks = update_idletasks
+
+    def _unhook_updates(self):
+        cls = type(self)
+        if cls._orig_update is not None:
+            tk.Misc.update = cls._orig_update
+            tk.Misc.update_idletasks = cls._orig_update_idle
+            cls._orig_update = cls._orig_update_idle = None
 
     def _next_season(self):
         self._job = None
@@ -318,6 +535,7 @@ class _LoadingCover:
             pass
 
     def close(self):
+        self._unhook_updates()
         try:
             if self.win is not None and self._job is not None:
                 self.win.after_cancel(self._job)
@@ -333,38 +551,8 @@ class _LoadingCover:
 
 
 def _print_loading_banner():
-    """Prints "Loading Garden of Inheritance..." followed, after a blank
-    line, by a randomly chosen sentence from Mendel's 1866 paper —
-    English first, then the German original, then the source line.
-    Plain text only (no ANSI colours) so it also looks right in a
-    legacy Windows console; falls back to the bare loading line if the
-    console can't encode the quotation marks."""
-    import random as _r
-    import textwrap as _tw
-    print("Loading Garden of Inheritance...")
-    try:
-        import re as _re
-        import shutil as _sh
-        de, en = _r.choice(_MENDEL_QUOTES)
-        # as wide as the console window (one column spare)
-        width = max(60, _sh.get_terminal_size((100, 24)).columns - 1)
-        ind = "    "
-        KEEP = "\ue000"          # a space that must not break a line
-
-        def _fill(text):
-            # "3 : 1" and "10 000" stay on one line
-            text = _re.sub(r"(?<=\d) (?=[:\d])|(?<=:) (?=\d)", KEEP, text)
-            out = _tw.fill(text, width, initial_indent=ind, subsequent_indent=ind + " ")
-            return out.replace(KEEP, " ")
-        print()
-        print(_fill("\u201c" + en + "\u201d"))
-        print()
-        print(_fill("\u201e" + de + "\u201c"))
-        print()
-        print(ind + "\u2014 Gregor Mendel, Versuche \u00fcber Pflanzenhybriden (1866)")
-        print()
-    except Exception:
-        pass
+    """The console's only word at start-up."""
+    print("Loading Garden of Inheritance ...")
 
 
 _print_loading_banner()
@@ -441,6 +629,7 @@ def _init_sound_system():
     """
     global _mixer_ready, _sfx_enabled, _music_enabled, _sfx_volume, _music_volume
     if not _PYGAME_AVAILABLE:
+        logging.warning("Sound: pygame is not installed - no sound or music")
         return
     try:
         pygame.mixer.init()
@@ -452,17 +641,41 @@ def _init_sound_system():
             pygame.mixer.set_reserved(1)
         except Exception:
             pass
-    except Exception:
+    except Exception as e:
         _mixer_ready = False
+        logging.warning("Sound: the audio device could not be opened (%s) - no sound or music", e)
         return
     try:
         s = _load_audio_settings()
         _sfx_enabled = bool(s.get("sfx_enabled", True))
         _music_enabled = bool(s.get("music_enabled", True))
+        if not _music_enabled:
+            logging.info("Music: switched off in the Audio Settings")
         _sfx_volume = max(0.0, min(1.0, float(s.get("sfx_volume", DEFAULT_SFX_VOLUME))))
         _music_volume = max(0.0, min(1.0, float(s.get("music_volume", 0.75))))
     except Exception:
         pass
+
+
+def _free_music_channel():
+    """A free mixer channel for music / rain variants — never channel 0
+    (the rain's own: pygame's find_channel ignores that reservation, so
+    music could land there and be cut off the moment rain began, which
+    then started a second song on top of the crossfades). If none is free,
+    a few more channels are added rather than one being taken away."""
+    try:
+        n = pygame.mixer.get_num_channels()
+        for i in range(1, n):
+            ch = pygame.mixer.Channel(i)
+            if not ch.get_busy():
+                return ch
+        pygame.mixer.set_num_channels(n + 4)
+        return pygame.mixer.Channel(n)
+    except Exception:
+        try:
+            return pygame.mixer.find_channel(True)
+        except Exception:
+            return None
 
 
 def _play_on_channel(snd, volume, fade_ms, loops=-1):
@@ -488,7 +701,7 @@ def _play_on_channel(snd, volume, fade_ms, loops=-1):
     Returns the Channel, or None if none was available or on failure.
     """
     try:
-        channel = pygame.mixer.find_channel(True)
+        channel = _free_music_channel()
         if channel is None:
             return None
         channel.set_volume(max(0.0, min(1.0, volume)))
@@ -539,7 +752,7 @@ def _play_sound_variant(pattern, volume=None):
     if not _mixer_ready or not _sfx_enabled:
         return
     try:
-        candidates = glob.glob(os.path.join(SOUNDS_DIR, pattern))
+        candidates = _sound_glob(pattern)
         if not candidates:
             return
         path = random.choice(candidates)
@@ -611,7 +824,7 @@ def _update_rain_sound(is_raining):
                 return                              # rain is playing: nothing to do
             # start (or start again — e.g. after a fade that was still
             # running when rain came back)
-            candidates = glob.glob(os.path.join(SOUNDS_DIR, "rain*.ogg"))
+            candidates = _sound_glob("rain*.ogg")
             if not candidates:
                 return
             if _rain_sound is None or not _rain_active:
@@ -736,8 +949,28 @@ def _bgm_elapsed_normal_seconds():
     if _bgm_seg_start_wall is None:
         return 0.0
     elapsed_wall = time.time() - _bgm_seg_start_wall
-    speed = _FF_MUSIC_SPEED if _bgm_is_fast else 1.0
+    speed = _ff_music_step() if _bgm_is_fast else 1.0
     return _bgm_seg_start_progress + elapsed_wall * speed
+
+
+def _ff_music_step():
+    """The speed the fast music REALLY plays at: every n-th sample is
+    kept, n a whole number (_FF_MUSIC_SPEED 1.5 rounds to 2). Counting
+    1.5 here made the music jump to a wrong place after Fast Forward."""
+    return max(1, int(round(_FF_MUSIC_SPEED)))
+
+
+def _sound_glob(pattern):
+    """The files in SOUNDS_DIR matching `pattern`, ignoring upper/lower
+    case. (glob on a Mac is case-sensitive, on Windows it is not: a
+    »MainTheme_1.ogg« or »maintheme_1.OGG« played on Windows but was
+    never found on the Mac — no music at all there.)"""
+    try:
+        pat = pattern.lower()
+        return [os.path.join(SOUNDS_DIR, f) for f in sorted(os.listdir(SOUNDS_DIR))
+                if fnmatch.fnmatch(f.lower(), pat)]
+    except Exception:
+        return []
 
 
 def _pick_random_sound_variant(pattern):
@@ -750,7 +983,7 @@ def _pick_random_sound_variant(pattern):
     places (initial start, and switching back from winter).
     """
     try:
-        candidates = glob.glob(os.path.join(SOUNDS_DIR, pattern))
+        candidates = _sound_glob(pattern)
         if not candidates:
             return None, None
         path = random.choice(candidates)
@@ -789,19 +1022,21 @@ def _start_bgm():
     try:
         path, key = _pick_random_sound_variant("maintheme*.ogg")
         if path is None:
+            logging.warning("Music: no maintheme*.ogg found in %s", SOUNDS_DIR)
             return
         snd = _sound_cache.get(key)
         if snd is None:
             snd = pygame.mixer.Sound(path)
             _sound_cache[key] = snd
         _bgm_channel = _play_on_channel(snd, _music_volume, 1000, loops=0)
+        logging.info("Music: playing %s (volume %.0f%%)", key, _music_volume * 100)
         _bgm_current = "main"
         _bgm_current_filename = key
         _bgm_reset_gap()
         _bgm_seg_start_wall = time.time()
         _bgm_seg_start_progress = 0.0
-    except Exception:
-        pass
+    except Exception as e:
+        logging.warning("Music: could not start the main theme (%s)", e)
 
 
 _bgm_paused = False
@@ -905,7 +1140,7 @@ def _check_bgm_track_complete():
                 cur = _sound_cache.get(_bgm_current_filename)
                 if cur is None or _bgm_fading:
                     return
-                speed = _FF_MUSIC_SPEED if _bgm_is_fast else 1.0
+                speed = _ff_music_step() if _bgm_is_fast else 1.0
                 remaining_wall = (cur.get_length() - _bgm_elapsed_normal_seconds()) / max(0.01, speed)
                 if remaining_wall > _BGM_FADEOUT_S:
                     return
@@ -1108,6 +1343,9 @@ def _set_music_volume(v):
 # the same tradeoff most games with an audible FF speed-up make, rather
 # than the much heavier lift of true time-stretching that preserves pitch.
 _FF_MUSIC_SPEED = 1.5
+# Fast Forward's gentle pace for short runs (see _run_fast_forward)
+FF_PACED_MAX_DAYS = 10        # runs up to this many days are paced
+FF_PACED_SEC_PER_DAY = 0.5    # one simulated day takes this many seconds
 _fast_sound_cache = {}
 _bgm_is_fast = False
 
@@ -1280,16 +1518,30 @@ def _set_bgm_fast_forward(is_fast):
                         _sound_cache[filename] = snd
         if snd is None:
             return  # couldn't produce the target version — stay as-is
-        if _bgm_channel is not None:
-            _bgm_channel.stop()
+        # A short crossfade instead of a hard cut: the new speed comes in
+        # where the music is now while the old one fades out (back to
+        # normal a little longer and softer than into Fast Forward).
+        old_channel = _bgm_channel
+        fade_in = 250 if is_fast else 900
+        fade_out = 200 if is_fast else 500
+        if _bgm_paused:
+            fade_in = 0
         # Same loops=0-for-main / loops=-1-for-winter split as
         # _start_bgm/_update_bgm — the rotated (or fallback) Sound here
         # is still "one full pass" of the track, just reordered to
         # resume where playback was; when this pass ends,
         # _check_bgm_track_complete picks a fresh variant to follow it,
         # same as it would for a normal, non-FF main-theme track finishing.
-        _bgm_channel = _play_on_channel(snd, _music_volume, 0,
+        _bgm_channel = _play_on_channel(snd, _music_volume, fade_in,
                                         loops=(0 if _bgm_current == "main" else -1))
+        if old_channel is not None and old_channel is not _bgm_channel:
+            try:
+                if _bgm_paused:
+                    old_channel.stop()
+                else:
+                    old_channel.fadeout(fade_out)
+            except Exception:
+                pass
         # If music was paused before this swap (e.g. the sim was already
         # paused when FF started, or FF started while paused and is now
         # ending back into that same paused state), the freshly-started
@@ -1486,11 +1738,50 @@ class FFDialog(simpledialog.Dialog):
             except Exception:
                 pass
 
+    def _step_others_aside(self):
+        """The other always-on-top windows (the plant window with Inspect /
+        TIE / Genotype, info windows, ...) step aside while this one is
+        open: with several on-top windows the system (on a Mac above all)
+        may keep any of them in front of this one. They are put back when
+        it closes."""
+        self._aside = []
+        try:
+            todo = list(self.master.winfo_toplevel().winfo_children())
+            while todo:
+                w = todo.pop()
+                try:
+                    todo.extend(w.winfo_children())
+                except Exception:
+                    pass
+                if w is self or not isinstance(w, tk.Toplevel):
+                    continue
+                try:
+                    if int(w.attributes("-topmost")):
+                        w.attributes("-topmost", False)
+                        self._aside.append(w)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def destroy(self):
+        for w in getattr(self, "_aside", []) or []:
+            try:
+                if w.winfo_exists():
+                    w.attributes("-topmost", True)
+            except Exception:
+                pass
+        self._aside = []
+        super().destroy()
+
     def body(self, master):
         # always the top layer (set before the window is shown)
+        self._step_others_aside()
         self._keep_on_top()
         try:
             self.after(50, self._keep_on_top)
+            for ms in (250, 600):                 # (only lifted again: the typing stays)
+                self.after(ms, lambda: (self.attributes("-topmost", True), self.lift()))
         except Exception:
             pass
         return self._body(master)
@@ -1541,7 +1832,7 @@ class FFDialog(simpledialog.Dialog):
                 self.entry.configure(state=("disabled" if self.sunny_var.get() else "normal"))
             except Exception:
                 pass
-        self._fc_check = tk.Checkbutton(master, text="Skip to next sunny day", variable=self.sunny_var,
+        self._fc_check = tk.Checkbutton(master, text="Skip to the next fine morning (sunny or a few clouds)", variable=self.sunny_var,
                        command=_toggle_days, font=("Segoe UI", 12),
                        highlightthickness=0, bd=0, cursor="hand2")
         self._fc_check.grid(row=4, column=0, sticky="w", pady=(2, 6))
@@ -2663,6 +2954,44 @@ class GardenApp(InspectorMixin):
         finally:
             self._pw_quiet = False
 
+    def _refresh_tie_if_open(self):
+        """The TIE follows the selected plant too (as the Inspect window and
+        the Genotype Viewer do): another plant selected in the garden while
+        it is open, it is rebuilt for that plant — in the background if
+        another tab is in front."""
+        tie = getattr(self, "_tie_win", None)
+        if tie is None:
+            return
+        try:
+            if not tie.winfo_exists():
+                self._tie_win = None
+                self._tie_idx = None
+                return
+        except Exception:
+            self._tie_win = None
+            return
+        idx = getattr(self, "selected_index", None)
+        if not hasattr(self, "_tie_idx"):
+            self._tie_idx = idx                 # (opened elsewhere: start from here)
+            return
+        if idx == self._tie_idx:
+            return
+        plant = self.tiles[idx].plant if (idx is not None and 0 <= idx < len(self.tiles)) else None
+        if plant is None or getattr(plant, "id", None) is None:
+            return                              # nothing selected: it keeps its plant
+        self._tie_idx = idx
+        # in place: the open TIE shows the new plant (no new window)
+        try:
+            if hasattr(tie, "follow_plant") and tie.follow_plant(plant.id):
+                return
+        except Exception:
+            logging.debug("TIE follow failed", exc_info=True)
+        self._pw_quiet = True
+        try:
+            self.open_history_archive_browser(self.root, default_pid=plant.id)
+        finally:
+            self._pw_quiet = False
+
     def _make_flat_button(self, parent, text, command, bg="#7A9A3C", fg="white",
                            hover_bg=None, font=("Segoe UI", 9, "bold"), state="normal"):
         """
@@ -3048,6 +3377,8 @@ class GardenApp(InspectorMixin):
         ("mission_dihybrid", "Two Traits at Once",
          "Mission (hard): two traits inherited independently, about 9 : 3 : 3 : 1, and the "
          "Law of Independent Assortment was unlocked with it."),
+        ("mendel_birthday", "Happy Birthday, Gregor",
+         "Found the pod with the party hat on Mendel's birthday, 20 July, and harvested it."),
         ("storm_watcher", "Weathering the Storm",
          "Waited out a thunderstorm: three flashes of lightning and their thunder, in one storm."),
         ("temp_day", "Three Readings",
@@ -3059,6 +3390,11 @@ class GardenApp(InspectorMixin):
         ("temp_year", "A Year of Readings",
          "All three daily temperature readings, by hand, a whole year (365 days) in a row."),
     ]
+
+    # Secrets: until earned, the hall only hints at them
+    SECRET_ACHIEVEMENTS = {
+        "mendel_birthday": "Something happens in the garden on one particular summer day.",
+    }
 
     # How the achievements hall groups them (anything not listed: "Other")
     ACHIEVEMENT_GROUPS = (
@@ -3081,6 +3417,7 @@ class GardenApp(InspectorMixin):
                               "storm_watcher")),
         ("Garden Visitors", ("pea_weevil", "weevil_5", "weevil_10", "weevil_20",
                              "species_3", "species_all", "all_on_one")),
+        ("Secrets", ("mendel_birthday",)),
         ("Abbey Grounds", ("read_beehive", "read_station")),
     )
 
@@ -3658,16 +3995,20 @@ class GardenApp(InspectorMixin):
         if m is None:
             return
         BG_, ON_ = "#FBF3D9", "#4f7d3a"
-        badge = tk.Label(panel, text="\u2691 Mission", font=("Segoe UI", 12, "bold"),
+        # The frame is the border (2 px of its colour around the label): a
+        # Label's own highlight border was drawn only in part on the Mac.
+        box = tk.Frame(panel, bg=ON_, padx=2, pady=2, cursor="hand2")
+        badge = tk.Label(box, text="Mission", font=("Segoe UI", 12, "bold"),
                          bg=BG_, fg=ON_, padx=12, pady=3, cursor="hand2",
-                         highlightbackground=ON_, highlightthickness=2)
+                         highlightthickness=0, bd=0)
+        badge.pack()
         try:
             # on the portrait itself, centred at its top
-            badge.place(in_=self.mendel_label, relx=0.5, y=8, anchor="n")
+            box.place(in_=self.mendel_label, relx=0.5, y=8, anchor="n")
         except Exception:
-            badge.place(relx=0.5, y=2, anchor="n")
-        badge.lift()
-        self._mission_badge = badge
+            box.place(relx=0.5, y=2, anchor="n")
+        box.lift()
+        self._mission_badge = box
 
         tip = {"win": None, "job": None}
 
@@ -3736,12 +4077,12 @@ class GardenApp(InspectorMixin):
 
         def _enter(e):
             # (the name stays "Mission": the progress below names it)
-            badge.configure(highlightbackground="#D9A520")
+            box.configure(bg="#D9A520")
             _hide_tip()
             tip["job"] = badge.after(300, _show_tip)
 
         def _leave(e):
-            badge.configure(text="\u2691 Mission", highlightbackground=ON_)
+            box.configure(bg=ON_)
             _hide_tip()
 
         def _open(k=m["key"]):
@@ -3751,6 +4092,7 @@ class GardenApp(InspectorMixin):
         badge.bind("<Leave>", _leave)
         badge.bind("<Destroy>", lambda e: _hide_tip(), add="+")
         _bind_click(badge, _open)
+        _bind_click(box, _open)
 
     def _open_missions(self, focus=None, tab=None):
         """The missions board (see missions.py)."""
@@ -3812,6 +4154,8 @@ class GardenApp(InspectorMixin):
             for key in sorted(keys, key=lambda k: (k not in got)):
                 title, desc = by_key[key]
                 earned = key in got
+                if not earned and key in self.SECRET_ACHIEVEMENTS:
+                    title, desc = "? ? ?", self.SECRET_ACHIEVEMENTS[key]
                 card = tk.Frame(inner, bg=("#FBF3D9" if earned else "#ece6d8"),
                                 highlightbackground=("#D9A520" if earned else "#d0c8b4"),
                                 highlightthickness=1, padx=10, pady=5)
@@ -6853,6 +7197,16 @@ class GardenApp(InspectorMixin):
         self.root.title("Garden of Inheritance")
         self.enable_daynight = True 
         self.garden = GardenEnvironment(size=GRID_SIZE)
+        # One climate for everything (the garden's weather, Fast Forward,
+        # the season model): the garden's own. The weather mode (Mendel's
+        # records / random weather, F10) is a saved preference.
+        self._climate_v2 = self._shared_climate()
+        try:
+            _cm = str(_load_display_settings().get("climate_mode", "") or "").lower()
+            if _cm in ("historical", "stochastic"):
+                self._apply_climate_mode(_cm, announce=False)
+        except Exception:
+            logging.debug("climate mode not restored", exc_info=True)
         self.garden._app = self  # Give garden access to app for difficulty settings
         self.inventory = Inventory()
         _init_sound_system()
@@ -7178,7 +7532,7 @@ class GardenApp(InspectorMixin):
             self.temp_tracker = TemperatureTracker(
                 self.garden,
                 data_dir="data",
-                climate_csv="climate/mendel_yearly_monthly_6_14_22.csv"
+                climate_csv="climate/mendel_monthly_6_14_22.csv"    # his averages ("Mittel")
             )
             self._last_temp_check_hour = self.garden.clock_hour
             # readings taken in the Observatory window count for the achievements too
@@ -8696,31 +9050,102 @@ class GardenApp(InspectorMixin):
         self._last_auto_render = now
         return True
 
-    def _toggle_climate_mode(self):
-        """Toggle climate mode between 'stochastic' and 'historical'."""
+    def _shared_climate(self):
+        """The garden's climate object (garden.py keeps it as a module-wide
+        singleton): the one the weather is really made from."""
         try:
-            current = str(globals().get("CLIMATE_MODE", "stochastic")).lower()
-            new = "historical" if current != "historical" else "stochastic"
-            globals()["CLIMATE_MODE"] = new
-            # Update any existing climate instances so the change takes effect immediately.
-            try:
-                clim = getattr(self, "_climate_v2", None)
-                if clim is not None:
-                    setattr(clim, "mode", new)
-            except Exception:
-                pass
-            try:
-                gclim = globals().get("_CLIMATE_V2_SINGLETON", None)
-                if gclim is not None:
-                    setattr(gclim, "mode", new)
-            except Exception:
-                pass
-            try:
-                self._toast(f"Climate mode: {new}", level="info")
-            except Exception:
-                pass
+            import garden as _gm
+            c = _gm.__dict__.get("_CLIMATE_V2_SINGLETON")
+            if c is None:
+                c = self.garden._init_climate_singleton()
+            return c
+        except Exception:
+            logging.error("Climate object not found", exc_info=True)
+            return getattr(self, "_climate_v2", None)
+
+    def _climate_mode(self):
+        c = getattr(self, "_climate_v2", None) or self._shared_climate()
+        return str(getattr(c, "mode", "stochastic") or "stochastic").lower()
+
+    def _apply_climate_mode(self, mode, announce=True):
+        """Switches the weather between Mendel's records ("historical": the
+        temperatures of each year as he measured them) and random weather
+        ("stochastic": his averages). Takes effect at once: today's
+        temperatures and weather are made again."""
+        mode = "historical" if str(mode).lower() == "historical" else "stochastic"
+        globals()["CLIMATE_MODE"] = mode
+        try:
+            import garden as _gm
+            _gm.CLIMATE_MODE = mode           # (a climate made later starts so too)
         except Exception:
             pass
+        clim = self._shared_climate()
+        self._climate_v2 = clim
+        seen = set()
+        for c in (clim, getattr(getattr(self, "_season", None), "climate", None),
+                  getattr(self.garden, "climate", None)):
+            if c is not None and id(c) not in seen:
+                seen.add(id(c))
+                try:
+                    c.mode = mode
+                except Exception:
+                    pass
+        # today again, with the new mode
+        try:
+            g = self.garden
+            g._last_weather_eval_key = None
+            g.target_temps = g._generate_day_temperatures()
+            g._recompute_weather_for_date(
+                dt.date(int(g.year), int(g.month), int(g.day_of_month)),
+                hour=int(getattr(g, "clock_hour", 8)) % 24)
+        except Exception:
+            logging.debug("today's weather not remade", exc_info=True)
+        try:
+            self._update_header()
+        except Exception:
+            pass
+        if announce:
+            try:
+                st = _load_display_settings()
+                st["climate_mode"] = mode
+                _save_display_settings(st)
+            except Exception:
+                pass
+            years = ""
+            try:
+                ys = list(getattr(clim, "yearly_years", None) or [])
+                if ys:
+                    years = f" ({ys[0]}\u2013{ys[-1]})"
+            except Exception:
+                pass
+            if mode == "historical":
+                if years:
+                    try:
+                        yr = int(self.garden.year)
+                        inside = ys[0] <= yr <= ys[-1]
+                    except Exception:
+                        inside = True
+                    txt = (f"Weather: Mendel's records{years}. Every year as he measured it: "
+                           "temperatures, rain, snow, storms, frost."
+                           + ("" if inside else " (This year is outside them: his averages.)"))
+                else:
+                    txt = ("Weather: Mendel's records, but the year-by-year files are missing "
+                           "(climate/mendel_yearly_*.csv): his averages are used.")
+            else:
+                txt = ("Weather: random. Each month is one of Mendel's real months, "
+                       "drawn anew for this garden.")
+            try:
+                self._toast(txt, level="info")
+            except Exception:
+                pass
+
+    def _toggle_climate_mode(self):
+        """F10: Mendel's records <-> random weather."""
+        try:
+            self._apply_climate_mode(
+                "stochastic" if self._climate_mode() == "historical" else "historical")
+        except Exception:
+            logging.error("Switching the weather mode failed", exc_info=True)
 
     def _bind_hotkeys(self):
         """Bind global hotkeys for quick actions."""
@@ -10405,7 +10830,7 @@ class GardenApp(InspectorMixin):
         self.sunny_ff_btn.image = _sun_img
         self.sunny_ff_btn.pack(side="left", padx=2)
         try:
-            _Tooltip(self.sunny_ff_btn, "Fast Forward to the next sunny morning")
+            _Tooltip(self.sunny_ff_btn, "Fast Forward to the next fine morning: dry, sunny or a few clouds")
         except Exception:
             pass
 
@@ -11713,6 +12138,12 @@ class GardenApp(InspectorMixin):
         # Same treatment for the Genotype Viewer, if it's open.
         try:
             self._refresh_genotype_viewer_if_open()
+        except Exception:
+            pass
+
+        # ... and for the TIE
+        try:
+            self._refresh_tie_if_open()
         except Exception:
             pass
 
@@ -16912,6 +17343,11 @@ class GardenApp(InspectorMixin):
             # Pod is spent
             try:
                 flower["harvested"] = True
+                try:
+                    import birthday as _bd
+                    _bd.on_pod_harvested(self, plant, flower)
+                except Exception:
+                    pass
                 plant.sync_reproduction()
                 plant.ovules_left = int(getattr(plant, "ovules_per_pod", 7)) if plant.pods_remaining > 0 else 0
             except Exception:
@@ -18440,12 +18876,16 @@ class GardenApp(InspectorMixin):
         self._skip_to_sunny_day()
 
     def _good_garden_hour(self):
-        """A sunny morning in Gregor's working hours, outside winter — a
-        good time to plant, water, pollinate and emasculate."""
+        """A fine morning in Gregor's working hours, outside winter — a good
+        time to plant, water, pollinate and emasculate: dry, sunny or with
+        a few clouds (⛅). (Waiting for pure sunshine could skip weeks.)
+        In the tutorial only sunshine: Cyril and Mendel speak of it."""
         try:
             g = self.garden
             hour = int(g.clock_hour) % 24
-            return (7 <= hour <= 10 and g.weather == "\u2600\ufe0f"
+            fine = ("\u2600\ufe0f",) if getattr(self, "_tutorial_active", False) \
+                else ("\u2600\ufe0f", "\u26c5")
+            return (7 <= hour <= 10 and g.weather in fine
                     and int(g.month) not in (12, 1, 2))
         except Exception:
             return False
@@ -18480,10 +18920,14 @@ class GardenApp(InspectorMixin):
             except Exception:
                 pass
             if not getattr(self, "_tutorial_active", False):     # Cyril says it there
-                self._toast("A fine sunny morning, just as I predicted.", level="info")
+                if getattr(self.garden, "weather", "") == "\u26c5":
+                    self._toast("A fair morning: dry, with a few clouds. Good weather "
+                                "for the garden.", level="info")
+                else:
+                    self._toast("A fine sunny morning, just as I predicted.", level="info")
         else:
             if not getattr(self, "_tutorial_active", False):
-                self._toast("Fast Forward stopped before a sunny day came.", level="info")
+                self._toast("Fast Forward stopped before a fine day came.", level="info")
 
     def _run_fast_forward(self, total_hours):
         """Simulate `total_hours` hours at fast-forward speed."""
@@ -18496,10 +18940,19 @@ class GardenApp(InspectorMixin):
         self.running = False
         self.fast_forward = True
         self._set_ff_button_active(True)
-        try:
-            _set_bgm_fast_forward(True)
-        except Exception:
-            pass
+        # The music only turns fast once Fast Forward has run for a moment:
+        # a run that stops after an hour or two (»next fine morning« when
+        # the morning is already fine) leaves the music alone, instead of
+        # switching it to fast and straight back within a second.
+        _music = {"at": time.perf_counter() + 0.8, "fast": False}
+
+        def _music_tick():
+            if not _music["fast"] and time.perf_counter() >= _music["at"]:
+                _music["fast"] = True
+                try:
+                    _set_bgm_fast_forward(True)
+                except Exception:
+                    pass
 
         # Dismiss any visible wildlife immediately when FF starts
         try:
@@ -18574,8 +19027,37 @@ class GardenApp(InspectorMixin):
         _render_times = []
         _ff_start_t = time.perf_counter()
 
+        # A gentle pace for short runs: up to FF_PACED_MAX_DAYS days, one
+        # simulated day takes FF_PACED_SEC_PER_DAY seconds, the garden
+        # redrawn every hour — the plants are seen growing, day following
+        # night, and the fast music plays long enough to be heard. Longer
+        # runs go as fast as the computer can. (»Skip to sunny day« is
+        # paced too, for its first FF_PACED_MAX_DAYS days.) A slow
+        # computer simply runs as fast as it can: never slower than before.
+        _paced = days <= FF_PACED_MAX_DAYS or bool(getattr(self, "_sunny_skip_running", False))
+        _hour_s = FF_PACED_SEC_PER_DAY / 24.0
+        _all_flags = _tki.DONT_WAIT | _tki.ALL_EVENTS
+
+        def _paced_wait(deadline):
+            """Until `deadline`: answer the window (clicks, keys, repaints,
+            timers), so the FF button and closing still work while waiting."""
+            while True:
+                now_ = time.perf_counter()
+                if now_ >= deadline or not getattr(self, "fast_forward", False):
+                    return
+                try:
+                    for _k in range(40):
+                        if not self.root.tk.dooneevent(_all_flags):
+                            break
+                except Exception:
+                    return
+                rest = deadline - time.perf_counter()
+                if rest > 0:
+                    time.sleep(min(0.004, rest))
+
         _ff_stopped_early = False
         for step in range(total_hours):
+            _music_tick()
             # ---------------- New day detection & daily setup ----------------
             try:
                 day_key = (
@@ -18604,16 +19086,16 @@ class GardenApp(InspectorMixin):
                         "evening":   sum(st["hours"][18:23]) / 5.0,
                     }
                     self.garden.temp_updates_remaining = 3
-                    if st.get("rain_today"):
-                        self.garden.weather = "⛈" if st.get("thunder_today") else "🌧"
-                    elif st.get("snow_today"):
-                        self.garden.weather = "❄️"
-                    else:
-                        c = st.get("cloud_0_10", 5.0)
-                        self.garden.weather = (
-                            "☀️" if c < 4 else ("⛅" if c < 7 else "☁️")
-                        )
-                    rain_today = bool(st.get("rain_today"))
+                    # the weather of this hour (the garden's own rule: rain
+                    # only in the day's shower hours)
+                    try:
+                        self.garden._last_weather_eval_key = None
+                        self.garden._recompute_weather_for_date(
+                            sim_date, hour=int(self.garden.clock_hour) % 24,
+                            prev_icon=self.garden.weather)
+                    except Exception:
+                        pass
+                    rain_today = bool(st.get("rain_hours", st.get("rain_today")))
                 except Exception:
                     rain_today = False
 
@@ -18683,6 +19165,27 @@ class GardenApp(InspectorMixin):
                     pass
 
             # ---------------- UI refresh logic ----------------
+            if _paced and step >= FF_PACED_MAX_DAYS * 24:
+                _paced = False          # (a long »Skip to sunny day«: full speed now)
+            if _paced:
+                # every hour shown, then wait for the hour's turn
+                if _ui["cost"] <= _hour_s or _ui_free(1):
+                    _t0 = time.perf_counter()
+                    self.render_all()
+                    _dt = time.perf_counter() - _t0
+                    _prof["render"] += _dt
+                    _render_times.append(_dt)
+                    _t0 = time.perf_counter()
+                    try:
+                        self.root.update_idletasks()
+                    except Exception:
+                        pass
+                    _prof["event_pump"] += time.perf_counter() - _t0
+                    _ui_done(_dt + time.perf_counter() - _t0)
+                _paced_wait(_ff_start_t + (step + 1) * _hour_s)
+                if not getattr(self, "fast_forward", False):
+                    break               # stopped from the window meanwhile
+                continue
             _pump_input()
             if not getattr(self, "fast_forward", False):
                 break                   # stopped from the window meanwhile
@@ -18745,10 +19248,11 @@ class GardenApp(InspectorMixin):
         # correct day/night shading for the sim hour we landed on.
         self.fast_forward = False
         self._ff_run_count = int(getattr(self, "_ff_run_count", 0) or 0) + 1   # tutorial watches this
-        try:
-            _set_bgm_fast_forward(False)
-        except Exception:
-            pass
+        if _music["fast"]:
+            try:
+                _set_bgm_fast_forward(False)
+            except Exception:
+                pass
         self._daynight_last_advance = time.time()  # start interpolation from landed hour
         # One wildlife check right after landing, so visitors can turn up
         # straight away (FF itself never spawns any).
@@ -19234,7 +19738,7 @@ class GardenApp(InspectorMixin):
             for w_ in row.winfo_children():
                 w_.destroy()
             _ask = "How would you like to experience your garden?"
-            q_lbl.configure(text=_ask, font=("Segoe UI", 12, "bold"))
+            q_lbl.configure(text=_ask, font=("Segoe UI", 12, "bold"), wraplength=0, height=1)
             try:
                 for w_ in (name_lbl, stats_lbl):
                     w_.pack_forget()
@@ -19279,26 +19783,57 @@ class GardenApp(InspectorMixin):
             except Exception:
                 pass
 
+        # Two rows, three columns: Start new / Continue, Tutorial / Missions,
+        # Load garden / Exit. (A grid of its own inside the row: the
+        # difficulty choice below clears the row and packs into it.)
+        grid_ = tk.Frame(row, bg="#f5eee0")
+        grid_.pack()
+        _plain = dict(bg="#e0dccf", fg="#333333", font=("Segoe UI", 11))
+
+        def _put(btn, text, r, c):
+            _explain(btn, text).grid(row=r, column=c, sticky="ew", padx=(0, 10), pady=(0, 8))
+
+        _put(_make_flat_button_raw(grid_, "Start new", lambda: _ask_difficulty(),
+                                   bg=("#e0dccf" if has_save else "#7A9A3C"),
+                                   fg=("#333333" if has_save else "white"),
+                                   font=("Segoe UI", 11) if has_save else ("Segoe UI", 11, "bold")),
+             "Start a new garden", 0, 0)
         if has_save:
-            _explain(_make_flat_button_raw(row, "Continue", lambda: _pick("continue"),
-                                           bg="#7A9A3C", fg="white", font=("Segoe UI", 11, "bold")),
-                     ("Continue the tutorial where you left it" if in_tutorial
-                      else "Continue your latest garden")).pack(side="left", padx=(0, 10))
-        _explain(_make_flat_button_raw(row, "Start new", lambda: _ask_difficulty(),
-                                       bg=("#e0dccf" if has_save else "#7A9A3C"),
-                                       fg=("#333333" if has_save else "white"),
-                                       font=("Segoe UI", 11) if has_save else ("Segoe UI", 11, "bold")),
-                 "Start a new garden").pack(side="left", padx=(0, 10))
+            _put(_make_flat_button_raw(grid_, "Continue", lambda: _pick("continue"),
+                                       bg="#7A9A3C", fg="white", font=("Segoe UI", 11, "bold")),
+                 ("Continue the tutorial where you left it" if in_tutorial
+                  else "Continue your latest garden"), 1, 0)
+        _put(_make_flat_button_raw(grid_, "Tutorial", lambda: _pick("tutorial"), **_plain),
+             "Play the tutorial with Abbot Cyril", 0, 1)
+        _put(_make_flat_button_raw(grid_, "Missions", lambda: _pick("missions"), **_plain),
+             "Pursue one of Mendel's experiments in a garden of its own", 1, 1)
         if has_save:
-            _explain(_make_flat_button_raw(row, "Load garden", lambda: _pick("choose"),
-                                           bg="#e0dccf", fg="#333333", font=("Segoe UI", 11)),
-                     "Load a saved garden\u2026").pack(side="left", padx=(0, 10))
-        _explain(_make_flat_button_raw(row, "Tutorial", lambda: _pick("tutorial"),
-                                       bg="#e0dccf", fg="#333333", font=("Segoe UI", 11)),
-                 "Play the tutorial with Abbot Cyril").pack(side="left", padx=(0, 10))
-        _explain(_make_flat_button_raw(row, "Missions", lambda: _pick("missions"),
-                                       bg="#e0dccf", fg="#333333", font=("Segoe UI", 11)),
-                 "Pursue one of Mendel's experiments in a garden of its own").pack(side="left")
+            _put(_make_flat_button_raw(grid_, "Load garden", lambda: _pick("choose"), **_plain),
+                 "Load a saved garden\u2026", 0, 2)
+        _put(_make_flat_button_raw(grid_, "Exit garden", lambda: _pick("exit"), **_plain),
+             "Close the game (nothing is saved or changed)", 1, 2)
+        for c_ in range(3):
+            grid_.grid_columnconfigure(c_, uniform="startbtn")
+
+        # The hover explanations must fit the window (its size is fixed once
+        # shown): no wider than the buttons, and two lines kept free if one
+        # of them needs a second line.
+        _hover_texts = [_q_default, "Start a new garden",
+                        "Play the tutorial with Abbot Cyril",
+                        "Pursue one of Mendel's experiments in a garden of its own",
+                        "Close the game (nothing is saved or changed)"]
+        if has_save:
+            _hover_texts += ["Continue the tutorial where you left it" if in_tutorial
+                             else "Continue your latest garden", "Load a saved garden\u2026"]
+        try:
+            win.update_idletasks()
+            _gw = max(grid_.winfo_reqwidth() - 10, 200)
+            _qf = tkfont.Font(font=q_lbl.cget("font"))
+            q_lbl.configure(wraplength=_gw)
+            if any(_qf.measure(t) > _gw for t in _hover_texts):
+                q_lbl.configure(height=2)
+        except Exception:
+            pass
         win.protocol("WM_DELETE_WINDOW", lambda: _pick("new"))
 
         def _centre():
@@ -19532,6 +20067,17 @@ class GardenApp(InspectorMixin):
             pass
         os._exit(0)
 
+    def _exit_at_startup(self):
+        """»Exit garden« in the start-up window: the game closes at once,
+        WITHOUT saving (the garden behind the loading screen is still the
+        blank start-up one: saving it would overwrite the latest autosave)."""
+        try:
+            if _mixer_ready:
+                pygame.mixer.stop()
+        except Exception:
+            pass
+        self._force_exit()
+
     def _startup_continue_prompt(self):
         """At launch: if there is an earlier garden, ask whether to
         continue it or start a new one."""
@@ -19540,6 +20086,9 @@ class GardenApp(InspectorMixin):
         if tut:
             name, when, stats = tut
             choice = self._ask_continue_or_new(name, when, stats)
+            if choice == "exit":
+                self._exit_at_startup()
+                return
             if choice == "continue":
                 try:
                     import tutorial as _tut
@@ -19558,6 +20107,9 @@ class GardenApp(InspectorMixin):
         else:
             fp = name = None
             choice = self._ask_continue_or_new()
+        if choice == "exit":
+            self._exit_at_startup()
+            return
         if choice == "tutorial":
             try:
                 self.root.after(200, self._start_tutorial)
@@ -21418,6 +21970,8 @@ class GardenApp(InspectorMixin):
             'grid_rows': ROWS,
             'grid_cols': COLS,
             'season_mode': getattr(self, '_season_mode', 'off'),
+            # random weather: which of Mendel's months each month plays
+            'weather_seed': int(getattr(getattr(self, '_climate_v2', None), 'play_seed', 0) or 0),
         }
         
         # Serialize archive (for Trait Inheritance Explorer)
@@ -21673,6 +22227,18 @@ class GardenApp(InspectorMixin):
         # Restore UI settings
         ui_settings = save_data.get('ui_settings', {})
         self.running = ui_settings.get('running', False)
+        # the garden's own random weather (an older save gets one of its own
+        # now and keeps it from the next save on)
+        try:
+            _clim = getattr(self, '_climate_v2', None) or self._shared_climate()
+            _ws = int(ui_settings.get('weather_seed') or 0)
+            if _clim is not None:
+                _clim.play_seed = _ws if _ws else random.randrange(1, 10 ** 9)
+                _clim._month_cache.clear()
+                _clim._day_cache.clear()
+                self.garden._last_weather_eval_key = None
+        except Exception:
+            logging.debug("weather seed not restored", exc_info=True)
         self.enable_daynight = ui_settings.get('enable_daynight', True)
         try:
             self.daynight_var.set(bool(self.enable_daynight))
@@ -23305,8 +23871,8 @@ class GardenApp(InspectorMixin):
         outer.pack(fill="both", expand=True)
         tk.Label(outer, text="\u2744  Winter has come", font=("Segoe UI", 18, "bold"),
                  bg=BG, fg=INK).pack(anchor="w")
-        tk.Label(outer, text=("Nothing can be sown until spring. Skip ahead to the "
-                              "first days of spring?"),
+        tk.Label(outer, text=("Nothing can be sown until spring. Skip ahead to "
+                              "St. Gregory's Day, 12 March, when the farmers begin to sow?"),
                  font=("Segoe UI", 14), bg=BG, fg=MUT, wraplength=420,
                  justify="left").pack(anchor="w", pady=(8, 18))
         bar = tk.Frame(outer, bg=BG)
@@ -23357,17 +23923,20 @@ class GardenApp(InspectorMixin):
                 pass
 
     def _skip_to_spring(self):
-        """Fast-forward to 1 March, 6 a.m."""
+        """Fast-forward to St. Gregory's Day, 12 March, 6 a.m. — the old
+        farmers' day for sowing (»Gregor zeigt dem Bauern an, dass im Feld
+        er säen kann«), and Brother Gregor's own name day."""
         try:
             g = self.garden
             y, m = int(g.year), int(g.month)
             ty = y + 1 if m == 12 else y
             now = dt.datetime(y, m, int(g.day_of_month), int(g.clock_hour) % 24)
-            target = dt.datetime(ty, 3, 1, 6)
+            target = dt.datetime(ty, 3, 12, 6)
             hours = int((target - now).total_seconds() // 3600)
             if hours > 0:
                 self._run_fast_forward(hours)
-                self._toast("Spring has arrived.", level="info")
+                self._toast("St. Gregory's Day! The farmers say Gregory tells them it is "
+                            "time to sow. And your name day, Brother Gregor.", level="info")
         except Exception:
             logging.error("Skipping winter failed", exc_info=True)
 
@@ -23599,6 +24168,9 @@ class GardenApp(InspectorMixin):
             pass
         tie = TraitInheritanceExplorer(parent_window, self, default_pid=default_pid)
         self._tie_win = tie
+        # it follows the selection from now on (only a NEW selection
+        # changes its plant: _refresh_tie_if_open)
+        self._tie_idx = getattr(self, "selected_index", None)
         self._let_window_go_above_inspector(tie)
         if getattr(self, "_tutorial_active", False):
             # leave the status bar (Abbot Cyril's lines) at the bottom free

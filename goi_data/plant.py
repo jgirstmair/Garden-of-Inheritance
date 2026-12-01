@@ -10,6 +10,17 @@ import random
 from typing import Optional
 import tkinter as tk
 
+# How fast plants dry out in the soil, by stage (1.0 = the original rate).
+# A seed and a seedling have their roots in the top few centimetres and dry
+# out after a few sunny days; a grown pea reaches the deeper, moister soil
+# and lasts about a week and more without water.
+WATER_LOSS_BY_STAGE = {0: 0.5, 1: 0.5, 2: 0.5, 3: 0.35, 4: 0.22, 5: 0.22, 6: 0.22, 7: 0.22}
+WATER_LOSS_FACTOR = 1.0          # all stages at once (1.0 = as above)
+# Rain fills the soil by its millimetres: 1 mm = this many water points
+# (a 10 mm shower wets a dry bed well), up to RAIN_FILL_TO
+RAIN_POINTS_PER_MM = 2.0
+RAIN_FILL_TO = 78
+
 
 # Growth stage names for display
 STAGE_NAMES = {
@@ -807,7 +818,7 @@ class Plant:
         if whole:
             self.health = max(0, self.health - whole)
     
-    def tick_hour(self, weather: str, temp: float):
+    def tick_hour(self, weather: str, temp: float, rain_mm=None):
         """
         Update plant per hour (fine-grained system).
         
@@ -846,8 +857,14 @@ class Plant:
         # Weak plants lose water ~50% faster (reduced root system / poor stomatal control)
         if getattr(self, "is_weak", False):
             evap_rate *= 1.5
-        evap = max(0.2, min(3.3, evap_rate * weather_factor))
-        self.water = max(0, int(round(self.water - evap)))
+        stage_f = WATER_LOSS_BY_STAGE.get(int(getattr(self, "stage", 3) or 0), 0.35)
+        evap = max(0.2, min(3.3, evap_rate * weather_factor)) * stage_f * WATER_LOSS_FACTOR
+        # (fractions are gathered and taken off a whole point at a time:
+        # rounding each hour would make a small loss vanish altogether)
+        wdebt = float(self.__dict__.get("_water_debt", 0.0) or 0.0) + evap
+        whole = int(wdebt)
+        self._water_debt = wdebt - whole
+        self.water = max(0, int(self.water) - whole)
         # Its spot in the garden: on Realistic a few patches dry faster (set
         # by the game before each hour; 1.0 everywhere else). The extra is
         # gathered in fractions and taken off a whole point at a time, so
@@ -860,8 +877,16 @@ class Plant:
                 self.water = max(0, self.water - whole)
             self._soil_debt = debt - whole
         
-        # Rain adds water (with ceiling)
-        if weather in ("🌧", "⛈") and self.water < 55:
+        # Rain adds water: by its millimetres when the climate says how much
+        # falls this hour, else a little per rainy hour (as before)
+        if rain_mm is not None and rain_mm > 0:
+            if self.water < RAIN_FILL_TO:
+                rdebt = (float(self.__dict__.get("_rain_debt", 0.0) or 0.0)
+                         + rain_mm * RAIN_POINTS_PER_MM)
+                whole = int(rdebt)
+                self._rain_debt = rdebt - whole
+                self.water = min(RAIN_FILL_TO, self.water + whole)
+        elif weather in ("🌧", "⛈") and self.water < 55:
             inc = 1 if weather == "🌧" else 2
             self.water = min(70, self.water + inc)
         

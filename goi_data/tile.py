@@ -1542,8 +1542,8 @@ class TileCanvas(tk.Canvas):
                 pass
     
     def _sync_label_visibility(self):
-        """Plant number (or "dead"): only on hover, unless it carries the
-        pollen "!" (or the game wants all numbers shown)."""
+        """Plant number (or "dead"): only on hover (or when the game wants
+        all numbers shown)."""
         try:
             if self.plant is None:
                 self._id_sign_sync()
@@ -1673,13 +1673,12 @@ class TileCanvas(tk.Canvas):
                     pass
                 show_bang = False
             
-            # Pollen ready is shown as a "!" after the plant's number
-            # (e.g. "#89!") rather than a corner badge, so it never clashes
-            # with other corner markers.
+            # (Pollen ready used to be shown as "#89!" on the plot; the
+            # Inspect window shows it now, so the plot keeps its plain number.)
             self.itemconfig("bang_badge", state="hidden")
             try:
                 pid = getattr(self.plant, "id", "")
-                self.itemconfig(self.label_item, text=(f"#{pid}!" if show_bang else f"#{pid}"))
+                self.itemconfig(self.label_item, text=f"#{pid}")
             except Exception:
                 pass
             self._sync_label_visibility()

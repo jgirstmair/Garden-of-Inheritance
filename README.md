@@ -59,6 +59,20 @@ first start, and the garden-size wizard recommends a garden that fits.
   move in bigger steps, and the rain in Mendel's picture stays still.
 - Full screen is off by default on a Mac.
 
+## Sound and music (pygame)
+The game plays its music and sound effects with pygame. Without it the game
+still runs, but silently (pea_garden.log then says "pygame is not installed").
+
+Install it for the same Python you start the game with:
+
+    python3 -m pip install pygame-ce
+
+**Python 3.14:** the original `pygame` package does not install on Python 3.14
+yet. Use the community edition **pygame-ce** instead (it supports Python
+3.10–3.14 and is imported as `pygame`, so the game works with it unchanged):
+
+    python3.14 -m pip install pygame-ce
+
 ## Standard library modules (already included with Python)
 - tkinter (GUI framework) - usually pre-installed with Python
 - dataclasses
