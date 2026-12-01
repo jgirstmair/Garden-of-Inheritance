@@ -9053,6 +9053,7 @@ def show_tutorial_map(app):
 
     BG, PANEL, FG = "#f6efe0", "#fbf7ee", "#3b2a1a"
     win = tk.Toplevel(app.root)
+    win.withdraw()          # shown once placed (below)
     app._tutorial_map_win = win
     win.title("Tutorial")
     win.configure(bg=BG)
@@ -9187,9 +9188,14 @@ def show_tutorial_map(app):
 
     try:
         win.update_idletasks()
-        x = app.root.winfo_rootx() + (app.root.winfo_width() - win.winfo_width()) // 2
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - win.winfo_reqwidth()) // 2
         y = app.root.winfo_rooty() + 120
         win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    # shown only now, in its place (the Mac showed it at the left first)
+    try:
+        win.deiconify()
     except Exception:
         pass
 

@@ -188,23 +188,41 @@ def _night_image(path, step):
 
 
 # ---- Rain: dimmed picture with slanted streaks falling ---------------------
-_RAIN_FRAMES = 10
+_RAIN_FRAMES = 20              # one loop = 1 s (20 frames of 50 ms)
 _WINTER_HOURS = (6, 14, 22)    # winter: Mendel only appears at the weather measurements
 _RAIN_LEAVE_DELAY_S = 5.0       # real seconds of rain before Gregor goes indoors
                                 # (real time, so it works at every speed)
-_RAIN_FRAME_MS = 100
+_RAIN_FRAME_MS = 50
+_SNOW_FRAME_MS = 67             # (snow: 72 frames, a 4.8 s loop)
 _RAIN_STYLES = {            # name -> (streaks per 158x265 px, dimming 0-1)
     "rain": (130, 0.85),
     "storm": (230, 1.0),
     "snow": (70, 0.30),
 }
-_SNOW_FRAMES = 48               # snow falls slowly, so its loop is longer
+_SNOW_FRAMES = 72               # snow falls slowly, so its loop is longer
+
+
+def _slow_tk():
+    """A Mac with the old Tk 8.6: every new picture repaints far more of the
+    window there, so the rain and snow move in fewer, bigger steps (as fast
+    as everywhere else, just less fluid). Tk 9 swaps pictures cheaply."""
+    try:
+        import tkinter
+        return sys.platform == "darwin" and float(tkinter.TkVersion) < 9.0
+    except Exception:
+        return False
+
+
+def _frame_step(style):
+    """Frames moved on per tick: 1, or several on a slow Tk."""
+    if not _slow_tk():
+        return 1
+    return 3 if style == "snow" else 4          # ~5 pictures a second
 
 
 def _frame_ms(style):
-    # On a Mac every new picture makes Tk repaint far more of the window,
-    # so the rain there falls at half the frame rate (still smooth).
-    return _RAIN_FRAME_MS * (2 if sys.platform == "darwin" else 1)
+    base = _SNOW_FRAME_MS if style == "snow" else _RAIN_FRAME_MS
+    return base * _frame_step(style)
 
 
 def _anim_on(app):
@@ -282,33 +300,47 @@ def _rain_image(path, style, frame, step=0, flash=False, whole_loop=True):
     return _rain_image_build(path, style, frame, step, flash)
 
 
+_rain_bases = {}            # (path, style, step, flash) -> the dimmed picture (RGBA)
+
+
 def _rain_image_build(path, style, frame, step, flash=False):
     key = (path, style, step, frame, flash)
     try:
-        from PIL import Image, ImageEnhance, ImageTk
-        amt = _RAIN_STYLES[style][1]
-        im = Image.open(path).convert("RGBA")
-        r, g, b, a = im.split()
-        rgb = Image.merge("RGB", (r, g, b))
-        if step > 0:                                  # dusk/night as well
-            dn = step / float(_NIGHT_STEPS)
-            rgb = ImageEnhance.Brightness(rgb).enhance(1.0 - 0.58 * dn)
-            rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (28, 44, 96)), 0.22 * dn)
-        rgb = ImageEnhance.Brightness(rgb).enhance(1 - 0.40 * amt)
-        rgb = ImageEnhance.Color(rgb).enhance(1 - 0.30 * amt)
-        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (70, 84, 110)), 0.16 * amt)
-        r, g, b = rgb.split()
-        if flash:                                     # lightning: bright, bluish-white
-            rgb = ImageEnhance.Brightness(Image.merge("RGB", (r, g, b))).enhance(2.3)
-            rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (225, 235, 255)), 0.30)
-            r, g, b = rgb.split()
-        im = Image.merge("RGBA", (r, g, b, a))
+        from PIL import Image, ImageTk
+        bkey = (path, style, step, flash)
+        im = _rain_bases.get(bkey)
+        if im is None:
+            if len(_rain_bases) > 8:
+                _rain_bases.clear()
+            im = _rain_bases[bkey] = _rain_base(path, style, step, flash)
         im = Image.alpha_composite(im, _rain_overlay_frames(im.size, style)[frame % _nframes(style)])
         photo = ImageTk.PhotoImage(im)
     except Exception:
         photo = None
     _rain_photos[key] = photo
     return photo
+
+
+def _rain_base(path, style, step, flash):
+    """The picture dimmed for the weather (and the hour), without drops."""
+    from PIL import Image, ImageEnhance
+    amt = _RAIN_STYLES[style][1]
+    im = Image.open(path).convert("RGBA")
+    r, g, b, a = im.split()
+    rgb = Image.merge("RGB", (r, g, b))
+    if step > 0:                                  # dusk/night as well
+        dn = step / float(_NIGHT_STEPS)
+        rgb = ImageEnhance.Brightness(rgb).enhance(1.0 - 0.58 * dn)
+        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (28, 44, 96)), 0.22 * dn)
+    rgb = ImageEnhance.Brightness(rgb).enhance(1 - 0.40 * amt)
+    rgb = ImageEnhance.Color(rgb).enhance(1 - 0.30 * amt)
+    rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (70, 84, 110)), 0.16 * amt)
+    r, g, b = rgb.split()
+    if flash:                                     # lightning: bright, bluish-white
+        rgb = ImageEnhance.Brightness(Image.merge("RGB", (r, g, b))).enhance(2.3)
+        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (225, 235, 255)), 0.30)
+        r, g, b = rgb.split()
+    return Image.merge("RGBA", (r, g, b, a))
 
 
 def _pick(pool, avoid=None):
@@ -513,13 +545,15 @@ class MendelPortrait:
                     self._rain_job = self.app.root.after(1000, self._rain_anim_tick)
                 return
             self._rain_ticks += 1
-            self._rain_frame = (self._rain_frame + 1) % _nframes(style or "rain")
+            self._rain_frame = ((self._rain_frame + _frame_step(style or "rain"))
+                                % _nframes(style or "rain"))
             ctx = self._rain_ctx
             locked = time.monotonic() < getattr(self.app, "_portrait_locked_until", 0.0)
             # Fast path: same picture, same weather -> just swap in the next
             # prepared frame. A full re-check (_apply) once a second.
             if (style and ctx and ctx[1] == style and not locked
-                    and not self._tut_owns() and self._rain_ticks % 8):
+                    and not self._tut_owns()
+                    and self._rain_ticks % max(1, 1000 // _frame_ms(style))):
                 path, _st, step, base = ctx
                 img = _rain_image(path, style, self._rain_frame, step, self._lightning)
                 if img is not None:

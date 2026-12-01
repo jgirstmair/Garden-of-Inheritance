@@ -3401,6 +3401,9 @@ class GardenApp(InspectorMixin):
          "Found the pod with the party hat on Mendel's birthday, 20 July, and harvested it."),
         ("storm_watcher", "Weathering the Storm",
          "Waited out a thunderstorm: three flashes of lightning and their thunder, in one storm."),
+        ("global_warming", "Global Warming",
+         "Compared Brno in 2025 with Mendel's time in the Observatory: the same three hours, "
+         "about one and a half degrees warmer."),
         ("temp_day", "Three Readings",
          "Took all three temperature readings of one day yourself (6:00, 14:00 and 22:00)."),
         ("temp_week", "A Week of Readings",
@@ -3434,7 +3437,7 @@ class GardenApp(InspectorMixin):
                       "mission_hidden_seven", "mission_close_ratio", "mission_true_to_type", "mission_six_generations",
                       "mission_dihybrid")),
         ("Weather Observer", ("temp_day", "temp_week", "temp_month", "temp_year",
-                              "storm_watcher")),
+                              "storm_watcher", "global_warming")),
         ("Garden Visitors", ("pea_weevil", "weevil_5", "weevil_10", "weevil_20",
                              "species_3", "species_all", "all_on_one")),
         ("Secrets", ("mendel_birthday",)),
@@ -7562,6 +7565,8 @@ class GardenApp(InspectorMixin):
             self._last_temp_check_hour = self.garden.clock_hour
             # readings taken in the Observatory window count for the achievements too
             self.temp_tracker.on_manual_measurement = self._check_observer_achievements
+            # Brno 2025 against Mendel's averages on the plot: »Global Warming«
+            self.temp_tracker.on_warming_seen = self._award_global_warming
             # saved readings may already make a streak (checked once at start)
             self.root.after(3000, self._check_observer_achievements)
 
@@ -15153,13 +15158,15 @@ class GardenApp(InspectorMixin):
 
     def _open_paged_info_popup(self, title, pages, extra_buttons=None, page_art=None,
                                last_page_scene=False, text_scale=1.0, on_last_page=None,
-                               page_scene=None):
+                               page_scene=None, page_portrait=None):
         """
         Generic paged info window — styled like the Genotype Explorer
         (_apply_inspector_theme). pages: list of (heading, body) tuples;
         the last page renders slightly smaller/italic (used for a
         citation). extra_buttons: optional list of (label, command)
         tuples placed in the nav row, between Prev/Next and Close.
+        page_portrait: optional page_portrait(i) -> (PhotoImage, caption) or
+        None: a picture of a person right of the page's text (Dzierzon).
         Shared by the beehive and measuring-station popups so there's
         only one pager implementation to get right — see the comment
         inside _render_page about why Prev/Next get rebuilt each page
@@ -15198,10 +15205,22 @@ class GardenApp(InspectorMixin):
         title_lbl = tk.Label(content, text="", font=_f_title,
                               wraplength=_wrap, justify="left")
         title_lbl.pack(anchor="w")
-        body_lbl = tk.Label(content, text="", font=_f_body,
+        # the text, with room for a portrait on its right (page_portrait)
+        text_row = tk.Frame(content)
+        text_row.pack(fill="x", anchor="w")
+        text_col = tk.Frame(text_row)
+        text_col.pack(side="left", fill="x", expand=True, anchor="n")
+        portrait_box = tk.Frame(text_row)          # packed only on pages with a portrait
+        portrait_img = tk.Label(portrait_box)
+        portrait_img.pack()
+        portrait_cap = tk.Label(portrait_box, text="", fg="#6b5a44", justify="center",
+                                font=("Segoe UI", round(9 * _ts), "italic"))
+        portrait_cap.pack(pady=(4, 0))
+        _portrait_gap = 18
+        body_lbl = tk.Label(text_col, text="", font=_f_body,
                              wraplength=_wrap, justify="left")
         body_lbl.pack(anchor="w", pady=(10, 0))
-        link_lbl = tk.Label(content, text="", fg="#1a5fb4",
+        link_lbl = tk.Label(text_col, text="", fg="#1a5fb4",
                             font=("Segoe UI", round(10 * _ts), "underline"),
                             wraplength=_wrap, justify="left")
 
@@ -15248,9 +15267,35 @@ class GardenApp(InspectorMixin):
                                 bg="#e0dccf", fg="#333333",
                                 font=("Segoe UI", 12, "bold")).pack(side="right")
 
+        def _set_portrait(i):
+            """The portrait of page i (or none); the body text makes room for it."""
+            pp = None
+            if page_portrait is not None:
+                try:
+                    pp = page_portrait(i)
+                except Exception:
+                    logging.debug("page_portrait failed", exc_info=True)
+                    pp = None
+            if pp and pp[0] is not None:
+                img, cap = pp
+                portrait_img.configure(image=img)
+                portrait_img.image = img
+                portrait_cap.configure(text=cap or "")
+                if not portrait_box.winfo_manager():
+                    portrait_box.pack(side="right", anchor="n", padx=(_portrait_gap, 0),
+                                      pady=(14, 0), before=text_col)
+                w_ = _wrap - img.width() - _portrait_gap
+            else:
+                if portrait_box.winfo_manager():
+                    portrait_box.pack_forget()
+                w_ = _wrap
+            body_lbl.configure(wraplength=w_)
+            link_lbl.configure(wraplength=w_)
+
         def _render_page():
             i = state["idx"]
             heading, body = pages[i]
+            _set_portrait(i)
             is_last = (i == len(pages) - 1)
             # read to the end (once per window): e.g. an achievement
             if is_last and on_last_page is not None and not state.get("end_seen"):
@@ -15359,7 +15404,8 @@ class GardenApp(InspectorMixin):
         # looked janky. Measured per page rather than guessed, since
         # wrapped-text height is hard to predict from character count.
         max_w, max_h = 0, 0
-        for heading, body in pages:
+        for _pi, (heading, body) in enumerate(pages):
+            _set_portrait(_pi)
             title_lbl.configure(text=heading)
             body_lbl.configure(text=body)
             content.update_idletasks()
@@ -15450,9 +15496,33 @@ class GardenApp(InspectorMixin):
                                      bg=self.INSPECTOR_BG)
             return st.canvas
 
+        # Johann Dzierzon on the pages that tell about him
+        # (icons/dzierzon.png, cut out of a photograph of him in old age)
+        _dz_pages = {1, 2, 3}
+
+        def _portrait(i):
+            if i not in _dz_pages:
+                return None
+            img = getattr(self, "_dzierzon_img", None)
+            if img is None:
+                pth = os.path.join(ICONS_DIR, "dzierzon.png")
+                if not os.path.isfile(pth):
+                    if not getattr(self, "_dzierzon_missing_logged", False):
+                        self._dzierzon_missing_logged = True
+                        logging.info("Beehive: no portrait of Dzierzon (%s not found)", pth)
+                    return None
+                try:
+                    pil = Image.open(pth).convert("RGBA")
+                    pil.thumbnail((140, 234), Image.LANCZOS)
+                    img = self._dzierzon_img = ImageTk.PhotoImage(pil)
+                except Exception:
+                    return None
+            return img, "Johann Dzierzon\n1811\u20131906"
+
         self._open_paged_info_popup("Beehive", pages,
                                     page_art=self._bee_popup_images,
                                     page_scene=_scene,
+                                    page_portrait=_portrait,
                                     last_page_scene=True, text_scale=1.5,
                                     on_last_page=lambda w: self._award_read_to_end(
                                         w, "read_beehive", "Bees and Peas",
@@ -16687,6 +16757,21 @@ class GardenApp(InspectorMixin):
             n += 1
             cur -= dt.timedelta(days=1)
         return n
+
+    def _award_global_warming(self, warmer):
+        """The Observatory's plot showed Brno 2025 against Mendel's averages
+        (warmer: the difference over the year, °C)."""
+        try:
+            if not self._award_achievement("global_warming"):
+                return
+            txt = (f"A glimpse of the future, Gregor? Br\u00fcnn in the year 2025: "
+                   f"{abs(warmer):.1f} degrees {'warmer' if warmer >= 0 else 'colder'} than in "
+                   "our notebooks, the mornings and evenings most of all. Only a long, "
+                   "faithful record can show such a change \u2013 keep reading the "
+                   "thermometer.")
+            self.root.after(700, lambda: self._show_cyril_congrats("Global Warming", txt))
+        except Exception:
+            pass
 
     def _check_observer_achievements(self):
         try:

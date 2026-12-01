@@ -560,6 +560,7 @@ def open_pure_quiz(app):
         pass
     bg = getattr(app, "INSPECTOR_BG", BG)
     win = tk.Toplevel(app.root)
+    win.withdraw()          # shown once placed (below)
     app._pure_q_win = win
     win.title("Abbot Cyril asks")
     win.configure(bg=bg)
@@ -655,6 +656,11 @@ def open_pure_quiz(app):
         x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
         y = app.root.winfo_rooty() + 110
         win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    # shown only now, in its place (the Mac showed it at the left first)
+    try:
+        win.deiconify()
     except Exception:
         pass
     return win
@@ -796,6 +802,7 @@ def open_seven_record(app, plant, trait, on_done=None, near=None):
     pid = getattr(plant, "id", "?")
     bg = getattr(app, "INSPECTOR_BG", BG)
     win = tk.Toplevel(app.root)
+    win.withdraw()          # shown once placed (below)
     app._seven_win = win
     win.title("Your notebook")
     win.configure(bg=bg)
@@ -914,6 +921,11 @@ def open_seven_record(app, plant, trait, on_done=None, near=None):
         x = max(0, min(x, sw - ww - 10))
         y = max(0, min(y, sh - wh - 60))
         win.geometry(f"+{x}+{y}")
+    except Exception:
+        pass
+    # shown only now, in its place (the Mac showed it at the left first)
+    try:
+        win.deiconify()
     except Exception:
         pass
     return win
@@ -1278,6 +1290,7 @@ def open_season_question(app):
     _r.shuffle(choices)                      # (in a new order every time)
     bg = getattr(app, "INSPECTOR_BG", BG)
     win = tk.Toplevel(app.root)
+    win.withdraw()          # shown once placed (below)
     app._season_q_win = win
     win.title("Abbot Cyril asks")
     win.configure(bg=bg)
@@ -1374,6 +1387,11 @@ def open_season_question(app):
             x = app.root.winfo_rootx() + app.root.winfo_width() - ww - 20
             y = app.root.winfo_rooty() + 120
         win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    # shown only now, in its place (the Mac showed it at the left first)
+    try:
+        win.deiconify()
     except Exception:
         pass
     return win
@@ -1543,6 +1561,7 @@ def open_wrinkled_question(app):
         pass
     bg = getattr(app, "INSPECTOR_BG", BG)
     win = tk.Toplevel(app.root)
+    win.withdraw()          # shown once placed (below)
     app._wrinkled_q_win = win
     win.title("Abbot Cyril asks")
     win.configure(bg=bg)
@@ -1652,6 +1671,11 @@ def open_wrinkled_question(app):
         x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
         y = app.root.winfo_rooty() + (app.root.winfo_height() - wh) // 2
         win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    # shown only now, in its place (the Mac showed it at the left first)
+    try:
+        win.deiconify()
         entries[(rec, dom)].focus_set()
     except Exception:
         pass
@@ -3431,6 +3455,10 @@ def open_prediction(app):
     traits = p.get("traits") or []
     bg = getattr(app, "INSPECTOR_BG", BG)
     win = tk.Toplevel(app.root)
+    try:
+        app._hide_until_placed(win)   # (shown once centred: _center_on_screen)
+    except Exception:
+        pass
     app._roulette_pred_win = win
     win.title("Your predictions")
     win.configure(bg=bg)

@@ -1,72 +1,200 @@
 """
-Mendel Temperature Measurement - Classic Style (OPTIMIZED)
+Meteorological Observatory - temperature readings at Mendel's three times.
 
-This version ensures reliable data saving and plotting for both simulation and modern measurements.
+Mendel read the thermometer at 6:00, 14:00 and 22:00. The player can do the
+same in the garden ("Your readings"), log real temperatures of today
+("Today, outside"), and compare everything on one plot with:
 
-KEY FIXES:
-1. All measurements now include 'month' and 'year' fields (required for plotting)
-2. Data validation on load prevents malformed entries
-3. Both simulation AND modern measurements appear on plot
-4. Clear visual distinction: simulation (black borders), modern (red borders)
-5. Console logging for debugging data flow
+  * Mendel's averages 1848-1878 (the "Mittel" rows of Liznar's tables V-VII,
+    J. Liznar 1886, "Ueber das Klima von Bruenn", Verh. naturf. Ver. Bruenn 24: 3-70),
+  * one of Mendel's years as he measured it (1848-1883),
+  * Brno 2025 (data/brno_2025_06_14_22.csv).
 
-FONT SIZE ADJUSTMENT GUIDE:
-Modify these constants to change all fonts at once:
+The window follows the plant windows' look (parchment, flat tabs with the
+one in front dark red). The plot is built once and only redrawn when a
+switch changes; matplotlib is loaded the first time the plot is shown.
 """
 
-import tkinter as tk
-from tkinter import ttk, messagebox, StringVar
+import csv
 import datetime as dt
 import json
+import logging
 import os
-from pathlib import Path
-import csv
 import platform
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk, messagebox, StringVar
 
 _IS_MAC = (platform.system() == "Darwin")
 
-# === FONT SIZES - ADJUST THESE TO CHANGE ALL FONTS ===
-FONT_TITLE = 14          # Main titles
-FONT_HEADING = 12        # Section headings  
-FONT_BODY = 11           # Regular text
-FONT_SMALL = 10          # Secondary text
-FONT_TEMP_DISPLAY = 20   # Large temperature display
+# --- look (as the plant windows: plant_window.py / the Genotype viewer) -----
+BG = "#f5f0e6"            # window
+CARD = "#fbf7ee"          # cards and the plot's surface
+CARD_EDGE = "#ddd4bf"
+INK = "#3b2a1a"
+MUTED = "#7a6a55"
+CHIP = "#e8dfc9"          # a switch that is off
+CHIP_ON = "#8B4226"       # a switch that is on (as the tab in front)
+GREEN = "#7A9A3C"         # the main action when it can be done
+GREY_BTN = "#e0dccf"
+FONT = "Segoe UI"
 
-# === COLOR SCHEME (from plot) ===
-COLOR_MORNING = '#4A5F7A'        # Blue-gray
-COLOR_AFTERNOON = '#8B4513'      # Saddle brown
-COLOR_EVENING = '#2F4F4F'        # Dark slate gray
-COLOR_BG_PARCHMENT = '#F5F3E8'   # Parchment background
-COLOR_BG_LIGHT = '#FDFCF5'       # Light cream
-COLOR_TEXT_PRIMARY = '#333333'   # Dark text
-COLOR_TEXT_SECONDARY = '#666666' # Gray text
-COLOR_BORDER = '#5D4E37'         # Dark brown
-COLOR_SEPARATOR = '#DDDDDD'      # Light gray
+# the three times of day: one colour each, everywhere (validated: CVD-safe,
+# >= 3:1 on the card surface)
+TIME_COLORS = {6: "#2f6db5", 14: "#c4562a", 22: "#6a4c9c"}
+HOUR_NAMES = {6: "Morning", 14: "Afternoon", 22: "Evening"}
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-try:
-    from matplotlib.figure import Figure
-    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-    MATPLOTLIB_AVAILABLE = True
-except ImportError:
-    Figure = None
-    FigureCanvasTkAgg = None
-    MATPLOTLIB_AVAILABLE = False
+# Mendel's averages ("Mittel", Liznar tables V-VII, 1848-1878): used if the
+# climate file can't be read
+_MITTEL = {
+    1: {6: -3.9, 14: -0.5, 22: -2.8}, 2: {6: -2.5, 14: 2.5, 22: -0.9},
+    3: {6: 0.2, 14: 7.1, 22: 2.3}, 4: {6: 5.0, 14: 14.1, 22: 7.7},
+    5: {6: 9.9, 14: 19.1, 22: 12.2}, 6: {6: 14.4, 14: 23.5, 22: 16.2},
+    7: {6: 15.3, 14: 25.1, 22: 17.7}, 8: {6: 14.9, 14: 24.0, 22: 17.3},
+    9: {6: 10.6, 14: 20.2, 22: 13.2}, 10: {6: 6.8, 14: 14.5, 22: 8.8},
+    11: {6: 1.7, 14: 5.4, 22: 2.7}, 12: {6: -2.4, 14: 0.5, 22: -1.9},
+}
+AVG_LABEL = "Mendel's averages 1848–1878"
 
-# Try to import scipy for smooth curves (optional)
-try:
-    from scipy.interpolate import make_interp_spline
-    import numpy as np
-    SCIPY_AVAILABLE = True
-except ImportError:
-    SCIPY_AVAILABLE = False
+# (kept for older code that imports them)
+FONT_TITLE, FONT_HEADING, FONT_BODY, FONT_SMALL, FONT_TEMP_DISPLAY = 14, 12, 11, 10, 20
+MATPLOTLIB_AVAILABLE = None      # known once the plot is first shown
+
+
+def _doy_x(date_obj):
+    """A date as a position on the plot: 1.0 = 1 January ... 13.0 = end of
+    December (each month one unit wide)."""
+    y, m = date_obj.year, date_obj.month
+    nxt = dt.date(y + (m == 12), 1 if m == 12 else m + 1, 1)
+    dim = (nxt - dt.date(y, m, 1)).days
+    return m + (date_obj.day - 0.5) / dim
+
+
+def _periodic_curve(values, n=480):
+    """A smooth closed curve through 12 monthly values placed at mid-month,
+    wrapping December into January: xs, ys (x from 1.0 = 1 January to
+    13.0 = 31 December). Monotone between two months (Fritsch-Carlson): it
+    passes through every value and never goes beyond its two neighbours, so
+    the smoothing adds no highs or lows that are not in the numbers."""
+    v = [float(x) for x in values]
+    N = len(v)
+    d = [v[(i + 1) % N] - v[i] for i in range(N)]          # slope to the next month
+    m = []
+    for i in range(N):
+        a, b = d[i - 1], d[i]                              # in and out of month i
+        m.append(0.0 if a * b <= 0 else (a + b) / 2.0)
+    for i in range(N):                                     # keep each piece monotone
+        if d[i] == 0:                                      # flat: flat at both ends
+            m[i] = m[(i + 1) % N] = 0.0
+            continue
+        al, be = m[i] / d[i], m[(i + 1) % N] / d[i]
+        t = al * al + be * be
+        if t > 9.0:
+            k = 3.0 / t ** 0.5
+            m[i] = k * al * d[i]
+            m[(i + 1) % N] = k * be * d[i]
+    xs, ys = [], []
+    steps = max(4, n // N)
+    for i in range(-1, N):                                 # (-1: December before 1 January)
+        p0, p1 = v[i % N], v[(i + 1) % N]
+        m0, m1 = m[i % N], m[(i + 1) % N]
+        for k in range(steps):
+            t = k / float(steps)
+            h00 = 2 * t ** 3 - 3 * t * t + 1
+            h10 = t ** 3 - 2 * t * t + t
+            h01 = -2 * t ** 3 + 3 * t * t
+            h11 = t ** 3 - t * t
+            x = i + 1.5 + t
+            if 1.0 <= x <= 13.0:
+                xs.append(x)
+                ys.append(h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1)
+    # the very end (31 December)
+    if xs and xs[-1] >= 13.0:
+        return xs, ys
+    t = 0.5
+    p0, p1, m0, m1 = v[N - 1], v[0], m[N - 1], m[0]
+    xs.append(13.0)
+    ys.append((2 * t ** 3 - 3 * t * t + 1) * p0 + (t ** 3 - 2 * t * t + t) * m0
+              + (-2 * t ** 3 + 3 * t * t) * p1 + (t ** 3 - t * t) * m1)
+    return xs, ys
+
+
+def _flat_button(parent, text, command, bg=GREY_BTN, fg=INK, bold=False, size=11, padx=12, pady=5,
+                 image=None):
+    """A flat button that keeps its colours on every system (a Label: the
+    Mac ignores a Button's colours). image: a small picture left of the text."""
+    b = tk.Label(parent, text=text, bg=bg, fg=fg, cursor="hand2", padx=padx, pady=pady,
+                 font=(FONT, size, "bold" if bold else "normal"))
+    if image is not None:
+        b.configure(image=image, compound="left")
+        b.image = image
+    b._bg = bg
+    b._enabled = True
+
+    def _click(_e=None):
+        if getattr(b, "_enabled", True):
+            command()
+    b.bind("<Button-1>", _click)
+    b.bind("<Enter>", lambda e: b._enabled and b.configure(bg=_shade(b._bg)))
+    b.bind("<Leave>", lambda e: b.configure(bg=b._bg))
+    return b
+
+
+def _set_button(b, bg=None, fg=None, enabled=None, text=None):
+    if bg is not None:
+        b._bg = bg
+        b.configure(bg=bg)
+    if fg is not None:
+        b.configure(fg=fg)
+    if enabled is not None:
+        b._enabled = bool(enabled)
+        b.configure(cursor="hand2" if enabled else "arrow")
+    if text is not None:
+        b.configure(text=text)
+
+
+_icon_cache = {}
+
+
+def _icon(name):
+    """A small picture from the game's icons folder (None if missing)."""
+    if name in _icon_cache:
+        return _icon_cache[name]
+    img = None
+    try:
+        from PIL import Image, ImageTk
+        try:
+            from icon_loader import ICONS_DIR
+        except Exception:
+            ICONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
+        pth = os.path.join(ICONS_DIR, name)
+        if os.path.isfile(pth):
+            img = ImageTk.PhotoImage(Image.open(pth).convert("RGBA"))
+    except Exception:
+        img = None
+    _icon_cache[name] = img
+    return img
+
+
+def _shade(hex_color, f=0.92):
+    try:
+        h = hex_color.lstrip("#")
+        r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+        return "#%02x%02x%02x" % (int(r * f), int(g * f), int(b * f))
+    except Exception:
+        return hex_color
+
 
 class TemperatureTracker:
-    """Temperature tracking following Mendel's schedule."""
-    
+    """Temperature readings following Mendel's schedule."""
+
     VALID_HOURS = [6, 14, 22]
-    HOUR_NAMES = {6: "Morning", 14: "Afternoon", 22: "Evening"}
-    
-    def __init__(self, garden_env, data_dir="data", climate_csv="climate/mendel_yearly_monthly_6_14_22.csv"):
+    HOUR_NAMES = HOUR_NAMES
+
+    def __init__(self, garden_env, data_dir="data",
+                 climate_csv="climate/mendel_monthly_6_14_22.csv"):
         self.garden_env = garden_env
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(exist_ok=True)
@@ -78,1609 +206,1123 @@ class TemperatureTracker:
         self._load_measurements()
         self._load_modern_measurements()
         self.window = None
-    
+        self._brno_cache = None
+        self._plot = None
+
+    # ------------------------------------------------------------------ data
     def _load_averages(self, path):
-        """Load Mendel's 15-year averages."""
-        if not os.path.exists(path):
-            # Adjusted values: 6am reduced by ~0.5°C, 14:00 increased by ~0.5°C
-            return {1:{6:-4.4,14:0.0,22:-2.8},2:{6:-3.0,14:3.0,22:-0.9},3:{6:-0.3,14:7.6,22:2.3},
-                   4:{6:4.5,14:14.6,22:7.7},5:{6:9.4,14:19.6,22:12.2},6:{6:13.9,14:24.0,22:16.2},
-                   7:{6:14.8,14:25.6,22:17.7},8:{6:14.4,14:24.5,22:17.3},9:{6:10.1,14:20.7,22:13.2},
-                   10:{6:6.3,14:15.0,22:8.8},11:{6:1.2,14:5.9,22:2.7},12:{6:-2.9,14:1.0,22:-1.9}}
-        
+        """Mendel's averages at 6, 14 and 22 h per month (the averages file;
+        a year-by-year file is averaged over its years)."""
         try:
-            with open(path, 'r') as f:
-                reader = csv.DictReader(f)
-                monthly_data = {}
-                for row in reader:
-                    m = int(row['month'])
-                    if m not in monthly_data:
-                        monthly_data[m] = {6:[],14:[],22:[]}
-                    monthly_data[m][6].append(float(row['T06_C']))
-                    monthly_data[m][14].append(float(row['T14_C']))
-                    monthly_data[m][22].append(float(row['T22_C']))
-                return {m: {h: sum(monthly_data[m][h])/len(monthly_data[m][h]) for h in [6,14,22]} 
-                       for m in monthly_data}
-        except:
-            # Adjusted values: 6am reduced by ~0.5°C, 14:00 increased by ~0.5°C
-            return {1:{6:-4.4,14:0.0,22:-2.8},2:{6:-3.0,14:3.0,22:-0.9},3:{6:-0.3,14:7.6,22:2.3},
-                   4:{6:4.5,14:14.6,22:7.7},5:{6:9.4,14:19.6,22:12.2},6:{6:13.9,14:24.0,22:16.2},
-                   7:{6:14.8,14:25.6,22:17.7},8:{6:14.4,14:24.5,22:17.3},9:{6:10.1,14:20.7,22:13.2},
-                   10:{6:6.3,14:15.0,22:8.8},11:{6:1.2,14:5.9,22:2.7},12:{6:-2.9,14:1.0,22:-1.9}}
-    
+            with open(path, "r", encoding="utf-8-sig") as f:
+                rows = list(csv.DictReader(f))
+            acc = {}
+            for r in rows:
+                m = int(r["month"])
+                d = acc.setdefault(m, {6: [], 14: [], 22: []})
+                d[6].append(float(r["T06_C"]))
+                d[14].append(float(r["T14_C"]))
+                d[22].append(float(r["T22_C"]))
+            out = {m: {h: sum(v[h]) / len(v[h]) for h in (6, 14, 22)} for m, v in acc.items()}
+            if len(out) == 12:
+                return out
+        except Exception:
+            pass
+        return {m: dict(v) for m, v in _MITTEL.items()}
+
+    def _load_list(self, path):
+        out = []
+        if not path.exists():
+            return out
+        try:
+            with open(path, "r") as f:
+                loaded = json.load(f)
+        except Exception:
+            logging.warning("Observatory: could not read %s", path, exc_info=True)
+            return out
+        fixed = 0
+        for m in loaded:
+            if not isinstance(m, dict) or "temperature" not in m or "hour" not in m:
+                continue
+            if "month" not in m or "year" not in m:
+                try:
+                    d = dt.datetime.strptime(m["date"], "%Y-%m-%d")
+                    m["month"], m["year"] = d.month, d.year
+                    fixed += 1
+                except Exception:
+                    continue
+            out.append(m)
+        return out
+
     def _load_measurements(self):
-        """Load simulation measurements with data validation."""
-        if self.measurements_file.exists():
-            try:
-                with open(self.measurements_file, 'r') as f:
-                    loaded = json.load(f)
-                    # Validate and fix each measurement
-                    self.measurements = []
-                    fixed_count = 0
-                    for m in loaded:
-                        # Ensure all required fields exist
-                        if 'temperature' not in m or 'hour' not in m:
-                            continue
-                        
-                        # Add month and year if missing (CRITICAL FIX)
-                        if 'month' not in m or 'year' not in m:
-                            try:
-                                if 'date' in m:
-                                    date_obj = dt.datetime.strptime(m['date'], "%Y-%m-%d")
-                                    m['month'] = date_obj.month
-                                    m['year'] = date_obj.year
-                                    fixed_count += 1
-                                else:
-                                    continue  # Skip if we can't determine date
-                            except:
-                                continue
-                        
-                        self.measurements.append(m)
-                    
-                    # Save the validated data back if we fixed anything
-                    if fixed_count > 0:
-                        print(f"[VALIDATION] Fixed {fixed_count} simulation measurements missing month/year fields")
-                        self._save_measurements()
-                    
-                    print(f"[LOAD] Loaded {len(self.measurements)} simulation measurements")
-            except Exception as e:
-                print(f"[ERROR] Failed to load measurements: {e}")
-                self.measurements = []
-        else:
-            print("[LOAD] No existing simulation measurements file")
-    
-    def _save_measurements(self):
-        """Save simulation measurements."""
-        try:
-            with open(self.measurements_file, 'w') as f:
-                json.dump(self.measurements, f, indent=2)
-            print(f"[SAVE] Saved {len(self.measurements)} simulation measurements")
-        except Exception as e:
-            print(f"[ERROR] Save error: {e}")
-    
+        self.measurements = self._load_list(self.measurements_file)
+
     def _load_modern_measurements(self):
-        """Load modern-day measurements with data validation."""
-        if self.modern_measurements_file.exists():
-            try:
-                with open(self.modern_measurements_file, 'r') as f:
-                    loaded = json.load(f)
-                    # Validate and fix each measurement
-                    self.modern_measurements = []
-                    fixed_count = 0
-                    for m in loaded:
-                        # Ensure all required fields exist
-                        if 'temperature' not in m or 'hour' not in m:
-                            continue
-                        
-                        # Add month and year if missing (CRITICAL FIX)
-                        if 'month' not in m or 'year' not in m:
-                            try:
-                                if 'date' in m:
-                                    date_obj = dt.datetime.strptime(m['date'], "%Y-%m-%d")
-                                    m['month'] = date_obj.month
-                                    m['year'] = date_obj.year
-                                    fixed_count += 1
-                                else:
-                                    continue
-                            except:
-                                continue
-                        
-                        self.modern_measurements.append(m)
-                    
-                    # Save the validated data back if we fixed anything
-                    if fixed_count > 0:
-                        print(f"[VALIDATION] Fixed {fixed_count} modern measurements missing month/year fields")
-                        self._save_modern_measurements()
-                    
-                    print(f"[LOAD] Loaded {len(self.modern_measurements)} modern measurements")
-            except Exception as e:
-                print(f"[ERROR] Failed to load modern measurements: {e}")
-                self.modern_measurements = []
-        else:
-            print("[LOAD] No existing modern measurements file")
-    
-    def _save_modern_measurements(self):
-        """Save modern-day measurements."""
+        self.modern_measurements = self._load_list(self.modern_measurements_file)
+
+    def _save_list(self, path, data):
         try:
-            with open(self.modern_measurements_file, 'w') as f:
-                json.dump(self.modern_measurements, f, indent=2)
-            print(f"[SAVE] Saved {len(self.modern_measurements)} modern measurements")
-        except Exception as e:
-            print(f"[ERROR] Save error: {e}")
-    
+            tmp = path.with_suffix(".tmp")
+            with open(tmp, "w") as f:
+                json.dump(data, f, separators=(",", ":"))
+            os.replace(tmp, path)
+        except Exception:
+            logging.warning("Observatory: could not save %s", path, exc_info=True)
+
+    def _save_measurements(self):
+        self._save_list(self.measurements_file, self.measurements)
+
+    def _save_modern_measurements(self):
+        self._save_list(self.modern_measurements_file, self.modern_measurements)
+
+    def _climate(self):
+        try:
+            import garden as _gm
+            c = getattr(_gm, "_CLIMATE_V2_SINGLETON", None)
+            if c is not None:
+                return c
+        except Exception:
+            pass
+        return getattr(self.garden_env, "climate", None)
+
+    def _year_record(self, year):
+        """Mendel's own readings of `year`: {month: {6:, 14:, 22:}} or None."""
+        c = self._climate()
+        ym = getattr(c, "yearly_monthly", None) or {}
+        rec = {m: ym.get((int(year), m)) for m in range(1, 13)}
+        if not any(rec.values()):
+            return None
+        return {m: ({6: v[0], 14: v[1], 22: v[2]} if v else None) for m, v in rec.items()}
+
+    def _records_mode(self):
+        return str(getattr(self._climate(), "mode", "") or "").lower() == "historical"
+
+    def _expected(self, year, month, hour):
+        """What Mendel's numbers say for this reading: (value, what it is)."""
+        if self._records_mode():
+            rec = self._year_record(year)
+            if rec and rec.get(month):
+                return rec[month][hour], f"Mendel {year}"
+        v = self.mendel_averages.get(month, {}).get(hour)
+        return v, "Mendel's average"
+
+    def _brno(self):
+        """Brno 2025 readings at 6, 14, 22 h (cached): list of (x, hour, temp)."""
+        if self._brno_cache is not None:
+            return self._brno_cache
+        pts = []
+        p = self.data_dir / "brno_2025_06_14_22.csv"
+        try:
+            with open(p, "r", encoding="utf-8-sig") as f:
+                for r in csv.DictReader(f):
+                    try:
+                        h = int(r["time_local"].split(":")[0])
+                        if h in (6, 14, 22):
+                            d = dt.datetime.strptime(r["date"], "%Y-%m-%d").date()
+                            pts.append((_doy_x(d), h, float(r["temperature_2m_C"]), d.month))
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        self._brno_cache = pts
+        return pts
+
+    # ------------------------------------------------------------- reading
     def _get_datetime(self):
         try:
-            if hasattr(self.garden_env, '_get_datetime'):
+            if hasattr(self.garden_env, "_get_datetime"):
                 return self.garden_env._get_datetime()
             return dt.datetime(
-                getattr(self.garden_env, 'year', 1856),
-                getattr(self.garden_env, 'month', 4),
-                getattr(self.garden_env, 'day_of_month', 1),
-                int(getattr(self.garden_env, 'clock_hour', 6)), 0)
-        except:
+                int(getattr(self.garden_env, "year", 1856)),
+                int(getattr(self.garden_env, "month", 4)),
+                int(getattr(self.garden_env, "day_of_month", 1)),
+                int(getattr(self.garden_env, "clock_hour", 6)) % 24, 0)
+        except Exception:
             return dt.datetime(1856, 4, 1, 6, 0)
-    
+
     def can_measure_now(self):
         if not self.garden_env:
             return False, None, "No environment"
-        current_time = self._get_datetime()
-        hour = current_time.hour
+        now = self._get_datetime()
+        hour = now.hour
         if hour not in self.VALID_HOURS:
-            next_h = min([h for h in self.VALID_HOURS if h > hour] + [self.VALID_HOURS[0]+24])
-            if next_h >= 24: next_h -= 24
-            return False, None, f"Next: {next_h:02d}:00"
-        date_str = current_time.strftime("%Y-%m-%d")
+            nxt = min([h for h in self.VALID_HOURS if h > hour] + [self.VALID_HOURS[0] + 24]) % 24
+            return False, None, f"Next reading at {nxt:02d}:00"
+        date_str = now.strftime("%Y-%m-%d")
         for m in self.measurements:
-            if m['date'] == date_str and m['hour'] == hour:
-                return False, hour, "Already measured"
+            if m.get("date") == date_str and m.get("hour") == hour:
+                return False, hour, "Already read at this hour"
         return True, hour, "Ready"
-    
+
     def get_current_temperature(self):
         if not self.garden_env:
             return None
         try:
-            if hasattr(self.garden_env, 'climate'):
-                return round(self.garden_env.climate.get_temperature(self._get_datetime()), 1)
-        except:
-            pass
-        try:
-            temp = getattr(self.garden_env, 'temp', None)
-            if temp: return round(float(temp), 1)
-        except:
+            t = getattr(self.garden_env, "temp", None)
+            if t is not None:                    # (0.0 °C is a reading too)
+                return round(float(t), 1)
+        except Exception:
             pass
         return None
-    
+
     def take_measurement(self, manual=False):
-        """Quick measurement - returns (success, message). ALWAYS includes month and year for plotting.
-        manual=True: taken by the player (not by auto-record) — counts for
-        the observer achievements."""
+        """Take a reading now: (success, message). manual=True: by the player
+        (not auto-record) - counts for the observer achievements."""
         can, hour, reason = self.can_measure_now()
         if not can:
             return False, reason
         temp = self.get_current_temperature()
         if temp is None:
             return False, "No temperature"
-        ct = self._get_datetime()
-        exp = self.mendel_averages.get(ct.month, {}).get(hour)
-        
-        # Create measurement with ALL required fields for plotting
-        measurement = {
-            'date': ct.strftime("%Y-%m-%d"),
-            'datetime': ct.strftime("%Y-%m-%d %H:%M"),
-            'hour': hour,
-            'temperature': temp,
-            'month': ct.month,  # CRITICAL for plotting
-            'year': ct.year,    # CRITICAL for plotting
-            'is_simulation': True,
-            'manual': bool(manual),
-            'auto': not bool(manual),        # taken by "Auto-record temperature"
-        }
-        
-        self.measurements.append(measurement)
+        now = self._get_datetime()
+        self.measurements.append({
+            "date": now.strftime("%Y-%m-%d"),
+            "datetime": now.strftime("%Y-%m-%d %H:%M"),
+            "hour": hour,
+            "temperature": temp,
+            "month": now.month,
+            "year": now.year,
+            "is_simulation": True,
+            "manual": bool(manual),
+            "auto": not bool(manual),
+        })
         self._save_measurements()
-        
-        print(f"[MEASUREMENT] Saved simulation: date={measurement['date']}, hour={hour}, temp={temp}°C, month={ct.month}")
-        
-        msg = f"Recorded: {temp}°C"
-        if exp:
-            dev = temp - exp
-            msg += f" (avg: {exp:.1f}°C, {'+' if dev>0 else ''}{dev:.1f}°C)"
+        msg = f"Recorded: {temp:.1f} °C"
+        exp, what = self._expected(now.year, now.month, hour)
+        if exp is not None:
+            msg += f"  ({what}: {exp:.1f} °C, {temp - exp:+.1f})"
+        self._refresh_open_views()
         return True, msg
-    
-    def open_observatory(self):
-        """Open full window."""
-        if self.window and self.window.winfo_exists():
-            self.window.lift()
-            return
-        
-        self.window = tk.Toplevel()
-        self.window.title("Meteorological Observatory")
-        self.window.geometry("950x700")
-        self.window.configure(bg=COLOR_BG_PARCHMENT)
 
-        # ── Cross-platform button styling ─────────────────────────────────────
-        obs_style = ttk.Style(self.window)
-        if _IS_MAC:
-            try:
-                obs_style.theme_use("clam")
-            except tk.TclError:
-                pass
-        # Primary action (blue-gray, white text) — Take / Record
-        obs_style.configure("Obs.TButton",
-            padding=(20, 10), foreground="white",
-            background=COLOR_MORNING, font=("Segoe UI", FONT_BODY, "bold"))
-        obs_style.map("Obs.TButton",
-            foreground=[("active", "white")],
-            background=[("active", "#3A4F6A")])
-        # Danger (red) — Delete All
-        obs_style.configure("ObsDel.TButton",
-            padding=(8, 4), foreground="white",
-            background="#c0392b", font=("Segoe UI", FONT_SMALL))
-        obs_style.map("ObsDel.TButton",
-            foreground=[("active", "white")],
-            background=[("active", "#922b21")])
-        # Neutral — Refresh
-        obs_style.configure("ObsRef.TButton",
-            padding=(8, 3), foreground=COLOR_TEXT_PRIMARY,
-            background="#dddddd", font=("Segoe UI", FONT_SMALL, "bold"))
-        obs_style.map("ObsRef.TButton",
-            foreground=[("active", COLOR_TEXT_PRIMARY)],
-            background=[("active", "#cccccc")])
-        self._obs_style_ready = True
-        
-        nb = ttk.Notebook(self.window)
-        nb.pack(fill="both", expand=True, padx=8, pady=8)
-        
-        # Create tabs
-        tab_record = tk.Frame(nb, bg="white")
-        tab_history = tk.Frame(nb, bg="white")
-        tab_plot = tk.Frame(nb, bg="white")
-        tab_about = tk.Frame(nb, bg="white")
-        
-        nb.add(tab_record, text=" 📝 Record ")
-        nb.add(tab_history, text=" 📊 History ")
-        nb.add(tab_plot, text=" 📈 Plot ")
-        nb.add(tab_about, text=" ℹ️ About ")
-        
-        self._tab_record_merged(tab_record)
-        self._tab_history(tab_history)
-        self._tab_plot(tab_plot)
-        self._tab_about(tab_about)
-        
-        # Bind tab change event to refresh plot
-        def on_tab_change(event):
-            current_tab = event.widget.index("current")
-            if current_tab == 2:  # Plot tab (0-indexed)
-                self._tab_plot(tab_plot)
-        
-        nb.bind("<<NotebookTabChanged>>", on_tab_change)
-    
-    def _tab_record_merged(self, parent):
-        """Merged tab with simulation measurement on left and modern recording on right."""
-        # Main container with two columns
-        main_frame = tk.Frame(parent, bg="white")
-        main_frame.pack(fill="both", expand=True)
-        
-        # Left column: Simulation measurement (from old Measure tab)
-        left_col = tk.Frame(main_frame, bg="white", highlightbackground=COLOR_SEPARATOR, 
-                           highlightthickness=1)
-        left_col.pack(side="left", fill="both", expand=True, padx=(10,5), pady=10)
-        
-        # Right column: Modern recording (from old Record tab)
-        right_col = tk.Frame(main_frame, bg="white", highlightbackground=COLOR_SEPARATOR, 
-                            highlightthickness=1)
-        right_col.pack(side="left", fill="both", expand=True, padx=(5,10), pady=10)
-        
-        # === LEFT: SIMULATION MEASUREMENT ===
-        left_scroll = tk.Canvas(left_col, bg="white")
-        left_sb = tk.Scrollbar(left_col, orient="vertical", command=left_scroll.yview)
-        left_content = tk.Frame(left_scroll, bg="white")
-        left_content.bind("<Configure>", lambda e: left_scroll.configure(scrollregion=left_scroll.bbox("all")))
-        left_scroll.create_window((0, 0), window=left_content, anchor="nw")
-        left_scroll.configure(yscrollcommand=left_sb.set)
-        
-        tk.Label(left_content, text="Simulation Recording", font=("Segoe UI",FONT_TITLE,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(15,10))
-        
-        tk.Label(left_content, text="Current Conditions", font=("Segoe UI",FONT_HEADING,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(10,8))
-        
-        info = tk.Frame(left_content, bg=COLOR_BG_LIGHT, highlightbackground=COLOR_BORDER, 
-                       highlightthickness=2)
-        info.pack(fill="x", padx=15, pady=(0,15))
-        
+    def _refresh_open_views(self):
+        """After a reading (also auto-record): the open window follows."""
+        try:
+            if self.window is not None and self.window.winfo_exists():
+                self._update_record_card()
+                self._fill_readings()
+                if self._plot is not None:
+                    self._plot["dirty"] = True
+                    if self._current_tab() == "plot":
+                        self._redraw_plot()
+        except Exception:
+            pass
+
+    # --------------------------------------------------------------- window
+    def open_observatory(self):
+        if self.window is not None and self.window.winfo_exists():
+            self.window.deiconify()
+            self.window.lift()
+            self._update_record_card()
+            return
+        root = tk._get_default_root()
+        win = tk.Toplevel(root)
+        self.window = win
+        win.title("Meteorological Observatory")
+        win.configure(bg=BG)
+        try:
+            win.attributes("-alpha", 0.0)          # (shown once in place)
+        except Exception:
+            pass
+        self._plot = None
+        self._warming_told = False
+        self._style()
+
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=16, pady=(12, 0))
+        tk.Label(head, text="Meteorological Observatory", font=(FONT, 16, "bold"),
+                 bg=BG, fg=INK).pack(side="left")
+        tk.Label(head, text="Temperature at Mendel's hours: 6:00 · 14:00 · 22:00",
+                 font=(FONT, 11), bg=BG, fg=MUTED).pack(side="left", padx=(12, 0), pady=(4, 0))
+
+        nb = ttk.Notebook(win, style="Obs.TNotebook")
+        nb.pack(fill="both", expand=True, padx=12, pady=(8, 12))
+        self._nb = nb
+        self._tabs = {}
+        for key, label in (("record", "Record"), ("readings", "Readings"),
+                           ("plot", "Plot"), ("about", "About")):
+            f = tk.Frame(nb, bg=BG)
+            nb.add(f, text=label)
+            self._tabs[key] = f
+        self._build_record(self._tabs["record"])
+        self._build_readings(self._tabs["readings"])
+        self._build_about(self._tabs["about"])
+        nb.bind("<<NotebookTabChanged>>", lambda e: self._on_tab())
+
+        # size and place, then show
+        try:
+            win.update_idletasks()
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            w, h = min(1040, sw - 80), min(760, sh - 120)
+            win.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2 - 20)}")
+            win.minsize(820, 600)
+            win.update_idletasks()
+        except Exception:
+            pass
+        try:
+            win.after(30, lambda: win.winfo_exists() and win.attributes("-alpha", 1.0))
+        except Exception:
+            pass
+        win.protocol("WM_DELETE_WINDOW", self._close)
+        self._tick()
+
+    def _close(self):
+        try:
+            self.window.destroy()
+        except Exception:
+            pass
+        self.window = None
+        self._plot = None
+
+    def _style(self):
+        st = ttk.Style()
+        try:
+            if st.theme_use() != "clam":
+                st.theme_use("clam")
+        except Exception:
+            pass
+        st.configure("Obs.TNotebook", background=BG, borderwidth=0, tabmargins=[0, 0, 0, 0])
+        st.configure("Obs.TNotebook.Tab", background=CHIP, foreground="#6b5a44",
+                     padding=[12, 4], font=(FONT, 12, "bold"), borderwidth=0,
+                     focuscolor=CHIP_ON, focusthickness=0, relief="flat")
+        st.map("Obs.TNotebook.Tab",
+               background=[("selected", CHIP_ON), ("active", "#d9cdb4")],
+               foreground=[("selected", "#ffffff"), ("active", INK)],
+               expand=[("selected", [0, 0, 0, 2])],
+               focuscolor=[("selected", CHIP_ON), ("active", "#d9cdb4")])
+        st.configure("Obs.Treeview", background=CARD, fieldbackground=CARD, foreground=INK,
+                     rowheight=24, font=(FONT, 11), borderwidth=0)
+        st.configure("Obs.Treeview.Heading", background=CHIP, foreground=INK,
+                     font=(FONT, 11, "bold"), relief="flat", borderwidth=0)
+        st.map("Obs.Treeview", background=[("selected", "#d9cdb4")],
+               foreground=[("selected", INK)])
+
+    def _current_tab(self):
+        try:
+            idx = self._nb.index(self._nb.select())
+            return ("record", "readings", "plot", "about")[idx]
+        except Exception:
+            return None
+
+    def _on_tab(self):
+        t = self._current_tab()
+        if t == "plot":
+            if self._plot is None:
+                self._build_plot(self._tabs["plot"])
+            elif self._plot.get("dirty"):
+                self._redraw_plot()
+        elif t == "record":
+            self._update_record_card()
+
+    def _tick(self):
+        """Keeps the Record card current while the window is open (cheap)."""
+        if self.window is None or not self.window.winfo_exists():
+            return
+        try:
+            if self._current_tab() == "record":
+                self._update_record_card()
+        except Exception:
+            pass
+        self.window.after(1000, self._tick)
+
+    # ---------------------------------------------------------- Record tab
+    def _card(self, parent, title, sub=None):
+        c = tk.Frame(parent, bg=CARD, highlightbackground=CARD_EDGE, highlightthickness=1)
+        tk.Label(c, text=title, font=(FONT, 14, "bold"), bg=CARD, fg=INK).pack(
+            anchor="w", padx=16, pady=(14, 0))
+        if sub:
+            tk.Label(c, text=sub, font=(FONT, 11), bg=CARD, fg=MUTED, justify="left",
+                     wraplength=380).pack(anchor="w", padx=16, pady=(2, 8))
+        return c
+
+    def _build_record(self, parent):
+        row = tk.Frame(parent, bg=BG)
+        row.pack(fill="both", expand=True, padx=4, pady=8)
+        row.grid_columnconfigure(0, weight=1, uniform="c")
+        row.grid_columnconfigure(1, weight=1, uniform="c")
+
+        # --- in the garden
+        left = self._card(row, "In the garden",
+                          "Read the thermometer as Mendel did, at 6:00, 14:00 and 22:00.")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self._rec_temp = tk.Label(left, text="—", font=(FONT, 30, "bold"), bg=CARD, fg=INK)
+        self._rec_temp.pack(anchor="w", padx=16, pady=(6, 0))
+        self._rec_when = tk.Label(left, text="", font=(FONT, 11), bg=CARD, fg=MUTED)
+        self._rec_when.pack(anchor="w", padx=16)
+        self._rec_expect = tk.Label(left, text="", font=(FONT, 11), bg=CARD, fg=MUTED)
+        self._rec_expect.pack(anchor="w", padx=16, pady=(2, 10))
+        sched = tk.Frame(left, bg=CARD)
+        sched.pack(fill="x", padx=16, pady=(0, 12))
+        self._rec_slots = {}
+        for h in self.VALID_HOURS:
+            f = tk.Frame(sched, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1)
+            f.pack(side="left", expand=True, fill="x", padx=(0, 6))
+            bar = tk.Frame(f, bg=TIME_COLORS[h], height=4)
+            bar.pack(fill="x")
+            t = tk.Label(f, text=f"{h:02d}:00", font=(FONT, 12, "bold"), bg=BG, fg=INK)
+            t.pack(pady=(6, 0))
+            s = tk.Label(f, text=HOUR_NAMES[h], font=(FONT, 10), bg=BG, fg=MUTED)
+            s.pack(pady=(0, 6))
+            self._rec_slots[h] = (f, t, s)
+        # Mendel's kind of thermometer (icons/thermometer.png): a scale on a
+        # walnut board, as it hung at the abbey
+        _th = _icon("thermometer.png")
+        self._rec_btn = _flat_button(left, (" Take reading" if _th else "Take reading"),
+                                     self._do_reading, bg=GREEN, fg="white", bold=True, size=12,
+                                     padx=16, pady=6, image=_th)
+        self._rec_btn.pack(anchor="w", padx=16, pady=(2, 6))
+        self._rec_status = tk.Label(left, text="", font=(FONT, 11), bg=CARD, fg=MUTED,
+                                    wraplength=400, justify="left")
+        self._rec_status.pack(anchor="w", padx=16, pady=(0, 14))
+
+        # --- today, outside
+        right = self._card(row, "Today, outside",
+                           "Log a real temperature to compare today's weather with Mendel's.")
+        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        form = tk.Frame(right, bg=CARD)
+        form.pack(fill="x", padx=16, pady=(4, 0))
+
+        def lab(t):
+            tk.Label(form, text=t, font=(FONT, 11, "bold"), bg=CARD, fg=INK).pack(anchor="w", pady=(8, 2))
+        lab("Date")
+        self._m_date = StringVar(value=dt.date.today().strftime("%Y-%m-%d"))
+        tk.Entry(form, textvariable=self._m_date, font=(FONT, 11), width=16, relief="flat", bd=0, bg="white",
+                 highlightthickness=1, highlightbackground=CARD_EDGE, highlightcolor=CHIP_ON).pack(anchor="w")
+        lab("Hour")
+        self._m_hour = StringVar(value="14")
+        hrow = tk.Frame(form, bg=CARD)
+        hrow.pack(anchor="w")
+        self._m_hour_btns = {}
+        for h in self.VALID_HOURS:
+            b = _flat_button(hrow, f"{h:02d}:00", lambda h=h: self._pick_hour(h), bg=CHIP, size=11,
+                             padx=10, pady=3)
+            b.pack(side="left", padx=(0, 6))
+            self._m_hour_btns[h] = b
+        self._pick_hour(14)
+        lab("Temperature (°C)")
+        self._m_temp = StringVar()
+        ent = tk.Entry(form, textvariable=self._m_temp, font=(FONT, 11), width=10, relief="flat",
+                       bd=0, bg="white", highlightthickness=1, highlightbackground=CARD_EDGE,
+                       highlightcolor=CHIP_ON)
+        ent.pack(anchor="w")
+        ent.bind("<Return>", lambda e: self._do_modern())
+        _flat_button(right, "Save reading", self._do_modern, bg=CHIP_ON, fg="white", bold=True,
+                     size=12, padx=18, pady=7).pack(anchor="w", padx=16, pady=(14, 6))
+        self._m_status = tk.Label(right, text="", font=(FONT, 11), bg=CARD, fg=MUTED,
+                                  wraplength=400, justify="left")
+        self._m_status.pack(anchor="w", padx=16, pady=(0, 14))
+
+        # --- your record so far (per hour: how many, how far from Mendel)
+        sumc = tk.Frame(row, bg=CARD, highlightbackground=CARD_EDGE, highlightthickness=1)
+        sumc.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(12, 0))
+        row.grid_rowconfigure(1, weight=1)
+        tk.Label(sumc, text="Your record so far", font=(FONT, 14, "bold"), bg=CARD, fg=INK).pack(
+            anchor="w", padx=16, pady=(14, 8))
+        tiles = tk.Frame(sumc, bg=CARD)
+        tiles.pack(fill="x", padx=16, pady=(0, 6))
+        self._sum_tiles = {}
+        for key, title in (("n", "Readings"), (6, "06:00 vs Mendel"), (14, "14:00 vs Mendel"),
+                           (22, "22:00 vs Mendel")):
+            f = tk.Frame(tiles, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1)
+            f.pack(side="left", expand=True, fill="x", padx=(0, 8))
+            if key != "n":
+                tk.Frame(f, bg=TIME_COLORS[key], height=4).pack(fill="x")
+            tk.Label(f, text=title, font=(FONT, 10), bg=BG, fg=MUTED).pack(anchor="w", padx=10, pady=(6, 0))
+            v = tk.Label(f, text="\u2014", font=(FONT, 18, "bold"), bg=BG, fg=INK)
+            v.pack(anchor="w", padx=10)
+            sub = tk.Label(f, text="", font=(FONT, 10), bg=BG, fg=MUTED)
+            sub.pack(anchor="w", padx=10, pady=(0, 8))
+            self._sum_tiles[key] = (v, sub)
+        self._sum_note = tk.Label(sumc, text="", font=(FONT, 11), bg=CARD, fg=MUTED, justify="left",
+                                  wraplength=860)
+        self._sum_note.pack(anchor="w", padx=16, pady=(4, 14))
+        self._update_record_card()
+
+    def _pick_hour(self, h):
+        self._m_hour.set(str(h))
+        for hh, b in self._m_hour_btns.items():
+            _set_button(b, bg=TIME_COLORS[hh] if hh == h else CHIP,
+                        fg="white" if hh == h else INK)
+
+    def _update_record_card(self):
+        try:
+            if not self._rec_temp.winfo_exists():
+                return
+        except Exception:
+            return
         temp = self.get_current_temperature()
-        ct = self._get_datetime()
+        now = self._get_datetime()
         can, hour, reason = self.can_measure_now()
-        
-        tk.Label(info, text=f"{temp}°C" if temp else "—", 
-                font=("Segoe UI",FONT_TEMP_DISPLAY,"bold"), bg=COLOR_BG_LIGHT, 
-                fg=COLOR_TEXT_PRIMARY).pack(pady=(12,4))
-        tk.Label(info, text=ct.strftime("%Y-%m-%d %H:%M"), 
-                font=("Segoe UI",FONT_BODY), bg=COLOR_BG_LIGHT, 
-                fg=COLOR_TEXT_SECONDARY).pack(pady=(0,12))
-        
-        tk.Label(left_content, text="Measurement Schedule", font=("Segoe UI",FONT_HEADING,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(5,8))
-        
-        sched = tk.Frame(left_content, bg="white")
-        sched.pack(fill="x", padx=15)
-        for h in self.VALID_HOURS:
-            f = tk.Frame(sched, bg=COLOR_BG_LIGHT, highlightbackground=COLOR_SEPARATOR, 
-                        highlightthickness=1)
-            f.pack(side="left", expand=True, fill="both", padx=3, pady=3)
-            tk.Label(f, text=f"{h:02d}:00", font=("Segoe UI",FONT_BODY,"bold"), 
-                    bg=COLOR_BG_LIGHT, fg=COLOR_TEXT_PRIMARY).pack(pady=(6,2))
-            tk.Label(f, text=self.HOUR_NAMES[h], font=("Segoe UI",FONT_SMALL), 
-                    bg=COLOR_BG_LIGHT, fg=COLOR_TEXT_SECONDARY).pack(pady=(0,6))
-        
-        tk.Label(left_content, text="Record Measurement", font=("Segoe UI",FONT_HEADING,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(15,8))
-        
-        status_sim = tk.Label(left_content, text="", font=("Segoe UI",FONT_BODY), bg="white")
-        status_sim.pack(padx=15, pady=(0,8))
-        
-        def do_measure():
-            success, msg = self.take_measurement(manual=True)
-            if success and callable(getattr(self, "on_manual_measurement", None)):
-                try:
-                    self.on_manual_measurement()
-                except Exception:
-                    pass
-            status_sim.config(text=msg, fg=COLOR_MORNING if success else "red")
-            if success:
-                left_content.after(2000, lambda: status_sim.config(text=""))
-        
-        if _IS_MAC:
-            btn_sim = ttk.Button(left_content, text="\U0001f4dd Take Measurement",
-                                 style="Obs.TButton", command=do_measure)
-        else:
-            btn_sim = tk.Button(left_content, text="\U0001f4dd Take Measurement",
-                                font=("Segoe UI",FONT_BODY,"bold"), 
-                                bg=COLOR_MORNING, fg="white",
-                                activebackground="#3A4F6A", 
-                                command=do_measure, cursor="hand2",
-                                bd=0, padx=20, pady=10)
-        btn_sim.pack(pady=(0,15))
-        
-        if not can:
-            tk.Label(left_content, text=f"Status: {reason}", font=("Segoe UI",FONT_SMALL), 
-                    bg="white", fg=COLOR_TEXT_SECONDARY).pack(pady=(0,15))
-        
-        left_scroll.pack(side="left", fill="both", expand=True)
-        left_sb.pack(side="right", fill="y")
-        
-        # === RIGHT: MODERN RECORDING ===
-        right_scroll = tk.Canvas(right_col, bg="white")
-        right_sb = tk.Scrollbar(right_col, orient="vertical", command=right_scroll.yview)
-        right_content = tk.Frame(right_scroll, bg="white")
-        right_content.bind("<Configure>", lambda e: right_scroll.configure(scrollregion=right_scroll.bbox("all")))
-        right_scroll.create_window((0, 0), window=right_content, anchor="nw")
-        right_scroll.configure(yscrollcommand=right_sb.set)
-        
-        tk.Label(right_content, text="Modern Day Recording", font=("Segoe UI",FONT_TITLE,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(15,10))
-        
-        tk.Label(right_content, text="Record today's actual temperature to compare with Mendel's 1850s data.", 
-                font=("Segoe UI",FONT_BODY), bg="white", fg=COLOR_TEXT_SECONDARY, 
-                wraplength=350, justify="left").pack(anchor="w", padx=15, pady=(0,15))
-        
-        # Date
-        tk.Label(right_content, text="Date", font=("Segoe UI",FONT_BODY,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(5,3))
-        date_var = StringVar(value=dt.date.today().strftime("%Y-%m-%d"))
-        date_entry = tk.Entry(right_content, textvariable=date_var, font=("Segoe UI",FONT_BODY), 
-                             width=25, bd=2, relief="solid")
-        date_entry.pack(anchor="w", padx=15, pady=(0,10))
-        
-        # Hour
-        tk.Label(right_content, text="Hour (6, 14, or 22)", font=("Segoe UI",FONT_BODY,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(5,3))
-        hour_var = StringVar()
-        hour_frame = tk.Frame(right_content, bg="white")
-        hour_frame.pack(anchor="w", padx=15, pady=(0,10))
-        for h in self.VALID_HOURS:
-            tk.Radiobutton(hour_frame, text=f"{h:02d}:00", variable=hour_var, value=str(h),
-                          font=("Segoe UI",FONT_BODY), bg="white", 
-                          selectcolor=COLOR_BG_LIGHT).pack(side="left", padx=(0,10))
-        
-        # Temperature
-        tk.Label(right_content, text="Temperature (°C)", font=("Segoe UI",FONT_BODY,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(5,3))
-        temp_var = StringVar()
-        temp_entry = tk.Entry(right_content, textvariable=temp_var, font=("Segoe UI",FONT_BODY), 
-                             width=25, bd=2, relief="solid")
-        temp_entry.pack(anchor="w", padx=15, pady=(0,10))
-        temp_entry.focus_set()
-        
-        status_modern = tk.Label(right_content, text="", font=("Segoe UI",FONT_BODY), bg="white")
-        status_modern.pack(padx=15, pady=(5,10))
-        
-        def record_modern():
+        self._rec_temp.configure(text=f"{temp:.1f} °C" if temp is not None else "—")
+        self._rec_when.configure(text=now.strftime("%d %B %Y, %H:%M"))
+        h_cmp = hour if hour in self.VALID_HOURS else min(
+            self.VALID_HOURS, key=lambda x: (x - now.hour) % 24)
+        exp, what = self._expected(now.year, now.month, h_cmp)
+        self._rec_expect.configure(
+            text=(f"{what} at {h_cmp:02d}:00 in {now.strftime('%B')}: {exp:.1f} °C"
+                  if exp is not None else ""))
+        date_str = now.strftime("%Y-%m-%d")
+        done = {m.get("hour") for m in self.measurements if m.get("date") == date_str}
+        for h, (f, t, s) in self._rec_slots.items():
+            now_slot = (h == now.hour)
+            bg = "#efe5cd" if now_slot else BG
+            for w in (f, t, s):
+                w.configure(bg=bg)
+            s.configure(text="✓ read" if h in done else HOUR_NAMES[h],
+                        fg="#4f7a2a" if h in done else MUTED)
+        self._update_summary()
+        _set_button(self._rec_btn, bg=GREEN if can else GREY_BTN,
+                    fg="white" if can else MUTED, enabled=can)
+        if not can and not self._rec_status.cget("text").startswith("Recorded"):
+            self._rec_status.configure(text=reason, fg=MUTED)
+
+    def _update_summary(self):
+        tiles = getattr(self, "_sum_tiles", None)
+        if not tiles:
+            return
+        key = (len(self.measurements), self._records_mode())
+        if getattr(self, "_sum_key", None) == key:
+            return
+        self._sum_key = key
+        days = {m.get("date") for m in self.measurements}
+        v, sub = tiles["n"]
+        v.configure(text=str(len(self.measurements)))
+        sub.configure(text=f"on {len(days)} day{'s' if len(days) != 1 else ''}" if days else "none yet")
+        for h in (6, 14, 22):
+            diffs = []
+            for m in self.measurements:
+                if m.get("hour") == h and isinstance(m.get("temperature"), (int, float)):
+                    exp, _w = self._expected(m.get("year", 1856), m.get("month", 1), h)
+                    if exp is not None:
+                        diffs.append(m["temperature"] - exp)
+            v, sub = tiles[h]
+            if diffs:
+                d = sum(diffs) / len(diffs)
+                v.configure(text=f"{d:+.1f} \u00b0C")
+                sub.configure(text=f"warmer on average, {len(diffs)} readings" if d > 0.05 else
+                              f"colder on average, {len(diffs)} readings" if d < -0.05 else
+                              f"just as Mendel, {len(diffs)} readings")
+            else:
+                v.configure(text="\u2014")
+                sub.configure(text="no readings yet")
+        self._sum_note.configure(text=(
+            "Compared with the same month in Mendel's records of that year (Mendel's records are on)."
+            if self._records_mode() else
+            "Compared with Mendel's averages 1848\u20131878 for the same month and hour."))
+
+    def _do_reading(self):
+        ok, msg = self.take_measurement(manual=True)
+        if ok and callable(getattr(self, "on_manual_measurement", None)):
             try:
-                date_str = date_var.get().strip()
-                hour_str = hour_var.get().strip()
-                temp_str = temp_var.get().strip()
-                
-                if not date_str or not hour_str or not temp_str:
-                    status_modern.config(text="⚠ Please fill all fields", fg="red")
-                    return
-                
-                date_obj = dt.datetime.strptime(date_str, "%Y-%m-%d").date()
-                hour = int(hour_str)
-                temp = float(temp_str)
-                
-                if hour not in self.VALID_HOURS:
-                    status_modern.config(text="⚠ Hour must be 6, 14, or 22", fg="red")
-                    return
-                
-                # Check for duplicate
-                for m in self.modern_measurements:
-                    if m['date'] == date_str and m['hour'] == hour:
-                        status_modern.config(text="⚠ Already recorded for this date/hour", fg="orange")
-                        return
-                
-                mendel_avg = self.mendel_averages.get(date_obj.month, {}).get(hour)
-                
-                measurement = {
-                    'date': date_str,
-                    'datetime': f"{date_str} {hour:02d}:00",
-                    'hour': hour,
-                    'temperature': temp,
-                    'month': date_obj.month,
-                    'year': date_obj.year,
-                    'is_modern': True
-                }
-                
-                self.modern_measurements.append(measurement)
-                self._save_modern_measurements()
-                
-                msg = f"✓ Recorded: {temp}°C"
-                if mendel_avg:
-                    dev = temp - mendel_avg
-                    msg += f" (Mendel: {mendel_avg:.1f}°C, {'+' if dev>0 else ''}{dev:.1f}°C)"
-                status_modern.config(text=msg, fg=COLOR_AFTERNOON)
-                
-                temp_var.set("")
-                temp_entry.focus_set()
-                
-            except ValueError:
-                status_modern.config(text="⚠ Enter valid values", fg="red")
-        
-        if _IS_MAC:
-            btn_modern = ttk.Button(right_content, text="\U0001f4be Record Measurement",
-                                    style="Obs.TButton", command=record_modern)
-        else:
-            btn_modern = tk.Button(right_content, text="\U0001f4be Record Measurement",
-                                   font=("Segoe UI",FONT_BODY,"bold"), 
-                                   bg=COLOR_AFTERNOON, fg="white",
-                                   activebackground="#7A3A0F", 
-                                   command=record_modern, cursor="hand2",
-                                   bd=0, padx=20, pady=10)
-        btn_modern.pack(pady=(5,15), anchor="w", padx=15)
-        
-        temp_entry.bind('<Return>', lambda e: record_modern())
-        
-        # Tips
-        tk.Frame(right_content, height=2, bg=COLOR_SEPARATOR).pack(fill="x", padx=15, pady=15)
-        
-        tk.Label(right_content, text="Tips", font=("Segoe UI",FONT_HEADING,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=15, pady=(0,8))
-        
-        tips = """• Record at Mendel's times: 6:00, 14:00, 22:00
-• Modern data appears with RED borders on Plot
-• Press Enter to record quickly
-• Compare today's climate with 1850s"""
-        
-        tk.Label(right_content, text=tips, font=("Segoe UI",FONT_SMALL), bg="white", 
-                fg=COLOR_TEXT_SECONDARY, justify="left").pack(anchor="w", padx=15, pady=(0,15))
-        
-        right_scroll.pack(side="left", fill="both", expand=True)
-        right_sb.pack(side="right", fill="y")
-    
-    def _tab_history(self, parent):
-        """Display both simulation and modern measurements side-by-side with delete buttons."""
-        # Clear any existing widgets (for refresh after delete)
-        for widget in parent.winfo_children():
-            widget.destroy()
-        
-        # Title with totals and refresh button at top center
-        title_frame = tk.Frame(parent, bg="white")
-        title_frame.pack(pady=(10,5), padx=10)
-        
-        header_row = tk.Frame(title_frame, bg="white")
-        header_row.pack()
-        
-        tk.Label(header_row, text="Measurement History", font=("Segoe UI",FONT_HEADING,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=(0,10))
-        
-        # Refresh button
-        if _IS_MAC:
-            refresh_btn = ttk.Button(header_row, text="\U0001f504 Refresh",
-                                     style="ObsRef.TButton",
-                                     command=lambda: self._tab_history(parent))
-        else:
-            refresh_btn = tk.Button(header_row, text="\U0001f504 Refresh",
-                                    font=("Segoe UI",FONT_SMALL,"bold"),
-                                    bg=COLOR_BG_LIGHT, fg=COLOR_TEXT_PRIMARY, 
-                                    command=lambda: self._tab_history(parent),
-                                    cursor="hand2", bd=1, relief="solid",
-                                    padx=8, pady=3)
-        refresh_btn.pack(side="left")
-        
-        totals_text = f"Recorded: {len(self.measurements)}  |  Modern: {len(self.modern_measurements)}"
-        tk.Label(title_frame, text=totals_text, font=("Segoe UI",FONT_SMALL), 
-                bg="white", fg=COLOR_TEXT_SECONDARY).pack()
-        
-        # Two columns frame
-        cols = tk.Frame(parent, bg="white")
-        cols.pack(fill="both", expand=True, padx=10, pady=(0,10))
-        
-        # LEFT: Simulation
-        left = tk.Frame(cols, bg="white")
-        left.pack(side="left", fill="both", expand=True, padx=(0,5))
-        
-        # Header with delete button
-        hdr1 = tk.Frame(left, bg=COLOR_BG_PARCHMENT)
-        hdr1.pack(fill="x", pady=(0,5))
-        tk.Label(hdr1, text="Recorded Measurements", font=("Segoe UI",FONT_BODY,"bold"),
-                bg=COLOR_BG_PARCHMENT, fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=10, pady=5)
-        
-        def del_sim():
+                self.on_manual_measurement()
+            except Exception:
+                pass
+        self._rec_status.configure(text=msg, fg="#4f7a2a" if ok else "#b03a2e")
+        self._update_record_card()
+
+    def _do_modern(self):
+        try:
+            d = dt.datetime.strptime(self._m_date.get().strip(), "%Y-%m-%d").date()
+            h = int(self._m_hour.get())
+            t = float(self._m_temp.get().strip().replace(",", "."))
+        except Exception:
+            self._m_status.configure(text="Please give a date (YYYY-MM-DD) and a temperature.",
+                                     fg="#b03a2e")
+            return
+        ds = d.strftime("%Y-%m-%d")
+        if any(m.get("date") == ds and m.get("hour") == h for m in self.modern_measurements):
+            self._m_status.configure(text=f"There is already a reading for {ds}, {h:02d}:00.",
+                                     fg="#b07a1e")
+            return
+        self.modern_measurements.append({
+            "date": ds, "datetime": f"{ds} {h:02d}:00", "hour": h, "temperature": t,
+            "month": d.month, "year": d.year, "is_modern": True})
+        self._save_modern_measurements()
+        avg = self.mendel_averages.get(d.month, {}).get(h)
+        msg = f"Saved: {t:.1f} °C"
+        if avg is not None:
+            msg += f"  (Mendel's average: {avg:.1f} °C, {t - avg:+.1f})"
+        self._m_status.configure(text=msg, fg="#4f7a2a")
+        self._m_temp.set("")
+        self._fill_readings()
+        if self._plot is not None:
+            self._plot["dirty"] = True
+
+    # -------------------------------------------------------- Readings tab
+    def _build_readings(self, parent):
+        cols = tk.Frame(parent, bg=BG)
+        cols.pack(fill="both", expand=True, padx=4, pady=8)
+        cols.grid_columnconfigure(0, weight=1, uniform="c")
+        cols.grid_columnconfigure(1, weight=1, uniform="c")
+        cols.grid_rowconfigure(0, weight=1)
+        self._trees = {}
+        for i, (key, title) in enumerate((("sim", "Your readings in the garden"),
+                                          ("mod", "Today, outside"))):
+            card = tk.Frame(cols, bg=CARD, highlightbackground=CARD_EDGE, highlightthickness=1)
+            card.grid(row=0, column=i, sticky="nsew", padx=(0, 6) if i == 0 else (6, 0))
+            top = tk.Frame(card, bg=CARD)
+            top.pack(fill="x", padx=12, pady=(10, 6))
+            tk.Label(top, text=title, font=(FONT, 13, "bold"), bg=CARD, fg=INK).pack(side="left")
+            cnt = tk.Label(top, text="", font=(FONT, 11), bg=CARD, fg=MUTED)
+            cnt.pack(side="left", padx=(8, 0))
+            _flat_button(top, "Delete all", lambda k=key: self._delete_all(k), bg=GREY_BTN,
+                         fg="#8a2f24", size=10, padx=8, pady=2).pack(side="right")
+            fr = tk.Frame(card, bg=CARD)
+            fr.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+            tv = ttk.Treeview(fr, style="Obs.Treeview", show="headings",
+                              columns=("when", "temp", "cmp", "diff", "how"))
+            for c, t, w, a in (("when", "Date and hour", 150, "w"), ("temp", "°C", 60, "e"),
+                               ("cmp", "Mendel", 70, "e"), ("diff", "±", 60, "e"),
+                               ("how", "", 70, "w")):
+                tv.heading(c, text=t, anchor=a)
+                tv.column(c, width=w, anchor=a, stretch=(c == "when"))
+            sb = ttk.Scrollbar(fr, orient="vertical", command=tv.yview)
+            tv.configure(yscrollcommand=sb.set)
+            tv.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            for h, col in TIME_COLORS.items():
+                tv.tag_configure(f"h{h}", foreground=INK)
+            tv.tag_configure("auto", foreground=MUTED)
+            empty = tk.Label(fr, text="", font=(FONT, 11), bg=CARD, fg=MUTED)
+            self._trees[key] = (tv, cnt, empty)
+        self._fill_readings()
+
+    def _fill_readings(self):
+        if not getattr(self, "_trees", None):
+            return
+        for key, data in (("sim", self.measurements), ("mod", self.modern_measurements)):
+            tv, cnt, empty = self._trees[key]
+            try:
+                if not tv.winfo_exists():
+                    continue
+            except Exception:
+                continue
+            tv.delete(*tv.get_children())
+            rows = sorted(data, key=lambda m: (m.get("date", ""), m.get("hour", 0)), reverse=True)
+            for m in rows[:3000]:
+                h, t = m.get("hour"), m.get("temperature")
+                if key == "sim":
+                    exp, _w = self._expected(m.get("year", 1856), m.get("month", 1), h)
+                else:
+                    exp = self.mendel_averages.get(m.get("month"), {}).get(h)
+                how = ("auto" if m.get("auto") else "by hand") if key == "sim" else ""
+                tv.insert("", "end", values=(
+                    f"{m.get('date', '')}  {int(h):02d}:00" if h is not None else m.get("date", ""),
+                    f"{t:.1f}" if isinstance(t, (int, float)) else t,
+                    f"{exp:.1f}" if exp is not None else "",
+                    f"{t - exp:+.1f}" if exp is not None and isinstance(t, (int, float)) else "",
+                    how), tags=("auto",) if m.get("auto") else ())
+            cnt.configure(text=f"{len(data)}")
+            if not data:
+                empty.configure(text=("None yet: take one in the Record tab at 6:00, 14:00 or 22:00."
+                                      if key == "sim" else "None yet: log one in the Record tab."))
+                empty.place(relx=0.5, rely=0.4, anchor="center")
+            else:
+                empty.place_forget()
+
+    def _delete_all(self, key):
+        data = self.measurements if key == "sim" else self.modern_measurements
+        if not data:
+            return
+        what = "your garden readings" if key == "sim" else "the readings from outside"
+        if not messagebox.askyesno("Delete all", f"Delete all {len(data)} of {what}?",
+                                   parent=self.window):
+            return
+        if key == "sim":
             self.measurements = []
             self._save_measurements()
-            self._tab_history(parent)  # Refresh
-        
-        if _IS_MAC:
-            ttk.Button(hdr1, text="\U0001f5d1\ufe0f Delete All", style="ObsDel.TButton",
-                       command=del_sim).pack(side="right", padx=10, pady=5)
         else:
-            tk.Button(hdr1, text="\U0001f5d1\ufe0f Delete All", command=del_sim,
-                      font=("Segoe UI",FONT_SMALL),
-                      bg="#dc3545", fg="white",
-                      padx=10, pady=2).pack(side="right", padx=10, pady=5)
-        
-        # Scrollable canvas for simulation
-        c1 = tk.Canvas(left, bg="white", highlightthickness=1, highlightbackground=COLOR_SEPARATOR)
-        sb1 = tk.Scrollbar(left, orient="vertical", command=c1.yview)
-        s1 = tk.Frame(c1, bg="white")
-        s1.bind("<Configure>", lambda e: c1.configure(scrollregion=c1.bbox("all")))
-        c1.create_window((0, 0), window=s1, anchor="nw")
-        c1.configure(yscrollcommand=sb1.set)
-        
-        if not self.measurements:
-            tk.Label(s1, text="No data yet", font=("Segoe UI",FONT_BODY),
-                    bg="white", fg=COLOR_TEXT_SECONDARY).pack(padx=20, pady=20)
-        else:
-            for m in sorted(self.measurements, key=lambda x: x.get('datetime',''), reverse=True):
-                is_auto = bool(m.get('auto'))
-                rbg = "#EEF0F2" if is_auto else "#E8F4F8"     # auto readings: grey
-                i = tk.Frame(s1, bg=rbg, padx=10, pady=6)
-                i.pack(fill="x", padx=10, pady=2)
-                top = tk.Frame(i, bg=rbg)
-                top.pack(fill="x")
-                tk.Label(top, text=m.get('datetime','N/A'), font=("Segoe UI",FONT_SMALL,"bold"),
-                        bg=rbg, fg=COLOR_TEXT_PRIMARY).pack(side="left")
-                if is_auto:
-                    tk.Label(top, text="\u2699 auto", font=("Segoe UI",FONT_SMALL-1,"bold"),
-                             bg="#9AA3AD", fg="white", padx=5).pack(side="right")
-                else:
-                    tk.Label(top, text="\u270e by hand", font=("Segoe UI",FONT_SMALL-1),
-                             bg=rbg, fg="#2E6B3A").pack(side="right")
-                txt = f"{m.get('temperature','N/A')}°C"
-                if 'month' in m and 'hour' in m:
-                    exp = self.mendel_averages.get(m['month'],{}).get(m['hour'])
-                    if exp:
-                        dev = m['temperature'] - exp
-                        txt += f" • Avg: {exp:.1f}°C • Diff: {'+' if dev>0 else ''}{dev:.1f}°C"
-                tk.Label(i, text=txt, font=("Segoe UI",FONT_SMALL-1),
-                        bg=rbg, fg=COLOR_TEXT_SECONDARY).pack(anchor="w")
-        
-        c1.pack(side="left", fill="both", expand=True)
-        sb1.pack(side="right", fill="y")
-        
-        # RIGHT: Modern
-        right = tk.Frame(cols, bg="white")
-        right.pack(side="left", fill="both", expand=True, padx=(5,0))
-        
-        # Header with delete button
-        hdr2 = tk.Frame(right, bg=COLOR_BG_PARCHMENT)
-        hdr2.pack(fill="x", pady=(0,5))
-        tk.Label(hdr2, text="Modern Measurements", font=("Segoe UI",FONT_BODY,"bold"),
-                bg=COLOR_BG_PARCHMENT, fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=10, pady=5)
-        
-        def del_mod():
             self.modern_measurements = []
             self._save_modern_measurements()
-            self._tab_history(parent)  # Refresh
-        
-        if _IS_MAC:
-            ttk.Button(hdr2, text="\U0001f5d1\ufe0f Delete All", style="ObsDel.TButton",
-                       command=del_mod).pack(side="right", padx=10, pady=5)
-        else:
-            tk.Button(hdr2, text="\U0001f5d1\ufe0f Delete All", command=del_mod,
-                      font=("Segoe UI",FONT_SMALL),
-                      bg="#dc3545", fg="white",
-                      padx=10, pady=2).pack(side="right", padx=10, pady=5)
-        
-        # Scrollable canvas for modern
-        c2 = tk.Canvas(right, bg="white", highlightthickness=1, highlightbackground=COLOR_SEPARATOR)
-        sb2 = tk.Scrollbar(right, orient="vertical", command=c2.yview)
-        s2 = tk.Frame(c2, bg="white")
-        s2.bind("<Configure>", lambda e: c2.configure(scrollregion=c2.bbox("all")))
-        c2.create_window((0, 0), window=s2, anchor="nw")
-        c2.configure(yscrollcommand=sb2.set)
-        
-        if not self.modern_measurements:
-            tk.Label(s2, text="No data yet\n\nUse 'Record' tab", font=("Segoe UI",FONT_BODY),
-                    bg="white", fg=COLOR_TEXT_SECONDARY, justify="center").pack(padx=20, pady=20)
-        else:
-            for m in sorted(self.modern_measurements, key=lambda x: x.get('datetime',''), reverse=True):
-                i = tk.Frame(s2, bg="#FFE4E1", padx=10, pady=6)
-                i.pack(fill="x", padx=10, pady=2)
-                tk.Label(i, text=m.get('datetime','N/A'), font=("Segoe UI",FONT_SMALL,"bold"),
-                        bg="#FFE4E1", fg=COLOR_TEXT_PRIMARY).pack(anchor="w")
-                txt = f"{m.get('temperature','N/A')}°C"
-                if 'month' in m and 'hour' in m:
-                    exp = self.mendel_averages.get(m['month'],{}).get(m['hour'])
-                    if exp:
-                        dev = m['temperature'] - exp
-                        txt += f" • Avg: {exp:.1f}°C • Change: {'+' if dev>0 else ''}{dev:.1f}°C"
-                tk.Label(i, text=txt, font=("Segoe UI",FONT_SMALL-1),
-                        bg="#FFE4E1", fg=COLOR_TEXT_SECONDARY).pack(anchor="w")
-        
-        c2.pack(side="left", fill="both", expand=True)
-        sb2.pack(side="right", fill="y")
-    
-    def _tab_plot(self, parent):
-        """Plot with RELIABLE data display - shows BOTH simulation and modern measurements."""
-        # Clear previous plot widgets
-        for w in parent.winfo_children():
-            w.destroy()
+        self._fill_readings()
+        if self._plot is not None:
+            self._plot["dirty"] = True
 
-        global Figure, FigureCanvasTkAgg, MATPLOTLIB_AVAILABLE
-
-        print(f"\n[PLOT] Refreshing plot...")
-        print(f"[PLOT] Simulation measurements: {len(self.measurements)}")
-        print(f"[PLOT] Modern measurements: {len(self.modern_measurements)}")
-
-        # Create control frame for checkboxes
-        control_frame = tk.Frame(parent, bg="white")
-        control_frame.pack(fill="x", padx=10, pady=(10, 0))
-
-        def _cb(frame, text, var):
-            tk.Checkbutton(frame, text=text, variable=var,
-                           command=lambda: self._tab_plot(parent),
-                           font=("Segoe UI", FONT_BODY),
-                           bg="white", fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=5)
-
-        # ── ROW 1: Mendel (15-year avg) ──────────────────────────────────────
-        row1_frame = tk.Frame(control_frame, bg="white")
-        row1_frame.pack(fill="x", pady=2)
-        tk.Label(row1_frame, text="Mendel (15-year Avg):", font=("Segoe UI", FONT_BODY, "bold"),
-                 bg="white", fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=(5, 2))
-
-        if not hasattr(self, 'show_mendel_baseline_var'):
-            self.show_mendel_baseline_var = tk.BooleanVar(value=True)
-        _cb(row1_frame, "6:00, 14:00, 22:00", self.show_mendel_baseline_var)
-
-        if not hasattr(self, 'show_mendel_yearly_avg_var'):
-            self.show_mendel_yearly_avg_var = tk.BooleanVar(value=False)
-        _cb(row1_frame, "15-year Average", self.show_mendel_yearly_avg_var)
-
-        # ── ROW 2: Recorded data ─────────────────────────────────────────────
-        row2_frame = tk.Frame(control_frame, bg="white")
-        row2_frame.pack(fill="x", pady=2)
-        tk.Label(row2_frame, text="Recorded:", font=("Segoe UI", FONT_BODY, "bold"),
-                 bg="white", fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=(5, 2))
-
-        if not hasattr(self, 'show_recorded_points_var'):
-            self.show_recorded_points_var = tk.BooleanVar(value=True)
-        _cb(row2_frame, "Show Data Points", self.show_recorded_points_var)
-
-        if not hasattr(self, 'show_sim_monthly_avg_var'):
-            self.show_sim_monthly_avg_var = tk.BooleanVar(value=False)
-        _cb(row2_frame, "Monthly Avg", self.show_sim_monthly_avg_var)
-
-        if not hasattr(self, 'show_sim_yearly_avg_var'):
-            self.show_sim_yearly_avg_var = tk.BooleanVar(value=False)
-        _cb(row2_frame, "Yearly Avg (all times)", self.show_sim_yearly_avg_var)
-
-        # ── ROW 3: Brno 2025 ────────────────────────────────────────────────
-        row3_frame = tk.Frame(control_frame, bg="white")
-        row3_frame.pack(fill="x", pady=2)
-        tk.Label(row3_frame, text="Brno (2025):", font=("Segoe UI", FONT_BODY, "bold"),
-                 bg="white", fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=(5, 2))
-
-        if not hasattr(self, 'show_2025_data_var'):
-            self.show_2025_data_var = tk.BooleanVar(value=False)
-        _cb(row3_frame, "Show Data Points", self.show_2025_data_var)
-
-        if not hasattr(self, 'show_2025_avg_var'):
-            self.show_2025_avg_var = tk.BooleanVar(value=False)
-        _cb(row3_frame, "Monthly Avg", self.show_2025_avg_var)
-
-        if not hasattr(self, 'show_2025_yearly_avg_var'):
-            self.show_2025_yearly_avg_var = tk.BooleanVar(value=False)
-        _cb(row3_frame, "Yearly Avg", self.show_2025_yearly_avg_var)
-
-        # ── ROW 4: point size multiplier ─────────────────────────────────────
-        row4_frame = tk.Frame(control_frame, bg="white")
-        row4_frame.pack(fill="x", pady=2)
-        tk.Label(row4_frame, text="Point size:", font=("Segoe UI", FONT_BODY, "bold"),
-                 bg="white", fg=COLOR_TEXT_PRIMARY).pack(side="left", padx=(5, 4))
-
-        if not hasattr(self, 'interp_var'):
-            self.interp_var = tk.BooleanVar(value=True)
-        _cb(row4_frame, "Smooth interpolation", self.interp_var)
-
-        if not hasattr(self, 'point_size_var'):
-            self.point_size_var = tk.IntVar(value=1)
-
-        def _make_size_btn(mult):
-            btn = tk.Button(
-                row4_frame, text=f"×{mult}",
-                font=("Segoe UI", FONT_SMALL),
-                relief="flat", bd=1, padx=8, pady=2,
-                bg="#E0E0E0", activebackground="#C8C8C8",
-            )
-            def _click(m=mult, b=btn):
-                self.point_size_var.set(m)
-                # reset all buttons then highlight active
-                for _b, _m in _size_btns:
-                    _b.configure(bg="#E0E0E0", fg=COLOR_TEXT_PRIMARY, relief="flat")
-                b.configure(bg=COLOR_BORDER, fg="white", relief="flat")
-                self._tab_plot(parent)
-            btn.configure(command=_click)
-            btn.pack(side="left", padx=2)
-            return btn
-
-        _size_btns = [(None, None)] * 4  # placeholder
-        _size_btns = [(_make_size_btn(m), m) for m in (1, 2, 3, 4)]
-        # highlight current selection on build
-        for _b, _m in _size_btns:
-            if _m == self.point_size_var.get():
-                _b.configure(bg=COLOR_BORDER, fg="white")
-
-        if not self.measurements and not self.modern_measurements and not self.show_2025_data_var.get():
-            tk.Label(
-                parent,
-                text="No data to plot yet\n\nTake some measurements first!",
-                font=("Segoe UI", FONT_BODY),
-                fg=COLOR_TEXT_SECONDARY,
-                bg="white",
-                justify="center"
-            ).pack(expand=True)
+    # ------------------------------------------------------------ Plot tab
+    def _build_plot(self, parent):
+        global MATPLOTLIB_AVAILABLE
+        wait = tk.Label(parent, text="Drawing the plot…", font=(FONT, 12), bg=BG, fg=MUTED)
+        wait.pack(expand=True)
+        parent.update_idletasks()
+        try:
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+            MATPLOTLIB_AVAILABLE = True
+        except Exception:
+            MATPLOTLIB_AVAILABLE = False
+            wait.configure(text="The plot needs matplotlib:\n\npython3 -m pip install matplotlib")
             return
+        wait.destroy()
 
-        # Lazy import matplotlib
-        if not MATPLOTLIB_AVAILABLE or Figure is None or FigureCanvasTkAgg is None:
-            try:
-                import matplotlib
-                matplotlib.use("TkAgg")
-                from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg as _FCTK
-                from matplotlib.figure import Figure as _Figure
-                FigureCanvasTkAgg = _FCTK
-                Figure = _Figure
-                MATPLOTLIB_AVAILABLE = True
-            except ImportError:
-                tk.Label(
-                    parent,
-                    text="Matplotlib not available\n\nInstall with: pip install matplotlib",
-                    font=("Segoe UI", FONT_BODY),
-                    fg=COLOR_TEXT_SECONDARY,
-                    bg="white",
-                    justify="center"
-                ).pack(expand=True)
-                return
+        now = self._get_datetime()
+        yr = now.year if self._year_record(now.year) else None
+        P = self._plot = {
+            "dirty": False,
+            "avg": True, "year": bool(yr) and self._records_mode(), "year_value": yr,
+            "mine": True, "brno": False,
+            "hours": {6: True, 14: True, 22: True},
+            "view": "points",            # points / means  (your readings, Brno 2025)
+        }
+        # --- switches
+        bar = tk.Frame(parent, bg=BG)
+        bar.pack(fill="x", padx=6, pady=(10, 2))
+        P["chips"] = {}
 
-        # Create figure
-        fig = Figure(figsize=(8.5, 5.5), dpi=80, facecolor=COLOR_BG_PARCHMENT)
-        ax = fig.add_subplot(111, facecolor=COLOR_BG_LIGHT)
-        
-        # Set x-axis limits FIRST to prevent auto-scaling.
-        # Right limit must reach 13.0: Dec 31 plots at 12 + 30/31 ≈ 12.97,
-        # so 12.5 was cutting off the second half of December entirely.
-        ax.set_xlim(0.5, 13.5)
+        def chip(frame, key, text, mark):
+            b = _flat_button(frame, f"{mark}  {text}", lambda k=key: self._toggle(k), bg=CHIP,
+                             size=11, padx=10, pady=4)
+            b.pack(side="left", padx=(0, 6))
+            P["chips"][key] = b
+            return b
+        tk.Label(bar, text="Show", font=(FONT, 11, "bold"), bg=BG, fg=MUTED).pack(side="left", padx=(0, 8))
+        chip(bar, "avg", AVG_LABEL, "━")
+        if yr:
+            chip(bar, "year", f"Mendel {yr}", "◆")
+        chip(bar, "mine", "Your readings", "●")
+        chip(bar, "brno", "Brno 2025", "┄")
 
-        months = list(range(1, 13))
-        
-        # Colorblind-friendly colors (Wong palette)
-        # ── Per-dataset color families (all colorblind-safe, Wong palette) ──────
-        # Mendel baseline — blue family
-        C_M6  = '#0072B2'   # blue
-        C_M14 = '#56B4E9'   # sky blue
-        C_M22 = '#1A3A6B'   # deep navy
-        # Recorded simulator — orange / warm family
-        C_R6  = '#E69F00'   # amber
-        C_R14 = '#D55E00'   # vermilion
-        C_R22 = '#CC79A7'   # reddish purple
-        # Brno 2025 — green family
-        C_B6  = '#009E73'   # teal green
-        C_B14 = '#5DBF8E'   # mid green
-        C_B22 = '#004F3A'   # dark green
-        # Keep shorthands for Mendel so existing CB references still resolve
-        COLOR_MORNING_CB   = C_M6
-        COLOR_AFTERNOON_CB = C_M14
-        COLOR_EVENING_CB   = C_M22
-        
-        # Resolve point size multiplier and interpolation toggle
-        pt_scale = getattr(self, 'point_size_var', None)
-        pt_scale = (pt_scale.get() ** 2) if pt_scale else 1
-        use_interp = SCIPY_AVAILABLE and (not hasattr(self, 'interp_var') or self.interp_var.get())
+        bar2 = tk.Frame(parent, bg=BG)
+        bar2.pack(fill="x", padx=6, pady=(4, 4))
+        tk.Label(bar2, text="Hours", font=(FONT, 11, "bold"), bg=BG, fg=MUTED).pack(side="left", padx=(0, 8))
+        for h in (6, 14, 22):
+            chip(bar2, f"h{h}", f"{h:02d}:00", "")
+        tk.Frame(bar2, bg=BG, width=18).pack(side="left")
+        tk.Label(bar2, text="Readings as", font=(FONT, 11, "bold"), bg=BG, fg=MUTED).pack(side="left", padx=(0, 8))
+        chip(bar2, "v_points", "single days", "")
+        chip(bar2, "v_means", "monthly means", "")
+        tk.Label(bar2, text="Point at a month to see its numbers.", font=(FONT, 10, "italic"),
+                 bg=BG, fg=MUTED).pack(side="right", padx=(0, 4))
 
-        # Plot Mendel's historical averages (only when checkbox is on)
-        if not hasattr(self, 'show_mendel_baseline_var') or self.show_mendel_baseline_var.get():
-          a6  = [self.mendel_averages[m][6]  for m in months]
-          a14 = [self.mendel_averages[m][14] for m in months]
-          a22 = [self.mendel_averages[m][22] for m in months]
+        # --- the plot
+        holder = tk.Frame(parent, bg=CARD, highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE,
+                          highlightthickness=1)
+        holder.pack(fill="both", expand=True, padx=6, pady=(4, 8))
+        fig = Figure(figsize=(9, 5), dpi=100, facecolor=CARD)
+        ax = fig.add_axes([0.065, 0.09, 0.85, 0.78])
+        canvas = FigureCanvasTkAgg(fig, master=holder)
+        canvas.get_tk_widget().configure(bg=CARD, highlightthickness=0)
+        canvas.get_tk_widget().pack(fill="both", expand=True, padx=4, pady=4)
+        P.update(fig=fig, ax=ax, canvas=canvas)
+        canvas.mpl_connect("motion_notify_event", self._on_hover)
+        canvas.mpl_connect("figure_leave_event", lambda e: self._hover_off())
+        self._paint_chips()
+        self._redraw_plot()
 
-          # Use EXACT same method as Mendel's yearly average (which works!)
-          if use_interp:
-              try:
-                  print("[PLOT] Scipy is available, creating smooth Mendel baseline curves")
-                  months_wrap = [0.5] + [m + 0.5 for m in range(1, 13)] + [13.5]
-                  a6_wrap = [a6[-1]] + a6 + [a6[0]]
-                  a14_wrap = [a14[-1]] + a14 + [a14[0]]
-                  a22_wrap = [a22[-1]] + a22 + [a22[0]]
-                  months_smooth = np.linspace(1, 13, 500)
-                  spl6 = make_interp_spline(months_wrap, a6_wrap, k=3)
-                  spl14 = make_interp_spline(months_wrap, a14_wrap, k=3)
-                  spl22 = make_interp_spline(months_wrap, a22_wrap, k=3)
-                  a6_smooth = spl6(months_smooth)
-                  a14_smooth = spl14(months_smooth)
-                  a22_smooth = spl22(months_smooth)
-                  ax.plot(months_smooth, a6_smooth, '-',
-                          color=COLOR_MORNING_CB, linewidth=2.5, alpha=0.8, zorder=1)
-                  ax.plot(months_smooth, a14_smooth, '-',
-                          color=COLOR_AFTERNOON_CB, linewidth=2.5, alpha=0.8, zorder=1)
-                  ax.plot(months_smooth, a22_smooth, '-',
-                          color=COLOR_EVENING_CB, linewidth=2.5, alpha=0.8, zorder=1)
-                  print("[PLOT] Successfully plotted smooth Mendel baseline curves")
-              except Exception as e:
-                  print(f"[WARNING] Failed to create smooth Mendel baseline curves: {e}")
-                  import traceback
-                  traceback.print_exc()
-                  ax.plot([m + 0.5 for m in months], a6, '-',
-                          color=COLOR_MORNING_CB, linewidth=2.5, alpha=0.8, zorder=1)
-                  ax.plot([m + 0.5 for m in months], a14, '-',
-                          color=COLOR_AFTERNOON_CB, linewidth=2.5, alpha=0.8, zorder=1)
-                  ax.plot([m + 0.5 for m in months], a22, '-',
-                          color=COLOR_EVENING_CB, linewidth=2.5, alpha=0.8, zorder=1)
-          else:
-              print("[PLOT] Scipy not available, using simple lines for Mendel baseline")
-              ax.plot([m + 0.5 for m in months], a6, '-',
-                      color=COLOR_MORNING_CB, linewidth=2.5, alpha=0.8, zorder=1)
-              ax.plot([m + 0.5 for m in months], a14, '-',
-                      color=COLOR_AFTERNOON_CB, linewidth=2.5, alpha=0.8, zorder=1)
-              ax.plot([m + 0.5 for m in months], a22, '-',
-                      color=COLOR_EVENING_CB, linewidth=2.5, alpha=0.8, zorder=1)
-        
-        # NEW: Calculate monthly averages from ALL simulation measurements (not just multi-measurement days)
-        # This allows showing interpolated average lines when checkbox is enabled
-        from collections import defaultdict
-        monthly_sim_temps = defaultdict(lambda: defaultdict(list))
-        
-        for m in self.measurements:
-            month = m.get('month')
-            hour = m.get('hour')
-            temp = m.get('temperature')
-            
-            if month and hour and temp is not None:
-                monthly_sim_temps[month][hour].append(temp)
-        
-        # Calculate monthly averages for each time
-        sim_monthly_avg_6 = []
-        sim_monthly_avg_14 = []
-        sim_monthly_avg_22 = []
-        sim_months_with_data = []
-        
-        for month in range(1, 13):
-            sim_months_with_data.append(month + 0.5)
-            
-            if 6 in monthly_sim_temps[month] and len(monthly_sim_temps[month][6]) > 0:
-                sim_monthly_avg_6.append(sum(monthly_sim_temps[month][6]) / len(monthly_sim_temps[month][6]))
-            else:
-                sim_monthly_avg_6.append(None)
-            
-            if 14 in monthly_sim_temps[month] and len(monthly_sim_temps[month][14]) > 0:
-                sim_monthly_avg_14.append(sum(monthly_sim_temps[month][14]) / len(monthly_sim_temps[month][14]))
-            else:
-                sim_monthly_avg_14.append(None)
-            
-            if 22 in monthly_sim_temps[month] and len(monthly_sim_temps[month][22]) > 0:
-                sim_monthly_avg_22.append(sum(monthly_sim_temps[month][22]) / len(monthly_sim_temps[month][22]))
-            else:
-                sim_monthly_avg_22.append(None)
-        
-        # Plot monthly averages (dashed lines, same color as time) if checkbox enabled
-        if self.show_sim_monthly_avg_var and self.show_sim_monthly_avg_var.get():
-            print("[PLOT] Plotting simulation monthly averages (per time)")
-            
-            # Plot with interpolation if scipy available
-            if use_interp and any(v is not None for v in sim_monthly_avg_6 + sim_monthly_avg_14 + sim_monthly_avg_22):
-                try:
-                    # For each time, plot smooth interpolated dashed line
-                    # Use same technique as Mendel's baseline - interpolate across full year
-                    
-                    if any(v is not None for v in sim_monthly_avg_6):
-                        # Filter out None values for interpolation
-                        valid_data_6 = [(m, v) for m, v in zip(sim_months_with_data, sim_monthly_avg_6) if v is not None]
-                        if len(valid_data_6) >= 3:  # Need at least 3 points for good cubic spline
-                            months_6, vals_6 = zip(*valid_data_6)
-                            months_6 = list(months_6)
-                            vals_6 = list(vals_6)
-                            
-                            # Add wraparound for seamless cycling (same technique as Mendel baseline)
-                            # Use actual month 0 and 13 positions for proper wraparound
-                            months_wrap_6 = [months_6[-1] - 12] + months_6 + [months_6[0] + 12]
-                            vals_wrap_6 = [vals_6[-1]] + vals_6 + [vals_6[0]]
-                            
-                            # CRITICAL FIX: Interpolate across FULL YEAR (1-12), not just available data range
-                            months_smooth_6 = np.linspace(1, 13, 500)  # Full year, 500 points
-                            spl_6 = make_interp_spline(months_wrap_6, vals_wrap_6, k=3)
-                            vals_smooth_6 = spl_6(months_smooth_6)
-                            ax.plot(months_smooth_6, vals_smooth_6, '--',
-                                   color=C_R6, linewidth=2, alpha=0.7, zorder=3)
-                            print(f"[PLOT] Plotted smooth 6am monthly avg with {len(valid_data_6)} data points")
-                        elif len(valid_data_6) == 2:
-                            # Only 2 points - use linear interpolation
-                            months_6, vals_6 = zip(*valid_data_6)
-                            ax.plot(months_6, vals_6, '--',
-                                   color=C_R6, linewidth=2, alpha=0.7, zorder=3)
-                    
-                    if any(v is not None for v in sim_monthly_avg_14):
-                        valid_data_14 = [(m, v) for m, v in zip(sim_months_with_data, sim_monthly_avg_14) if v is not None]
-                        if len(valid_data_14) >= 3:
-                            months_14, vals_14 = zip(*valid_data_14)
-                            months_14 = list(months_14)
-                            vals_14 = list(vals_14)
-                            
-                            months_wrap_14 = [months_14[-1] - 12] + months_14 + [months_14[0] + 12]
-                            vals_wrap_14 = [vals_14[-1]] + vals_14 + [vals_14[0]]
-                            
-                            # CRITICAL FIX: Full year interpolation
-                            months_smooth_14 = np.linspace(1, 13, 500)
-                            spl_14 = make_interp_spline(months_wrap_14, vals_wrap_14, k=3)
-                            vals_smooth_14 = spl_14(months_smooth_14)
-                            ax.plot(months_smooth_14, vals_smooth_14, '--',
-                                   color=C_R14, linewidth=2, alpha=0.7, zorder=3)
-                            print(f"[PLOT] Plotted smooth 2pm monthly avg with {len(valid_data_14)} data points")
-                        elif len(valid_data_14) == 2:
-                            months_14, vals_14 = zip(*valid_data_14)
-                            ax.plot(months_14, vals_14, '--',
-                                   color=C_R14, linewidth=2, alpha=0.7, zorder=3)
-                    
-                    if any(v is not None for v in sim_monthly_avg_22):
-                        valid_data_22 = [(m, v) for m, v in zip(sim_months_with_data, sim_monthly_avg_22) if v is not None]
-                        if len(valid_data_22) >= 3:
-                            months_22, vals_22 = zip(*valid_data_22)
-                            months_22 = list(months_22)
-                            vals_22 = list(vals_22)
-                            
-                            months_wrap_22 = [months_22[-1] - 12] + months_22 + [months_22[0] + 12]
-                            vals_wrap_22 = [vals_22[-1]] + vals_22 + [vals_22[0]]
-                            
-                            # CRITICAL FIX: Full year interpolation
-                            months_smooth_22 = np.linspace(1, 13, 500)
-                            spl_22 = make_interp_spline(months_wrap_22, vals_wrap_22, k=3)
-                            vals_smooth_22 = spl_22(months_smooth_22)
-                            ax.plot(months_smooth_22, vals_smooth_22, '--',
-                                   color=C_R22, linewidth=2, alpha=0.7, zorder=3)
-                            print(f"[PLOT] Plotted smooth 10pm monthly avg with {len(valid_data_22)} data points")
-                        elif len(valid_data_22) == 2:
-                            months_22, vals_22 = zip(*valid_data_22)
-                            ax.plot(months_22, vals_22, '--',
-                                   color=C_R22, linewidth=2, alpha=0.7, zorder=3)
-                except Exception as e:
-                    print(f"[WARNING] Failed to plot smooth monthly averages, falling back to simple lines: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    # Fallback to simple dashed lines
-                    if any(v is not None for v in sim_monthly_avg_6):
-                        ax.plot(sim_months_with_data, sim_monthly_avg_6, '--',
-                               color=C_R6, linewidth=2, alpha=0.7, zorder=3)
-                    if any(v is not None for v in sim_monthly_avg_14):
-                        ax.plot(sim_months_with_data, sim_monthly_avg_14, '--',
-                               color=C_R14, linewidth=2, alpha=0.7, zorder=3)
-                    if any(v is not None for v in sim_monthly_avg_22):
-                        ax.plot(sim_months_with_data, sim_monthly_avg_22, '--',
-                               color=C_R22, linewidth=2, alpha=0.7, zorder=3)
-            else:
-                # No scipy - simple dashed lines
-                if any(v is not None for v in sim_monthly_avg_6):
-                    ax.plot(sim_months_with_data, sim_monthly_avg_6, '--',
-                           color=C_R6, linewidth=2, alpha=0.7, zorder=3)
-                if any(v is not None for v in sim_monthly_avg_14):
-                    ax.plot(sim_months_with_data, sim_monthly_avg_14, '--',
-                           color=C_R14, linewidth=2, alpha=0.7, zorder=3)
-                if any(v is not None for v in sim_monthly_avg_22):
-                    ax.plot(sim_months_with_data, sim_monthly_avg_22, '--',
-                           color=C_R22, linewidth=2, alpha=0.7, zorder=3)
-        
-        # NEW: Calculate and plot yearly average (all three times combined) for simulation
-        if self.show_sim_yearly_avg_var and self.show_sim_yearly_avg_var.get():
-            print("[PLOT] Plotting simulation yearly average (all times combined)")
-            sim_yearly_avg = []
-            
-            # FIXED: Average the three monthly averages (not all raw data points)
-            # This gives equal weight to each time period (6am, 2pm, 10pm)
-            for month_idx, month in enumerate(range(1, 13)):
-                monthly_avgs = []
-                
-                # Get the monthly average for each time (if available)
-                if sim_monthly_avg_6[month_idx] is not None:
-                    monthly_avgs.append(sim_monthly_avg_6[month_idx])
-                if sim_monthly_avg_14[month_idx] is not None:
-                    monthly_avgs.append(sim_monthly_avg_14[month_idx])
-                if sim_monthly_avg_22[month_idx] is not None:
-                    monthly_avgs.append(sim_monthly_avg_22[month_idx])
-                
-                # Average the monthly averages (equal weight to each time)
-                if len(monthly_avgs) > 0:
-                    sim_yearly_avg.append(sum(monthly_avgs) / len(monthly_avgs))
-                else:
-                    sim_yearly_avg.append(None)
-            
-            # Plot with interpolation if scipy available
-            if use_interp and any(v is not None for v in sim_yearly_avg):
-                try:
-                    valid_data = [(m+1.5, v) for m, v in enumerate(sim_yearly_avg) if v is not None]
-                    if len(valid_data) >= 3:  # Need at least 3 points for good cubic spline
-                        months_valid, vals_valid = zip(*valid_data)
-                        months_valid = list(months_valid)
-                        vals_valid = list(vals_valid)
-                        
-                        # Add wraparound for seamless cycling
-                        months_wrap = [months_valid[-1] - 12] + months_valid + [months_valid[0] + 12]
-                        vals_wrap = [vals_valid[-1]] + vals_valid + [vals_valid[0]]
-                        
-                        # CRITICAL FIX: Interpolate across FULL YEAR (1-12)
-                        months_smooth = np.linspace(1, 13, 500)
-                        spl = make_interp_spline(months_wrap, vals_wrap, k=3)
-                        vals_smooth = spl(months_smooth)
-                        ax.plot(months_smooth, vals_smooth, '-',
-                               color='purple', linewidth=2.5, alpha=0.8, zorder=3,
-                               label='Recorded Yearly Avg (all times)')
-                        print(f"[PLOT] Plotted smooth simulation yearly avg with {len(valid_data)} data points")
-                    elif len(valid_data) == 2:
-                        # Only 2 points - use linear interpolation
-                        months_valid, vals_valid = zip(*valid_data)
-                        ax.plot(months_valid, vals_valid, '-',
-                               color='purple', linewidth=2.5, alpha=0.8, zorder=3,
-                               label='Recorded Yearly Avg (all times)')
-                except Exception as e:
-                    print(f"[WARNING] Failed to interpolate simulation yearly avg: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    # Fallback - plot only valid points
-                    valid_data = [(m+1.5, v) for m, v in enumerate(sim_yearly_avg) if v is not None]
-                    if valid_data:
-                        months_valid, vals_valid = zip(*valid_data)
-                        ax.plot(months_valid, vals_valid, '-',
-                               color='purple', linewidth=2.5, alpha=0.8, zorder=3,
-                               label='Recorded Yearly Avg (all times)')
-                except:
-                    ax.plot(range(1, 13), sim_yearly_avg, '-',
-                           color='purple', linewidth=2.5, alpha=0.8, zorder=3,
-                           label='Recorded Yearly Avg (all times)')
-            else:
-                ax.plot([m+0.5 for m in range(1, 13)], sim_yearly_avg, '-',
-                       color='purple', linewidth=2.5, alpha=0.8, zorder=3,
-                       label='Recorded Yearly Avg (all times)')
-        
-        # NEW: Calculate and plot Mendel's yearly average (all three times combined)
-        if self.show_mendel_yearly_avg_var and self.show_mendel_yearly_avg_var.get():
-            print("[PLOT] Plotting Mendel's yearly average (all times combined)")
-            mendel_yearly_avg = []
-            
-            for month in range(1, 13):
-                temps = [self.mendel_averages[month][6],
-                        self.mendel_averages[month][14],
-                        self.mendel_averages[month][22]]
-                mendel_yearly_avg.append(sum(temps) / len(temps))
-            
-            # Plot with interpolation if scipy available
-            if use_interp:
-                try:
-                    # Add wraparound for seamless cycling (same technique as baseline)
-                    months_wrap = [0.5] + [m + 0.5 for m in range(1, 13)] + [13.5]  # centred knots
-                    vals_wrap = [mendel_yearly_avg[-1]] + mendel_yearly_avg + [mendel_yearly_avg[0]]
-                    months_smooth = np.linspace(1, 13, 500)  # Use 500 points like baseline
-                    spl = make_interp_spline(months_wrap, vals_wrap, k=3)
-                    vals_smooth = spl(months_smooth)
-                    ax.plot(months_smooth, vals_smooth, '-',
-                           color='brown', linewidth=2.5, alpha=0.8, zorder=3,
-                           label="Mendel's Yearly Avg (all times)")
-                except Exception as e:
-                    print(f"[WARNING] Failed to interpolate Mendel's yearly avg: {e}")
-                    ax.plot([m+0.5 for m in range(1, 13)], mendel_yearly_avg, '-',
-                           color='brown', linewidth=2.5, alpha=0.8, zorder=3,
-                           label="Mendel's Yearly Avg (all times)")
-            else:
-                ax.plot([m+0.5 for m in range(1, 13)], mendel_yearly_avg, '-',
-                       color='brown', linewidth=2.5, alpha=0.8, zorder=3,
-                       label="Mendel's Yearly Avg (all times)")
-        
-        # SIMULATION measurements (black borders) - plot by day of year
-        sim6_days, sim6_temps = [], []
-        sim14_days, sim14_temps = [], []
-        sim22_days, sim22_temps = [], []
-        
-        for m in self.measurements:
-            hour = m.get('hour')
-            temp = m.get('temperature')
-            date_str = m.get('date')
-            
-            if hour is None or temp is None or date_str is None:
-                print(f"[WARNING] Skipping malformed simulation measurement: {m}")
-                continue
-            
-            try:
-                date_obj = dt.datetime.strptime(date_str, "%Y-%m-%d")
-                # Convert to day of year as a fraction of month using actual days in month
-                if date_obj.month == 12:
-                    days_in_month = 31
-                else:
-                    days_in_month = (dt.date(date_obj.year, date_obj.month + 1, 1) - dt.date(date_obj.year, date_obj.month, 1)).days
-                day_of_year = date_obj.month + date_obj.day / days_in_month
-                
-                if hour == 6:
-                    sim6_days.append(day_of_year)
-                    sim6_temps.append(temp)
-                elif hour == 14:
-                    sim14_days.append(day_of_year)
-                    sim14_temps.append(temp)
-                elif hour == 22:
-                    sim22_days.append(day_of_year)
-                    sim22_temps.append(temp)
-            except Exception as e:
-                print(f"[WARNING] Error parsing date {date_str}: {e}")
-                continue
-        
-        has_simulation = len(sim6_days) > 0 or len(sim14_days) > 0 or len(sim22_days) > 0
-        
-        if has_simulation:
-            sim_count = len(sim6_days) + len(sim14_days) + len(sim22_days)
-            print(f"[PLOT] Plotting {sim_count} simulation measurements")
-        
-        # Only plot recorded data points if checkbox is enabled (default: ON)
-        if self.show_recorded_points_var and self.show_recorded_points_var.get():
-            if sim6_days:
-                ax.scatter(sim6_days, sim6_temps, color=C_R6, s=16*pt_scale,
-                          marker='o', edgecolors='none', zorder=5)
-            if sim14_days:
-                ax.scatter(sim14_days, sim14_temps, color=C_R14, s=9*pt_scale,
-                          marker='s', edgecolors='none', zorder=5)
-            if sim22_days:
-                ax.scatter(sim22_days, sim22_temps, color=C_R22, s=20*pt_scale,
-                          marker='^', edgecolors='none', zorder=5)
-        
-        # MODERN measurements (red borders) - plot by day of year
-        mod6_days, mod6_temps = [], []
-        mod14_days, mod14_temps = [], []
-        mod22_days, mod22_temps = [], []
-        
-        # Load 2025 data from CSV if checkbox is enabled
-        if self.show_2025_data_var.get():
-            csv_path = Path(self.data_dir) / "brno_2025_06_14_22.csv"
-            if csv_path.exists():
-                try:
-                    print(f"[PLOT] Loading 2025 data from {csv_path}")
-                    with open(csv_path, 'r') as f:
-                        reader = csv.DictReader(f)
-                        for row in reader:
-                            try:
-                                date_str = row['date']
-                                time_str = row['time_local']
-                                temp = float(row['temperature_2m_C'])
-                                
-                                # Parse hour from time
-                                hour = int(time_str.split(':')[0])
-                                
-                                # Parse date
-                                date_obj = dt.datetime.strptime(date_str, "%Y-%m-%d")
-                                
-                                # Convert to day of year as a fraction of month
-                                if date_obj.month == 12:
-                                    days_in_month = 31
-                                else:
-                                    days_in_month = (dt.date(date_obj.year, date_obj.month + 1, 1) - dt.date(date_obj.year, date_obj.month, 1)).days
-                                day_of_year = date_obj.month + date_obj.day / days_in_month
-                                
-                                # Ensure day_of_year is within valid range [1, 13]
-                                # Dec 31 now correctly maps to exactly 13.0
-                                if day_of_year < 1 or day_of_year > 13:
-                                    print(f"[WARNING] Invalid day_of_year {day_of_year:.3f} for date {date_str}, skipping")
-                                    continue
-                                
-                                if hour == 6:
-                                    mod6_days.append(day_of_year)
-                                    mod6_temps.append(temp)
-                                elif hour == 14:
-                                    mod14_days.append(day_of_year)
-                                    mod14_temps.append(temp)
-                                elif hour == 22:
-                                    mod22_days.append(day_of_year)
-                                    mod22_temps.append(temp)
-                            except Exception as e:
-                                continue
-                    print(f"[PLOT] Loaded {len(mod6_days) + len(mod14_days) + len(mod22_days)} measurements from 2025 CSV")
-                except Exception as e:
-                    print(f"[WARNING] Failed to load 2025 CSV data: {e}")
-        
-        # Also add regular modern measurements from the tracker
-        for m in self.modern_measurements:
-            hour = m.get('hour')
-            temp = m.get('temperature')
-            date_str = m.get('date')
-            
-            if hour is None or temp is None or date_str is None:
-                print(f"[WARNING] Skipping malformed modern measurement: {m}")
-                continue
-            
-            try:
-                date_obj = dt.datetime.strptime(date_str, "%Y-%m-%d")
-                # Convert to day of year as a fraction of month using actual days in month
-                if date_obj.month == 12:
-                    days_in_month = 31
-                else:
-                    days_in_month = (dt.date(date_obj.year, date_obj.month + 1, 1) - dt.date(date_obj.year, date_obj.month, 1)).days
-                day_of_year = date_obj.month + date_obj.day / days_in_month
-                
-                if hour == 6:
-                    mod6_days.append(day_of_year)
-                    mod6_temps.append(temp)
-                elif hour == 14:
-                    mod14_days.append(day_of_year)
-                    mod14_temps.append(temp)
-                elif hour == 22:
-                    mod22_days.append(day_of_year)
-                    mod22_temps.append(temp)
-            except Exception as e:
-                print(f"[WARNING] Error parsing date {date_str}: {e}")
-                continue
-        
-        has_modern = len(mod6_days) > 0 or len(mod14_days) > 0 or len(mod22_days) > 0
-        
-        if has_modern:
-            mod_count = len(mod6_days) + len(mod14_days) + len(mod22_days)
-            print(f"[PLOT] Plotting {mod_count} modern measurements")
-        
-        if mod6_days:
-            ax.scatter(mod6_days, mod6_temps, color=C_B6, s=16*pt_scale,
-                      marker='o', edgecolors='none', zorder=6)
-        if mod14_days:
-            ax.scatter(mod14_days, mod14_temps, color=C_B14, s=9*pt_scale,
-                      marker='s', edgecolors='none', zorder=6)
-        if mod22_days:
-            ax.scatter(mod22_days, mod22_temps, color=C_B22, s=20*pt_scale,
-                      marker='^', edgecolors='none', zorder=6)
-        
-        # Calculate and plot 2025 averages if checkbox is enabled
-        if self.show_2025_avg_var.get():
-            # Load 2025 data from CSV for averaging (independent of scatter plot data)
-            csv_path = Path(self.data_dir) / "brno_2025_06_14_22.csv"
-            if csv_path.exists():
-                try:
-                    from collections import defaultdict
-                    monthly_2025 = defaultdict(lambda: {6: [], 14: [], 22: []})
-                    
-                    # Load and aggregate by month
-                    with open(csv_path, 'r') as f:
-                        reader = csv.DictReader(f)
-                        for row in reader:
-                            try:
-                                date_str = row['date']
-                                time_str = row['time_local']
-                                temp = float(row['temperature_2m_C'])
-                                hour = int(time_str.split(':')[0])
-                                date_obj = dt.datetime.strptime(date_str, "%Y-%m-%d")
-                                month = date_obj.month
-                                
-                                if hour in [6, 14, 22]:
-                                    monthly_2025[month][hour].append(temp)
-                            except Exception:
-                                continue
-                    
-                    # Calculate averages using integer keys, then shift x to month centre
-                    months_keys = sorted(monthly_2025.keys())
-                    avg6_2025  = [sum(monthly_2025[m][6]) /len(monthly_2025[m][6])  if monthly_2025[m][6]  else None for m in months_keys]
-                    avg14_2025 = [sum(monthly_2025[m][14])/len(monthly_2025[m][14]) if monthly_2025[m][14] else None for m in months_keys]
-                    avg22_2025 = [sum(monthly_2025[m][22])/len(monthly_2025[m][22]) if monthly_2025[m][22] else None for m in months_keys]
-                    months_2025 = [m + 0.5 for m in months_keys]
-                    
-                    # Plot with smooth interpolation if scipy available
-                    if use_interp and len(months_2025) >= 3:
-                        print(f"[PLOT] Attempting smooth interpolation for 2025 averages (scipy available)")
-                        try:
-                            # Add wrap-around points for seamless year cycling (like Mendel baseline)
-                            # This ensures smooth connection between December and January
-                            
-                            if len(months_2025) == 12:  # Only if we have all 12 months
-                                print(f"[PLOT] Using wrap-around interpolation for complete year")
-                                # Wrap-around: add December at start and January at end
-                                months_wrap = [months_2025[-1] - 12] + list(months_2025) + [months_2025[0] + 12]
-                                avg6_wrap = [avg6_2025[-1]] + avg6_2025 + [avg6_2025[0]]
-                                avg14_wrap = [avg14_2025[-1]] + avg14_2025 + [avg14_2025[0]]
-                                avg22_wrap = [avg22_2025[-1]] + avg22_2025 + [avg22_2025[0]]
-                                
-                                # Extra smooth with 600 points
-                                months_smooth = np.linspace(1, 13, 600)
-                                
-                                # Morning (6am)
-                                if all(v is not None for v in avg6_2025):
-                                    spl6 = make_interp_spline(months_wrap, avg6_wrap, k=3)
-                                    v6_smooth = spl6(months_smooth)
-                                    ax.plot(months_smooth, v6_smooth, '-', color=C_B6, linewidth=2.5, alpha=0.8, zorder=4, label='2025 Avg Morning (6:00)')
-                                    print(f"[PLOT] Plotted smooth 2025 morning average")
-                                
-                                # Afternoon (2pm)
-                                if all(v is not None for v in avg14_2025):
-                                    spl14 = make_interp_spline(months_wrap, avg14_wrap, k=3)
-                                    v14_smooth = spl14(months_smooth)
-                                    ax.plot(months_smooth, v14_smooth, '-', color=C_B14, linewidth=2.5, alpha=0.8, zorder=4, label='2025 Avg Afternoon (14:00)')
-                                    print(f"[PLOT] Plotted smooth 2025 afternoon average")
-                                
-                                # Evening (10pm)
-                                if all(v is not None for v in avg22_2025):
-                                    spl22 = make_interp_spline(months_wrap, avg22_wrap, k=3)
-                                    v22_smooth = spl22(months_smooth)
-                                    ax.plot(months_smooth, v22_smooth, '-', color=C_B22, linewidth=2.5, alpha=0.8, zorder=4, label='2025 Avg Evening (22:00)')
-                                    print(f"[PLOT] Plotted smooth 2025 evening average")
-                            else:
-                                # Fallback for incomplete data - no wrap-around
-                                print(f"[PLOT] Using non-wrapped interpolation (incomplete data)")
-                                valid_6 = [(m, v) for m, v in zip(months_2025, avg6_2025) if v is not None]
-                                valid_14 = [(m, v) for m, v in zip(months_2025, avg14_2025) if v is not None]
-                                valid_22 = [(m, v) for m, v in zip(months_2025, avg22_2025) if v is not None]
-                                
-                                if len(valid_6) >= 3:
-                                    m6, v6 = zip(*valid_6)
-                                    m6_smooth = np.linspace(min(m6), max(m6), 400)
-                                    spl6 = make_interp_spline(m6, v6, k=min(3, len(m6)-1))
-                                    v6_smooth = spl6(m6_smooth)
-                                    ax.plot(m6_smooth, v6_smooth, '-', color=C_B6, linewidth=2.5, alpha=0.8, zorder=4, label='2025 Avg Morning (6:00)')
-                                
-                                if len(valid_14) >= 3:
-                                    m14, v14 = zip(*valid_14)
-                                    m14_smooth = np.linspace(min(m14), max(m14), 400)
-                                    spl14 = make_interp_spline(m14, v14, k=min(3, len(m14)-1))
-                                    v14_smooth = spl14(m14_smooth)
-                                    ax.plot(m14_smooth, v14_smooth, '-', color=C_B14, linewidth=2.5, alpha=0.8, zorder=4, label='2025 Avg Afternoon (14:00)')
-                                
-                                if len(valid_22) >= 3:
-                                    m22, v22 = zip(*valid_22)
-                                    m22_smooth = np.linspace(min(m22), max(m22), 400)
-                                    spl22 = make_interp_spline(m22, v22, k=min(3, len(m22)-1))
-                                    v22_smooth = spl22(m22_smooth)
-                                    ax.plot(m22_smooth, v22_smooth, '-', color=C_B22, linewidth=2.5, alpha=0.8, zorder=4, label='2025 Avg Evening (22:00)')
-                        except Exception as e:
-                            print(f"[WARNING] Failed to plot smooth 2025 averages: {e}")
-                            import traceback
-                            traceback.print_exc()
-                            # Fallback to simple lines
-                            if any(v is not None for v in avg6_2025):
-                                ax.plot(months_2025, avg6_2025, '-', color=C_B6, linewidth=2.5, alpha=0.7, zorder=4, label='2025 Avg Morning (6:00)')
-                            if any(v is not None for v in avg14_2025):
-                                ax.plot(months_2025, avg14_2025, '-', color=C_B14, linewidth=2.5, alpha=0.7, zorder=4, label='2025 Avg Afternoon (14:00)')
-                            if any(v is not None for v in avg22_2025):
-                                ax.plot(months_2025, avg22_2025, '-', color=C_B22, linewidth=2.5, alpha=0.7, zorder=4, label='2025 Avg Evening (22:00)')
-                    else:
-                        # No scipy or too few points - simple lines
-                        if any(v is not None for v in avg6_2025):
-                            ax.plot(months_2025, avg6_2025, '-', color=C_B6, linewidth=2.5, alpha=0.7, zorder=4, label='2025 Avg Morning (6:00)')
-                        if any(v is not None for v in avg14_2025):
-                            ax.plot(months_2025, avg14_2025, '-', color=C_B14, linewidth=2.5, alpha=0.7, zorder=4, label='2025 Avg Afternoon (14:00)')
-                        if any(v is not None for v in avg22_2025):
-                            ax.plot(months_2025, avg22_2025, '-', color=C_B22, linewidth=2.5, alpha=0.7, zorder=4, label='2025 Avg Evening (22:00)')
-                except Exception as e:
-                    print(f"[WARNING] Failed to load or plot 2025 averages: {e}")
-
-        # ── 2025 yearly average (all three times combined) ────────────────────
-        if getattr(self, 'show_2025_yearly_avg_var', None) and self.show_2025_yearly_avg_var.get():
-            csv_path = Path(self.data_dir) / "brno_2025_06_14_22.csv"
-            if csv_path.exists():
-                try:
-                    from collections import defaultdict
-                    monthly_2025_y = defaultdict(lambda: {6: [], 14: [], 22: []})
-                    with open(csv_path, 'r') as f:
-                        reader = csv.DictReader(f)
-                        for row in reader:
-                            try:
-                                hour = int(row['time_local'].split(':')[0])
-                                temp = float(row['temperature_2m_C'])
-                                month = dt.datetime.strptime(row['date'], "%Y-%m-%d").month
-                                if hour in [6, 14, 22]:
-                                    monthly_2025_y[month][hour].append(temp)
-                            except Exception:
-                                continue
-                    months_keys_y = sorted(monthly_2025_y.keys())
-                    yearly_2025 = []
-                    for m in months_keys_y:
-                        vals = []
-                        for h in [6, 14, 22]:
-                            if monthly_2025_y[m][h]:
-                                vals.append(sum(monthly_2025_y[m][h]) / len(monthly_2025_y[m][h]))
-                        yearly_2025.append(sum(vals) / len(vals) if vals else None)
-                    months_2025_y = [m + 0.5 for m in months_keys_y]
-                    valid = [(mx, v) for mx, v in zip(months_2025_y, yearly_2025) if v is not None]
-                    if len(valid) >= 3:
-                        mx_v, vals_v = zip(*valid)
-                        mx_v, vals_v = list(mx_v), list(vals_v)
-                        if use_interp:
-                            try:
-                                mw = [mx_v[-1] - 12] + mx_v + [mx_v[0] + 12]
-                                vw = [vals_v[-1]] + vals_v + [vals_v[0]]
-                                ms = np.linspace(1, 13, 500)
-                                spl = make_interp_spline(mw, vw, k=3)
-                                ax.plot(ms, spl(ms), '-', color='#004F3A', linewidth=2.5,
-                                        alpha=0.85, zorder=4, label='Brno 2025 Yearly Avg')
-                            except Exception:
-                                ax.plot(mx_v, vals_v, '-', color='#004F3A', linewidth=2.5,
-                                        alpha=0.85, zorder=4, label='Brno 2025 Yearly Avg')
-                        else:
-                            ax.plot(mx_v, vals_v, '-', color='#004F3A', linewidth=2.5,
-                                    alpha=0.85, zorder=4, label='Brno 2025 Yearly Avg')
-                except Exception as e:
-                    print(f"[WARNING] Failed to plot 2025 yearly avg: {e}")
-
-        # Labels and title
-        ax.set_xlabel('')
-        ax.set_ylabel('Temperature (°C)', fontsize=12, fontfamily='serif', fontweight='bold')
-        
-        title = 'Meteorological Observatory — Temperature Observations'
-        if has_simulation and has_modern:
-            title += '\n(Recorded + Modern Data vs. Mendel\'s 1848-1863 Averages)'
-        elif has_simulation:
-            title += '\n(Recorded Data vs. Mendel\'s 1848-1863 Averages)'
-        elif has_modern:
-            title += '\n(Modern Data vs. Mendel\'s 1848-1863 Averages)'
+    def _toggle(self, key):
+        P = self._plot
+        if P is None:
+            return
+        if key.startswith("h") and key[1:].isdigit():
+            h = int(key[1:])
+            P["hours"][h] = not P["hours"][h]
+            if not any(P["hours"].values()):
+                P["hours"][h] = True
+        elif key == "v_points":
+            P["view"] = "points"
+        elif key == "v_means":
+            P["view"] = "means"
         else:
-            title += '\n(Mendel\'s 1848-1863 Averages)'
-        
-        ax.set_title(title, fontsize=13, fontfamily='serif', fontweight='bold', pad=15)
-        
-        ax.set_xticks([m + 0.5 for m in months])
-        ax.set_xticklabels(['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], 
-                          fontfamily='serif', fontsize=10)
-        ax.tick_params(axis='y', labelsize=10)
-        ax.set_ylim(-15, 40)  # Extended range to 40°C for buffer above 35°C maximum
-        ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5, color='#8B7355')
-        # End-of-December separator to match the other month boundary lines
-        ax.axvline(x=13, color='#8B7355', linewidth=0.5, linestyle='--', alpha=0.3)
-        
-        # Custom legend order: baseline (Morning/Afternoon/Evening), then Recorded, then Modern
+            P[key] = not P[key]
+        self._paint_chips()
+        self._redraw_plot()
+
+    def _paint_chips(self):
+        P = self._plot
+        for key, b in P["chips"].items():
+            if key.startswith("h") and key[1:].isdigit():
+                on = P["hours"][int(key[1:])]
+                _set_button(b, bg=TIME_COLORS[int(key[1:])] if on else CHIP,
+                            fg="white" if on else MUTED)
+                continue
+            if key in ("v_points", "v_means"):
+                on = P["view"] == key[2:]
+            else:
+                on = bool(P.get(key))
+            _set_button(b, bg=CHIP_ON if on else CHIP, fg="white" if on else MUTED)
+
+    def _series(self):
+        """What is on the plot now, per source and hour - also for the hover."""
+        P = self._plot
+        hours = [h for h in (6, 14, 22) if P["hours"][h]]
+        out = {"avg": {}, "year": {}, "mine_pts": {}, "mine_means": {}, "brno_pts": {}, "brno_means": {}}
+        for h in hours:
+            out["avg"][h] = [self.mendel_averages[m][h] for m in range(1, 13)]
+        rec = self._year_record(P["year_value"]) if P.get("year_value") else None
+        if rec:
+            for h in hours:
+                out["year"][h] = [(m + 0.5, rec[m][h]) for m in range(1, 13) if rec.get(m)]
+        for src, data in (("mine", [(m.get("date"), m.get("hour"), m.get("temperature"))
+                                    for m in self.measurements]),):
+            pts = {h: [] for h in hours}
+            for d, h, t in data:
+                if h in pts and isinstance(t, (int, float)) and d:
+                    try:
+                        dd = dt.datetime.strptime(d, "%Y-%m-%d").date()
+                    except Exception:
+                        continue
+                    pts[h].append((_doy_x(dd), t, dd.month))
+            out["mine_pts"] = pts
+            out["mine_means"] = self._means(pts)
+        op = {h: [] for h in hours}
+        for m in self.modern_measurements:
+            h, t, d = m.get("hour"), m.get("temperature"), m.get("date")
+            if h in op and isinstance(t, (int, float)) and d:
+                try:
+                    dd = dt.datetime.strptime(d, "%Y-%m-%d").date()
+                except Exception:
+                    continue
+                op[h].append((_doy_x(dd), t, dd.month))
+        out["out_pts"] = op
+        out["out_means"] = self._means(op)
+        bp = {h: [] for h in hours}
+        for x, h, t, m in self._brno():
+            if h in bp:
+                bp[h].append((x, t, m))
+        out["brno_pts"] = bp
+        out["brno_means"] = self._means(bp)
+        return out
+
+    @staticmethod
+    def _means(pts):
+        res = {}
+        for h, lst in pts.items():
+            acc = {}
+            for x, t, m in lst:
+                acc.setdefault(m, []).append(t)
+            res[h] = [(m + 0.5, sum(v) / len(v), len(v)) for m, v in sorted(acc.items())]
+        return res
+
+    def _redraw_plot(self):
+        P = self._plot
+        if P is None:
+            return
+        P["dirty"] = False
+        ax = P["ax"]
+        ax.clear()
+        S = self._series()
+        P["S"] = S
+        ys = []
+        # month bands and grid (recessive)
+        for m in range(1, 14):
+            ax.axvline(m, color="#e6dcc6", linewidth=0.8, zorder=0)
+        ax.axhline(0, color="#cbbf9f", linewidth=1.0, zorder=0)
+        ax.grid(axis="y", color="#ebe3cf", linewidth=0.8, zorder=0)
+        # Mendel's averages: the backbone, solid 2px lines, labelled at the end
+        ends = []
+        if P["avg"]:
+            for h, vals in S["avg"].items():
+                xs, yv = _periodic_curve(vals)
+                ax.plot(xs, yv, color=TIME_COLORS[h], linewidth=2.2, solid_capstyle="round", zorder=3)
+                ys += vals
+                ends.append([yv[-1], h])
+        # one of Mendel's years: diamonds at mid-month, thin line between
+        if P.get("year") and S["year"]:
+            yr_ = P["year_value"]
+            prev_, next_ = self._year_record(yr_ - 1), self._year_record(yr_ + 1)
+            for h, pts in S["year"].items():
+                xs = [p[0] for p in pts]
+                yv = [p[1] for p in pts]
+                # the thin line runs on to 1 January and 31 December: halfway
+                # to the December before and the January after
+                lx, ly = list(xs), list(yv)
+                if len(pts) == 12:
+                    dec0 = (prev_ or {}).get(12)
+                    jan1 = (next_ or {}).get(1)
+                    a = dec0[h] if dec0 else yv[-1]
+                    b = jan1[h] if jan1 else yv[0]
+                    lx = [1.0] + lx + [13.0]
+                    ly = [(a + yv[0]) / 2.0] + ly + [(yv[-1] + b) / 2.0]
+                ax.plot(lx, ly, color=TIME_COLORS[h], linewidth=1.0, alpha=0.6, zorder=4)
+                ax.plot(xs, yv, linestyle="none", marker="D", markersize=6,
+                        markerfacecolor=TIME_COLORS[h], markeredgecolor=CARD, markeredgewidth=1.5,
+                        zorder=5)
+                ys += yv
+        # Brno 2025
+        if P["brno"]:
+            if P["view"] == "points":
+                for h, pts in S["brno_pts"].items():
+                    if pts:
+                        ax.scatter([p[0] for p in pts], [p[1] for p in pts], s=7,
+                                   color=TIME_COLORS[h], alpha=0.25, linewidths=0, zorder=2)
+                        ys += [p[1] for p in pts]
+            for h, means in S["brno_means"].items():
+                if len(means) == 12:
+                    # a smooth year round, 1 January to 31 December, like the
+                    # averages (the monthly means sit at mid-month)
+                    xs, yv = _periodic_curve([p[1] for p in means])
+                    ax.plot(xs, yv, color=TIME_COLORS[h], linewidth=2.0,
+                            linestyle=(0, (5, 3)), zorder=3)
+                    ys += [p[1] for p in means]
+                elif len(means) >= 2:
+                    ax.plot([p[0] for p in means], [p[1] for p in means], color=TIME_COLORS[h],
+                            linewidth=2.0, linestyle=(0, (5, 3)), zorder=3)
+                    ys += [p[1] for p in means]
+        # your readings
+        n_mine = sum(len(v) for v in S["mine_pts"].values())
+        if P["mine"]:
+            if P["view"] == "points":
+                for h, pts in S["mine_pts"].items():
+                    if pts:
+                        ax.scatter([p[0] for p in pts], [p[1] for p in pts], s=26,
+                                   color=TIME_COLORS[h], edgecolors=CARD, linewidths=1.0, zorder=6)
+                        ys += [p[1] for p in pts]
+            else:
+                for h, means in S["mine_means"].items():
+                    if means:
+                        ax.plot([p[0] for p in means], [p[1] for p in means], linestyle="none",
+                                marker="o", markersize=8, markerfacecolor=TIME_COLORS[h],
+                                markeredgecolor=CARD, markeredgewidth=1.5, zorder=6)
+                        ys += [p[1] for p in means]
+        n_out = sum(len(v) for v in S["out_pts"].values())
+        if P["mine"] and n_out:
+            src = S["out_pts"] if P["view"] == "points" else {
+                h: [(x, t, n) for x, t, n in v] for h, v in S["out_means"].items()}
+            for h, pts in src.items():
+                if pts:
+                    ax.plot([p[0] for p in pts], [p[1] for p in pts], linestyle="none", marker="s",
+                            markersize=6 if P["view"] == "points" else 8,
+                            markerfacecolor=TIME_COLORS[h], markeredgecolor=CARD,
+                            markeredgewidth=1.2, zorder=6)
+                    ys += [p[1] for p in pts]
+        # axes
+        lo = min(ys) if ys else -5
+        hi = max(ys) if ys else 25
+        span = max(hi - lo, 10)
+        ax.set_ylim(lo - 0.08 * span, hi + 0.06 * span)
+        ax.set_xlim(1, 13)
+        ax.set_xticks([m + 0.5 for m in range(1, 13)])
+        ax.set_xticklabels(MONTHS, fontsize=10, color=MUTED)
+        ax.tick_params(axis="x", length=0, pad=6)
+        ax.tick_params(axis="y", labelsize=10, colors=MUTED, length=0)
+        ax.set_ylabel("°C", color=MUTED, fontsize=10, rotation=0, labelpad=12)
+        for side, sp in ax.spines.items():
+            sp.set_visible(side == "bottom")
+            sp.set_color("#cbbf9f")
+        ax.set_facecolor(CARD)
+        # legend: the sources (marks in ink; the colours are the hours)
         from matplotlib.lines import Line2D
-        from matplotlib.patches import Patch
-        
-        legend_elements = []
+        handles = []
+        if P["avg"]:
+            handles.append(Line2D([0], [0], color=INK, linewidth=2.2, label=AVG_LABEL))
+        if P.get("year") and S["year"]:
+            handles.append(Line2D([0], [0], color=INK, linewidth=1, marker="D", markersize=6,
+                                  markeredgecolor=CARD, label=f"Mendel {P['year_value']}"))
+        if P["mine"] and n_mine:
+            handles.append(Line2D([0], [0], color=INK, linestyle="none", marker="o", markersize=6,
+                                  markeredgecolor=CARD,
+                                  label="Your readings" + (" (monthly means)" if P["view"] == "means" else "")))
+        if P["mine"] and n_out:
+            handles.append(Line2D([0], [0], color=INK, linestyle="none", marker="s", markersize=6,
+                                  markeredgecolor=CARD, label="Your outside readings"))
+        if P["brno"] and self._brno():
+            handles.append(Line2D([0], [0], color=INK, linewidth=2, linestyle=(0, (5, 3)),
+                                  label="Brno 2025 (monthly means)"))
+        if handles:
+            leg = ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.02),
+                            borderaxespad=0.0, fontsize=9, frameon=False,
+                            ncol=len(handles) if len(handles) <= 3 else 3,
+                            handlelength=2.4, columnspacing=1.8)
+            for t in leg.get_texts():
+                t.set_color(INK)
+        # how much warmer Brno was in 2025 than in Mendel's time (both shown)
+        self._warming_box(ax, S)
+        # empty states, said in words on the plot
+        note = None
+        if P["mine"] and not n_mine and not n_out:
+            note = "No readings of yours yet: take one in the Record tab at 6:00, 14:00 or 22:00."
+        if P["brno"] and not self._brno():
+            note = "Brno 2025: data/brno_2025_06_14_22.csv not found."
+        if note:
+            ax.text(7, ax.get_ylim()[0] + 0.04 * span, note, ha="center", va="bottom",
+                    fontsize=9, color=MUTED, style="italic")
+        # the hours named at the right end of the averages, never on top of each other
+        if ends:
+            lo_, hi_ = ax.get_ylim()
+            gap = 0.055 * (hi_ - lo_)
+            ends.sort()
+            for i in range(1, len(ends)):
+                ends[i][0] = max(ends[i][0], ends[i - 1][0] + gap)
+            for y, h in ends:
+                ax.text(13.1, y, "\u25CF", color=TIME_COLORS[h], fontsize=9, va="center",
+                        ha="left", clip_on=False)
+                ax.text(13.38, y, f"{h:02d}:00", color=INK, fontsize=9, va="center",
+                        ha="left", clip_on=False)
+        P["vline"] = ax.axvline(1, color="#9c8f72", linewidth=1, alpha=0.0, zorder=7)
+        P["tip"] = ax.annotate("", xy=(1, 0), xycoords="data", xytext=(10, -6),
+                               textcoords="offset points", fontsize=9, color=INK, va="top",
+                               ha="left", linespacing=1.5, zorder=10, visible=False,
+                               bbox=dict(boxstyle="round,pad=0.6", fc="#fffdf7", ec=CARD_EDGE, lw=1))
+        P["tip_month"] = None
+        P["canvas"].draw_idle()
 
-        # ── Mendel baseline ────────────────────────────────────────────────────
-        if not hasattr(self, 'show_mendel_baseline_var') or self.show_mendel_baseline_var.get():
-            legend_elements += [
-                Line2D([0], [0], color=C_M6,  linewidth=2.5, label='6:00 — Mendel 1848-1863'),
-                Line2D([0], [0], color=C_M14, linewidth=2.5, label='14:00 — Mendel 1848-1863'),
-                Line2D([0], [0], color=C_M22, linewidth=2.5, label='22:00 — Mendel 1848-1863'),
-            ]
+    def _warming(self, S):
+        """Brno 2025 against Mendel's averages, per shown hour: the mean
+        difference over the year ({hour: °C}), or {} if not both are shown."""
+        P = self._plot
+        if not (P["avg"] and P["brno"]):
+            return {}
+        out = {}
+        for h, means in S.get("brno_means", {}).items():
+            if len(means) == 12 and h in S.get("avg", {}):
+                diffs = [mv - S["avg"][h][int(x) - 1] for x, mv, _n in means]
+                out[h] = sum(diffs) / 12.0
+        return out
 
-        # ── Recorded data ──────────────────────────────────────────────────────
-        if has_simulation and self.show_recorded_points_var and self.show_recorded_points_var.get():
-            if len(sim6_days) > 0:
-                legend_elements.append(Line2D([0], [0], marker='o', color='w',
-                                             markerfacecolor=C_R6, markeredgecolor='none',
-                                             markersize=4, label='6:00 — Recorded'))
-            if len(sim14_days) > 0:
-                legend_elements.append(Line2D([0], [0], marker='s', color='w',
-                                             markerfacecolor=C_R14, markeredgecolor='none',
-                                             markersize=3, label='14:00 — Recorded'))
-            if len(sim22_days) > 0:
-                legend_elements.append(Line2D([0], [0], marker='^', color='w',
-                                             markerfacecolor=C_R22, markeredgecolor='none',
-                                             markersize=4, label='22:00 — Recorded'))
+    def _warming_box(self, ax, S):
+        w = self._warming(S)
+        if not w:
+            return
+        try:
+            from matplotlib.offsetbox import AnchoredOffsetbox, HPacker, TextArea, VPacker
+        except Exception:
+            return
+        allm = sum(w.values()) / len(w)
+        word = "warmer" if allm >= 0 else "colder"
+        # the game's achievement (»Global Warming«), once per window
+        cb = getattr(self, "on_warming_seen", None)
+        if callable(cb) and not getattr(self, "_warming_told", False):
+            self._warming_told = True
+            try:
+                self.window.after(400, lambda v=allm: cb(v))
+            except Exception:
+                pass
+        rows = [TextArea("Brno 2025 against 1848\u20131878",
+                         textprops=dict(color=MUTED, fontsize=8.5)),
+                TextArea(f"{allm:+.1f} \u00b0C {word}",
+                         textprops=dict(color=INK, fontsize=13, fontweight="bold"))]
+        for h in (6, 14, 22):
+            if h in w:
+                rows.append(HPacker(children=[
+                    TextArea("\u25CF", textprops=dict(color=TIME_COLORS[h], fontsize=9)),
+                    TextArea(f"{h:02d}:00   {w[h]:+.1f} \u00b0C",
+                             textprops=dict(color=INK, fontsize=9))], align="center", pad=0, sep=4))
+        rows.append(TextArea("on average over the year", textprops=dict(color=MUTED, fontsize=8.5)))
+        box = AnchoredOffsetbox(loc="upper left", child=VPacker(children=rows, align="left",
+                                                                  pad=0, sep=3),
+                                pad=0.6, borderpad=0.6, frameon=True)
+        box.patch.set_boxstyle("round,pad=0.25,rounding_size=0.6")
+        box.patch.set_facecolor("#fffdf7")
+        box.patch.set_edgecolor(CARD_EDGE)
+        box.set_zorder(9)
+        ax.add_artist(box)
 
-        if self.show_sim_monthly_avg_var and self.show_sim_monthly_avg_var.get():
-            if any(v is not None for v in sim_monthly_avg_6):
-                legend_elements.append(Line2D([0], [0], linestyle='--', color=C_R6,
-                                             linewidth=2, alpha=0.7, label='6:00 — Recorded Monthly Avg'))
-            if any(v is not None for v in sim_monthly_avg_14):
-                legend_elements.append(Line2D([0], [0], linestyle='--', color=C_R14,
-                                             linewidth=2, alpha=0.7, label='14:00 — Recorded Monthly Avg'))
-            if any(v is not None for v in sim_monthly_avg_22):
-                legend_elements.append(Line2D([0], [0], linestyle='--', color=C_R22,
-                                             linewidth=2, alpha=0.7, label='22:00 — Recorded Monthly Avg'))
+    def _on_hover(self, e):
+        P = self._plot
+        if P is None or e.inaxes is not P["ax"] or e.xdata is None:
+            self._hover_off()
+            return
+        m = int(min(12, max(1, int(e.xdata))))
+        if P.get("tip_month") == m:
+            return
+        P["tip_month"] = m
+        S = P.get("S") or {}
+        lines = [MONTHS[m - 1]]
+        for h in (6, 14, 22):
+            if not P["hours"].get(h):
+                continue
+            bits = []
+            if P["avg"] and h in S.get("avg", {}):
+                bits.append(f"average {S['avg'][h][m - 1]:.1f}")
+            if P.get("year") and S.get("year", {}).get(h):
+                v = [p[1] for p in S["year"][h] if int(p[0]) == m]
+                if v:
+                    bits.append(f"{P['year_value']} {v[0]:.1f}")
+            if P["mine"]:
+                v = [p for p in S.get("mine_means", {}).get(h, []) if int(p[0]) == m]
+                if v:
+                    bits.append(f"yours {v[0][1]:.1f} ({v[0][2]}\u00d7)")
+                v = [p for p in S.get("out_means", {}).get(h, []) if int(p[0]) == m]
+                if v:
+                    bits.append(f"outside {v[0][1]:.1f}")
+            if P["brno"]:
+                v = [p for p in S.get("brno_means", {}).get(h, []) if int(p[0]) == m]
+                if v:
+                    if P["avg"] and h in S.get("avg", {}):
+                        bits.append(f"Brno 2025 {v[0][1]:.1f} ({v[0][1] - S['avg'][h][m - 1]:+.1f})")
+                    else:
+                        bits.append(f"Brno 2025 {v[0][1]:.1f}")
+            if bits:
+                lines.append(f"{h:02d}:00   " + "  \u00b7  ".join(bits))
+        ax = P["ax"]
+        tip, vl = P["tip"], P["vline"]
+        try:
+            vl.set_xdata([m + 0.5, m + 0.5])
+            vl.set_alpha(0.7)
+            top = ax.get_ylim()[1]
+            tip.set_text("\n".join(lines) + "   \u00b0C" if len(lines) > 1 else "")
+            tip.xy = (m + 0.5, top - 0.12 * (top - ax.get_ylim()[0]))
+            right = m >= 7
+            tip.set_ha("right" if right else "left")
+            tip.set_position((-10 if right else 10, -6))
+            tip.set_visible(len(lines) > 1)
+            P["canvas"].draw_idle()
+        except Exception:
+            pass
 
-        # ── Brno 2025 ──────────────────────────────────────────────────────────
-        if has_modern and self.show_2025_data_var.get():
-            if len(mod6_days) > 0:
-                legend_elements.append(Line2D([0], [0], marker='o', color='w',
-                                             markerfacecolor=C_B6, markeredgecolor='none',
-                                             markersize=4, label='6:00 — Brno 2025'))
-            if len(mod14_days) > 0:
-                legend_elements.append(Line2D([0], [0], marker='s', color='w',
-                                             markerfacecolor=C_B14, markeredgecolor='none',
-                                             markersize=3, label='14:00 — Brno 2025'))
-            if len(mod22_days) > 0:
-                legend_elements.append(Line2D([0], [0], marker='^', color='w',
-                                             markerfacecolor=C_B22, markeredgecolor='none',
-                                             markersize=4, label='22:00 — Brno 2025'))
+    def _hover_off(self):
+        P = self._plot
+        if not P or P.get("tip_month") is None:
+            return
+        P["tip_month"] = None
+        try:
+            P["tip"].set_visible(False)
+            P["vline"].set_alpha(0.0)
+            P["canvas"].draw_idle()
+        except Exception:
+            pass
 
-        if getattr(self, 'show_2025_avg_var', None) and self.show_2025_avg_var.get():
-            legend_elements.append(Line2D([0], [0], linestyle='--', color=C_B6,
-                                         linewidth=2, alpha=0.7, label='6:00 — Brno 2025 Monthly Avg'))
-            legend_elements.append(Line2D([0], [0], linestyle='--', color=C_B14,
-                                         linewidth=2, alpha=0.7, label='14:00 — Brno 2025 Monthly Avg'))
-            legend_elements.append(Line2D([0], [0], linestyle='--', color=C_B22,
-                                         linewidth=2, alpha=0.7, label='22:00 — Brno 2025 Monthly Avg'))
-
-        if getattr(self, 'show_2025_yearly_avg_var', None) and self.show_2025_yearly_avg_var.get():
-            legend_elements.append(Line2D([0], [0], color='#004F3A', linewidth=2.5,
-                                         alpha=0.85, label='Brno 2025 Yearly Avg'))
-        
-        legend = ax.legend(handles=legend_elements, loc='upper center', bbox_to_anchor=(0.5, -0.08), 
-                          ncol=3, fontsize=9, framealpha=0.98, 
-                          fancybox=False, edgecolor='black')
-        legend.get_frame().set_facecolor('white')
-        legend.get_frame().set_linewidth(1.5)
-        
-        # Styling
-        for sp in ax.spines.values():
-            sp.set_edgecolor(COLOR_BORDER)
-            sp.set_linewidth(1.5)
-        
-        fig.tight_layout(pad=2)
-        
-        # Display canvas in parent (after control_frame)
-        canvas = FigureCanvasTkAgg(fig, parent)
-        canvas.draw()
-        canvas.get_tk_widget().pack(fill="both", expand=True, padx=10, pady=(5, 10))
-        
-        print("[PLOT] Plot rendered successfully\n")
-    
-    def _tab_about(self, parent):
-        c = tk.Canvas(parent, bg="white")
-        sb = tk.Scrollbar(parent, orient="vertical", command=c.yview)
-        s = tk.Frame(c, bg="white")
-        s.bind("<Configure>", lambda e: c.configure(scrollregion=c.bbox("all")))
-        c.create_window((0, 0), window=s, anchor="nw")
-        c.configure(yscrollcommand=sb.set)
-        
-        tk.Label(s, text="About Mendel's Meteorological Work", font=("Segoe UI",FONT_TITLE,"bold"), 
-                bg="white", fg=COLOR_TEXT_PRIMARY).pack(anchor="w", padx=20, pady=(20,15))
-        
-        txt = """Gregor Mendel: The Meticulous Meteorologist
-
-While Gregor Mendel is famous for his groundbreaking work on heredity and genetics through pea plant experiments, he was also an accomplished meteorologist who made daily weather observations for decades.
-
-Daily Measurement Routine:
-Mendel measured temperature three times daily:
-  • 6:00 AM (Morning) - Capturing the cool morning temperatures
-  • 14:00 (2:00 PM) - Peak afternoon warmth
-  • 22:00 (10:00 PM) - Evening cooldown
-
-This disciplined routine continued throughout his life at the Augustinian Abbey of St. Thomas in Brno (modern-day Czech Republic).
-
-The Data:
-The temperature data in this simulation is derived from Mendel's actual meteorological records spanning 15 years (1848-1863). These measurements provide a climatological baseline representing the typical temperature patterns in Brno during Mendel's era.
-
-Historical Context:
-Mendel's meteorological observations were as meticulous as his genetic experiments. He recorded not just temperature, but also:
-  • Atmospheric pressure
-  • Cloud coverage
-  • Precipitation
-  • Wind direction and strength
-  • Thunder and hail events
-
-His weather data contributed to the broader scientific understanding of Central European climate patterns in the 19th century.
-
-You can follow in Mendel’s footsteps by taking measurements at the same times he did. Your observations can then be compared with his 15-year averages, allowing you to see how each day’s weather in the simulator compares to the historical baseline.
-
-The Record tab also lets you log today’s actual temperatures. It can be fascinating to compare them directly with Mendel’s 19th-century observations and see how the climate may have changed over the past 160+ years.
-
-For a quick look at modern conditions, measurements from Brno in 2025 are also available with a single click. Have fun exploring!"""
-        
-        tk.Label(s, text=txt, font=("Segoe UI",FONT_BODY), bg="white", fg=COLOR_TEXT_PRIMARY, 
-                justify="left", wraplength=660).pack(anchor="w", padx=20, pady=(0,20))
-        
-        c.pack(side="left", fill="both", expand=True)
+    # ----------------------------------------------------------- About tab
+    def _build_about(self, parent):
+        card = tk.Frame(parent, bg=CARD, highlightbackground=CARD_EDGE, highlightthickness=1)
+        card.pack(fill="both", expand=True, padx=4, pady=8)
+        txt = tk.Text(card, wrap="word", bg=CARD, fg=INK, relief="flat", bd=0,
+                      font=(FONT, 12), padx=22, pady=18, cursor="arrow", highlightthickness=0)
+        sb = ttk.Scrollbar(card, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+        txt.tag_configure("h", font=(FONT, 15, "bold"), spacing1=6, spacing3=6)
+        txt.tag_configure("s", font=(FONT, 12, "bold"), spacing1=12, spacing3=4)
+        txt.tag_configure("m", foreground=MUTED, font=(FONT, 11))
+        parts = [
+            ("Mendel the meteorologist\n", "h"),
+            ("From 1848 on, the weather in Br\u00fcnn was read three times a day: at 6 in "
+             "the morning, 2 in the afternoon and 10 in the evening \u2013 temperature, air "
+             "pressure, clouds, rain and snow, wind, thunderstorms and hail. For thirty years "
+             "the observer was the physician Dr. Olexik. Mendel took the readings for him "
+             "whenever he was away, and drew the monthly graphs of air pressure, temperature "
+             "and cloudiness that were published with Olexik's tables. In July 1878, when "
+             "Olexik's health failed, Mendel \u2013 abbot by then \u2013 took over and read the "
+             "instruments at the abbey himself until shortly before his death.\n", None),
+            ("The weather in the garden is real\n", "s"),
+            ("The game's weather is simulated from these measurements, 1848\u20131883: the "
+             "temperatures at 6, 14 and 22 h, cloudiness, rain amounts and rainy days, snow, "
+             "thunderstorms, hail, and the dates of the last and first frost. They survive as "
+             "monthly figures, not as each single reading, so every month in the garden "
+             "matches the month as it was measured, and the days within it are filled in by "
+             "the game.\n", None),
+            ("\u2022 Random weather (the default): each month plays one of the real years, "
+             "picked at random.\n\u2022 Mendel's records (F10 in the garden): the garden "
+             "plays the very year you are in, as it was measured (1848\u20131883).\n", None),
+            ("Where the numbers come from\n", "s"),
+            ("After Mendel's death, the meteorologist Josef Liznar worked through the "
+             "observations of almost 36 years and published them, month by month and year "
+             "by year. He describes how the readings were taken, by Olexik and by Mendel, "
+             "and treats them as one series. The plot's averages are his monthly means for 1848\u20131878 at the "
+             "three hours; with Mendel's records on, the plot can also show the current "
+             "year.\n", None),
+            ("What you can do here\n", "s"),
+            ("• Record: read the thermometer in the garden at Mendel's hours, or log a "
+             "real temperature of today.\n• Readings: everything you recorded, compared "
+             "with Mendel.\n• Plot: your readings against Mendel's averages, one of his "
+             "years, and Brno in 2025. Point at a month to see its numbers.\n", None),
+            ("Brno 2025\n", "s"),
+            ("The temperatures of Brno in 2025 at the same three hours: how does today's "
+             "climate compare with Mendel's time, 170 years ago?\n", None),
+            ("\nSource\n", "s"),
+            ("Liznar, J. (1886). Ueber das Klima von Br\u00fcnn. Verhandlungen des "
+             "naturforschenden Vereines in Br\u00fcnn, 24 (1885), 3\u201370.\n", "m"),
+            ("Scan: Biodiversity Heritage Library / ZOBODAT (biologiezentrum.at).", "m"),
+        ]
+        for t, tag in parts:
+            txt.insert("end", t, tag) if tag else txt.insert("end", t)
+        txt.configure(state="disabled")
