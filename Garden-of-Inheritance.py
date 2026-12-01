@@ -207,8 +207,8 @@ def _give_back_front(top):
         pass
 
 
-_orig_grab_set = tk.Misc.grab_set
-_orig_grab_release = tk.Misc.grab_release
+_front_orig_grab_set = tk.Misc.grab_set
+_front_orig_grab_release = tk.Misc.grab_release
 
 
 def _grab_set_in_front(self):
@@ -222,18 +222,18 @@ def _grab_set_in_front(self):
         except Exception:
             pass
     try:
-        return _orig_grab_set(self)
+        return _front_orig_grab_set(self)
     except tk.TclError:
         # (not on screen yet, common on the Mac: take the clicks a moment later)
         try:
-            self.after(60, lambda: self.winfo_exists() and _orig_grab_set(self))
+            self.after(60, lambda: self.winfo_exists() and _front_orig_grab_set(self))
         except Exception:
             pass
 
 
 def _grab_release_and_give_back(self):
     try:
-        _orig_grab_release(self)
+        _front_orig_grab_release(self)
     finally:
         top = self.winfo_toplevel()
         if isinstance(top, tk.Toplevel):
@@ -243,60 +243,26 @@ def _grab_release_and_give_back(self):
 tk.Misc.grab_set = _grab_set_in_front
 tk.Misc.grab_release = _grab_release_and_give_back
 
-_orig_toplevel_init = tk.Toplevel.__init__
-
-
-def _toplevel_init_in_front(self, *args, **kw):
-    _orig_toplevel_init(self, *args, **kw)
-
-    def _front():
+def _install_front_on_map(root):
+    """Any window that appears on screen comes in front of the always-on-top
+    windows (as one of them). Bound to the moment a window is shown - not to
+    its creation - so tooltips and other borderless overlays, which are
+    finished by then, are only looked at and left alone."""
+    def _on_map(event):
+        w = event.widget
         try:
-            if (not self.winfo_exists() or _is_overlay(self) or _is_topmost(self)
-                    or not self.winfo_viewable()):
+            if not isinstance(w, tk.Toplevel) or _is_overlay(w) or _is_topmost(w):
                 return
-            others = [w for w in _all_toplevels(self._root())
-                      if w is not self and _is_topmost(w) and not _is_overlay(w)]
-            if others:
-                # in front of the always-on-top windows, as one of them
-                self.attributes("-topmost", True)
-            self.lift()
+            if any(_is_topmost(o) for o in _all_toplevels(root)
+                   if o is not w and not _is_overlay(o)):
+                w.attributes("-topmost", True)
+            w.lift()
         except Exception:
             pass
     try:
-        self.after_idle(_front)
-        self.after(120, _front)         # (the Mac maps a little later)
+        root.bind_class("Toplevel", "<Map>", _on_map, add="+")
     except Exception:
         pass
-
-
-tk.Toplevel.__init__ = _toplevel_init_in_front
-
-_orig_deiconify = tk.Wm.wm_deiconify
-
-
-def _deiconify_in_front(self):
-    """A window built hidden and shown now: in front, like a new one."""
-    r = _orig_deiconify(self)
-    if isinstance(self, tk.Toplevel) and not _is_overlay(self):
-        def _front():
-            try:
-                if not self.winfo_exists() or _is_topmost(self):
-                    return
-                if any(_is_topmost(w) for w in _all_toplevels(self._root())
-                       if w is not self and not _is_overlay(w)):
-                    self.attributes("-topmost", True)
-                self.lift()
-            except Exception:
-                pass
-        try:
-            self.after_idle(_front)
-        except Exception:
-            pass
-    return r
-
-
-tk.Wm.wm_deiconify = _deiconify_in_front
-tk.Wm.deiconify = _deiconify_in_front
 
 # One of Mendel's own sentences (English, then German), shown under the
 # console loading line below.
@@ -2067,7 +2033,25 @@ class _Tooltip:
         widget.bind("<ButtonPress>", self._hide, add="+")
 
     def _show(self, event=None):
+        """On hover: the tip is built a moment later, outside the mouse
+        event itself (on the Mac a tip built inside it - while the map
+        button also swapped its picture - came out as an empty box)."""
+        if self.tip or getattr(self, "_job", None):
+            return
+        try:
+            self._job = self.widget.after(40, self._show_now)
+        except Exception:
+            self._job = None
+            self._show_now()
+
+    def _show_now(self):
+        self._job = None
         if self.tip:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+        except Exception:
             return
         # text may be a callable, resolved fresh on every hover rather
         # than fixed once at attach time — needed for content that can
@@ -2095,6 +2079,13 @@ class _Tooltip:
         _keep_tip_on_screen(self.tip, self.widget, x, y, self.above)
 
     def _hide(self, event=None):
+        job = getattr(self, "_job", None)
+        if job:
+            try:
+                self.widget.after_cancel(job)
+            except Exception:
+                pass
+            self._job = None
         try:
             if self.tip:
                 self.tip.destroy()
@@ -2347,11 +2338,38 @@ if sys.platform == "darwin":
         except Exception:
             pass
 
+    def _mac_flatten_tip_border(win):
+        """The Mac rounds the corners of borderless pop-ups (tooltips): a
+        1-pixel solid border inside was cut off at the corners - a black
+        line top and bottom only. There, the window's own rounded edge and
+        shadow are the frame; the solid line goes (a little padding instead)."""
+        try:
+            todo = list(win.winfo_children())
+            while todo:
+                w = todo.pop()
+                try:
+                    todo.extend(w.winfo_children())
+                    if str(w.cget("relief")) == "solid" and int(float(str(w.cget("borderwidth")))) <= 1:
+                        w.configure(relief="flat", borderwidth=0)
+                        try:
+                            w.pack_configure(ipadx=6, ipady=3)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     def _mac_overrideredirect(self, boolean=None):
         if boolean and getattr(self, "_goi_fs_transient", False):
             try:
                 self.wm_transient("")
                 self._goi_fs_transient = False
+            except Exception:
+                pass
+        if boolean:
+            try:
+                self.after_idle(lambda w=self: w.winfo_exists() and _mac_flatten_tip_border(w))
             except Exception:
                 pass
         return _orig_overrideredirect(self, boolean)
@@ -3079,6 +3097,7 @@ class GardenApp(InspectorMixin):
         n = int(getattr(self, "_bruchus_caught", 0) or 0)
         log_ = list(getattr(self, "_bruchus_log", None) or [])
         win = tk.Toplevel(parent or self.root)
+        self._hide_until_placed(win)
         self._jar_win = win
         win.withdraw()
         win.title("Your weevil jar")
@@ -3161,6 +3180,7 @@ class GardenApp(InspectorMixin):
         INK = "#3b2a1a"
         MUT = "#6b5a44"
         win = tk.Toplevel(self.root)
+        self._hide_until_placed(win)
         win.withdraw()
         win.title("Good catch!")
         win.configure(bg=BG)
@@ -3796,6 +3816,7 @@ class GardenApp(InspectorMixin):
         BG = self.INSPECTOR_BG
         INK = "#3b2a1a"
         win = tk.Toplevel(self.root)
+        self._hide_until_placed(win)
         win.withdraw()
         win.title("Achievement")
         win.configure(bg=BG)
@@ -4111,6 +4132,7 @@ class GardenApp(InspectorMixin):
         INK = "#3b2a1a"
         got = self._load_achievements()
         win = tk.Toplevel(self.root)
+        self._hide_until_placed(win)
         win.withdraw()
         win.title("Achievements")
         win.configure(bg=BG)
@@ -4321,6 +4343,7 @@ class GardenApp(InspectorMixin):
             return base.title()
 
         win = tk.Toplevel(parent or self.root)
+        self._hide_until_placed(win)
         win.withdraw()
         win.title("Garden Visitors")
         win.configure(bg=BG)
@@ -4431,6 +4454,7 @@ class GardenApp(InspectorMixin):
         pid = str(getattr(plant, "id", "?"))
         BG = self.INSPECTOR_BG
         dlg = tk.Toplevel(parent or self.root)
+        self._hide_until_placed(dlg)
         dlg.withdraw()
         dlg.title(f"Note — Plant #{pid}")
         dlg.configure(bg=BG)
@@ -7196,6 +7220,7 @@ class GardenApp(InspectorMixin):
         self.root = root
         self.root.title("Garden of Inheritance")
         self.enable_daynight = True 
+        _install_front_on_map(self.root)
         self.garden = GardenEnvironment(size=GRID_SIZE)
         # One climate for everything (the garden's weather, Fast Forward,
         # the season model): the garden's own. The weather mode (Mendel's
@@ -8124,6 +8149,26 @@ class GardenApp(InspectorMixin):
             logging.error(f"Error opening emasculation dialog: {e}", exc_info=True)
             on_emasculation_complete(True)
 
+    def _hide_until_placed(self, win):
+        """A popup stays invisible until _center_on_screen has put it in
+        place: the Mac shows a window as soon as it is first laid out - at
+        the left edge - and it then jumped to the middle. (Shown anyway
+        after 1.5 s, should nothing place it.)"""
+        try:
+            win.attributes("-alpha", 0.0)
+            win._goi_hidden = True
+            win.after(1500, lambda: self._reveal_placed(win))
+        except Exception:
+            pass
+
+    def _reveal_placed(self, win):
+        try:
+            if win.winfo_exists() and getattr(win, "_goi_hidden", False):
+                win._goi_hidden = False
+                win.attributes("-alpha", 1.0)
+        except Exception:
+            pass
+
     def _center_on_screen(self, win):
         """Places a popup in the middle of the screen (using its requested
         size, which is known before the window manager maps it)."""
@@ -8138,6 +8183,12 @@ class GardenApp(InspectorMixin):
             win.geometry(f"+{x}+{y}")
         except Exception:
             pass
+        if getattr(win, "_goi_hidden", False):
+            try:
+                win.update_idletasks()
+                win.after(30, lambda: self._reveal_placed(win))   # (once it has moved)
+            except Exception:
+                self._reveal_placed(win)
 
     def _force_window_not_maximized(self, win):
         """
@@ -10516,7 +10567,7 @@ class GardenApp(InspectorMixin):
             self.monastery_btn = None
         if self.monastery_btn is None:
             self.monastery_btn = make_icon_button(self.left_actions, "Monastery (Map)", "monastery.png", self._open_monastery_popup)
-        _attach_tooltip(self.monastery_btn, "Tutorial / Settings")
+        _attach_tooltip(self.monastery_btn, "Monastery: Tutorial, Missions, Settings, Achievements, Help\u2026")
         # Centered rather than left-aligned like the plant-action buttons
         # above it — it's a navigation button, not an action on the
         # currently selected plant, so it reads better set apart.
@@ -17975,6 +18026,7 @@ class GardenApp(InspectorMixin):
         CARD_W, CARD_H = 264, 256
 
         picker = Toplevel(self.root)
+        self._hide_until_placed(picker)
         picker.withdraw()
         picker.title("Choose Seeds")
         picker.configure(bg=BG)
@@ -20772,6 +20824,7 @@ class GardenApp(InspectorMixin):
             year = int(getattr(getattr(self, "garden", None), "year", 1856) or 1856)
 
             win = tk.Toplevel(self.root)
+            self._hide_until_placed(win)
             self._monastery_win = win
             win.title("Monastery")
             win.configure(bg=self.grid_bg)
@@ -21219,6 +21272,7 @@ class GardenApp(InspectorMixin):
         ACCENT = _SETTINGS_ACCENT
 
         win = tk.Toplevel(self.root)
+        self._hide_until_placed(win)
         self._settings_dialog_win = win
         win.title("Game Settings")
         win.configure(bg=BG)
@@ -23808,6 +23862,7 @@ class GardenApp(InspectorMixin):
         BG, INK, MUT = self.INSPECTOR_BG, "#3b2a1a", "#6b5a44"
         res = {"yes": False}
         win = tk.Toplevel(parent or self.root)
+        self._hide_until_placed(win)
         win.withdraw()
         win.title(heading.split("  ")[-1])
         win.configure(bg=BG)
@@ -23859,6 +23914,7 @@ class GardenApp(InspectorMixin):
         BG, INK, MUT = self.INSPECTOR_BG, "#3b2a1a", "#6b5a44"
         res = {"yes": False}
         win = tk.Toplevel(self.root)
+        self._hide_until_placed(win)
         win.withdraw()
         win.title("Winter")
         win.configure(bg=BG)
