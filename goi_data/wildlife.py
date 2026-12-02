@@ -97,7 +97,7 @@ SLOW_CHECK_MS = 3 * 60 * 1000
 CREATURE_DEFS = [
     ("butterfly", "butterfly",    8, False, (3,4,5,6,7,8,9,10)),
     ("bee",       "bee",          8, False, (3,4,5,6,7,8,9)),
-    ("bruchus",   "bruchus_pisi", 1, True,  (5,6,7,8)),
+    ("bruchus",   "bruchus_pisi", 1, False, (5,6,7,8)),   # on plants in flower
 ]
 
 # The mission »Weevil Patrol« (missions.weevil_patrol): mostly weevils, on
@@ -387,6 +387,8 @@ class _Creature:
         self._flying     = False
         self._walking    = False    # weevil walking to a flower
         self._inside     = False    # weevil inside a flower (hidden)
+        self._eggs_done  = False    # its one chance per visit (see _lay_eggs)
+        self._removed    = False    # caught (or cleared away): no eggs
         self._rest_variant = variant
         self._fly_variant  = variant
         self.flier       = self._is_flier()
@@ -791,11 +793,27 @@ class _Creature:
         except Exception:
             pass
 
+    def _lay_eggs(self):
+        """Once per visit, if not caught first: the game may let this weevil
+        spoil a flower of its plant (eggs, and pollen from another plant; see
+        the app's _weevil_visit). When it crawls into a flower, or else when
+        it leaves."""
+        if self._eggs_done or self._removed or self._tutorial or self.type_name != "bruchus":
+            return
+        self._eggs_done = True
+        try:
+            fn = getattr(self.mgr.app, "_weevil_visit", None)
+            if callable(fn):
+                fn(self.tile)
+        except Exception as exc:
+            log.debug("Wildlife weevil visit: %s", exc)
+
     def _crawl_in(self):
         """First half-hidden behind the petals, then gone inside."""
         if not self._alive or self._item is None:
             return
         self._inside = True
+        self._lay_eggs()
         try:
             import missions as _ms
             _ms.note_weevil_in_flower(self.mgr.app)
@@ -837,6 +855,8 @@ class _Creature:
             pass
 
     def _depart(self):
+        if self._alive:
+            self._lay_eggs()            # left without being caught
         for j in self._jobs:
             try:
                 self.tile.after_cancel(j)
@@ -854,6 +874,7 @@ class _Creature:
         self.mgr._departed(self)
 
     def destroy(self):
+        self._removed = True            # caught or cleared: no eggs
         if self.type_name == "bruchus":
             try:
                 self.tile.configure(cursor="")

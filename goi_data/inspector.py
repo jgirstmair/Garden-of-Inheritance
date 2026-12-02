@@ -1858,8 +1858,9 @@ class InspectorMixin:
                 bday_k = _bd.birthday_pod(self, fls, _ripe_x)
             except Exception:
                 _bd, bday_k = None, None
+            wv_ks = tuple(k for k in pod_ks if fls[k].get("weevil"))
             key = (stage >= 6, tuple(pod_list), tuple(pod_ks), harvested,
-                   bool(getattr(plant, "fully_harvested", False)), bday_k)
+                   bool(getattr(plant, "fully_harvested", False)), bday_k, wv_ks)
             if key == last["key"]:
                 return
             # A pod (or a few) harvested and nothing else changed: take that
@@ -1983,7 +1984,7 @@ class InspectorMixin:
                 # pollinated by hand (a cross): the same »P« badge as on
                 # the garden plots
                 try:
-                    if fls[k].get("pollen"):
+                    if any(not d.get("weevil") for d in (fls[k].get("pollen") or [])):
                         self.__dict__.setdefault("_inspector_cross_pod_lbls", []).append(lbl)
                         tk.Label(pcell, text="P", font=("Segoe UI", 8, "bold"),
                                  bg="#FFD54F", fg="#000000", bd=1, relief="solid",
@@ -1993,11 +1994,48 @@ class InspectorMixin:
                 lbl.bind("<Enter>", lambda e, k=k: _pod_hover(k, True), add="+")
                 lbl.bind("<Leave>", lambda e, k=k: _pod_hover(k, False), add="+")
                 last["labels"].append((lbl, can))
-                if can:
+                if k in wv_ks:
+                    # spoiled by a pea weevil: the beetle, bottom left; a
+                    # click asks to pick it off (or, if ripe, harvest anyway)
+                    try:
+                        _b = self._weevil_badge(16)
+                        if _b is not None:
+                            _bp = ImageTk.PhotoImage(_b)
+                            _bl = tk.Label(pcell, image=_bp, bg=BG, bd=0)
+                            _bl.image = _bp
+                            _bl.place(relx=0.0, rely=1.0, anchor="sw")
+                            _bl.bind("<Enter>", lambda e, k=k: _pod_hover(k, True), add="+")
+                            _bl.bind("<Leave>", lambda e, k=k: _pod_hover(k, False), add="+")
+                    except Exception:
+                        pass
+                    lbl.configure(cursor="hand2")
+                    self._bind_click(lbl, lambda l=lbl, k=k, c=can: _weevil_pod(l, k, c))
+                elif can:
                     self._bind_click(lbl, lambda l=lbl: _harvest_one(l))
             tk.Label(box, text=hint_txt,
                      font=("Segoe UI", 12, "italic"), fg="#888", bg=BG).pack(anchor="w", pady=(2, 0))
             info.pack(anchor="w")
+
+        def _weevil_pod(lbl, k, ripe):
+            """A pod from a flower a weevil spoiled: pick it off, or (ripe)
+            harvest it anyway."""
+            from tkinter import messagebox as _mb
+            wv = (self._plant_flowers(plant)[k].get("weevil") or {})
+            msg = (f"Weevil eggs were found in this flower: it may carry pollen from "
+                   f"plant #{wv.get('donor_id', '?')}, so its seeds may be a cross you did not make."
+                   "\n\nPick off this pod?")
+            if ripe:
+                ans = _mb.askyesnocancel("Weevil eggs", msg + "\n(No: harvest it anyway)",
+                                         parent=lbl.winfo_toplevel())
+            else:
+                ans = _mb.askyesno("Weevil eggs", msg, parent=lbl.winfo_toplevel())
+            if ans is True:
+                if self._remove_weevil_pod(plant, k):
+                    self._toast(f"Pod {k + 1} picked off: no weevil cross in your seeds.")
+                    last["key"] = None
+                    _upd_and_fit()
+            elif ans is False and ripe:
+                _harvest_one(lbl)
 
         def _upd_and_fit():
             before = last["key"]
@@ -2437,7 +2475,9 @@ class InspectorMixin:
             for k in vis:
                 f, st = fl[k], states[k]
                 look = ({"open": "open", "bud": "bud"}.get(st, "open"),
-                        bool(f.get("emasc")), bool(f.get("pollen")))
+                        bool(f.get("emasc")),
+                        any(not d.get("weevil") for d in (f.get("pollen") or [])),
+                        bool(f.get("weevil")))
                 cell, ic = st_["cells"][k]
                 if st_["looks"][k] != look:
                     img = self._flower_row_icon(color, *look)

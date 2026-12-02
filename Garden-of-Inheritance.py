@@ -3365,7 +3365,8 @@ class GardenApp(InspectorMixin):
         ("mission_contrast", "Contrasting Characters",
          "Mission (easy): crossed the two forms of one trait."),
         ("mission_self_generations", "Four Generations",
-         "Mission (easy): a line of peas pollinated itself for four generations."),
+         "Mission (easy): a purple and a white line pollinated themselves for four "
+         "generations, and you told whether each kept its flower colour."),
         ("mission_dominance", "The Law of Dominance",
          "Mission (easy): parents proven true-breeding, all their hybrids in the dominant "
          "form, and the Law of Dominance unlocked with it."),
@@ -3787,14 +3788,19 @@ class GardenApp(InspectorMixin):
         # the very first ever); after that a short line, the jar counts
         n_here = int(getattr(self, "_bruchus_caught", 0) or 0)
         tut = bool(getattr(self, "_tutorial_active", False))
-        if (patrol or n_here > 1) and (tut or "pea_weevil" in (self._load_achievements() or {})):
+        # In a mission (Weevil Patrol counts them itself): only the click and
+        # the jar; the note about the weevil and »Weevil Catcher« wait for a
+        # catch in a garden of one's own (missions not counted, as for the
+        # Weevil Hunter)
+        in_mission = bool(getattr(self, "_active_mission", None)) and not tut
+        if patrol or in_mission or (n_here > 1 and (tut or "pea_weevil" in (self._load_achievements() or {}))):
             try:
                 _play_sound("click.ogg")
             except Exception:
                 pass
             if not patrol:
-                self._toast(f"Into the jar: {n_here} pea weevils caught in this garden.",
-                            level="info")
+                self._toast(f"Into the jar: {n_here} pea weevil{'s' if n_here != 1 else ''} "
+                            "caught in this garden.", level="info")
             return
         win = self._show_bruchus_popup(beetle_img)
         # The tutorial shows the note about the weevil, but the achievement
@@ -7731,9 +7737,26 @@ class GardenApp(InspectorMixin):
     _FLOWER_ICON_PX = 38
     _ACTION_ICON_PX = 30
 
-    def _flower_row_icon(self, color, look, emasc=False, poll=False):
+    def _weevil_badge(self, size):
+        """The pea weevil, small, for marking a spoiled flower or pod (PIL)."""
+        cache = self.__dict__.setdefault("_weevil_badge_cache", {})
+        if size in cache:
+            return cache[size]
+        im = None
+        try:
+            im = Image.open(os.path.join(ICONS_DIR, "wildlife", "bruchus_pisi_frame1.png")).convert("RGBA")
+            bb = im.getbbox()
+            if bb:
+                im = im.crop(bb)
+            im.thumbnail((size, size), Image.LANCZOS)
+        except Exception:
+            im = None
+        cache[size] = im
+        return im
+
+    def _flower_row_icon(self, color, look, emasc=False, poll=False, weevil=False):
         cache = self.__dict__.setdefault("_flower_icon_cache", {})
-        key = (color, look, bool(emasc), bool(poll))
+        key = (color, look, bool(emasc), bool(poll), bool(weevil))
         if key in cache:
             return cache[key]
         ph = None
@@ -7782,6 +7805,11 @@ class GardenApp(InspectorMixin):
                     tb = d.textbbox((0, 0), letter, font=font)
                     d.text((x0 + (bw - (tb[2] - tb[0])) / 2 - tb[0],
                             (bw - (tb[3] - tb[1])) / 2 - tb[1]), letter, font=font, fill=fg)
+            if weevil:
+                # spoiled by a pea weevil: the beetle, bottom left
+                b = self._weevil_badge(max(14, int(round(min(im.width, im.height) * 0.45))))
+                if b is not None:
+                    im.alpha_composite(b, (0, im.height - b.height))
             ph = ImageTk.PhotoImage(im)
         except Exception:
             ph = None
@@ -7828,9 +7856,14 @@ class GardenApp(InspectorMixin):
                 _as = "a bud" if e.get("as", "bud") == "bud" else "an open flower"
                 bits.append(f"emasculated as {_as}, "
                             f"selfing ~{int(100 * float(e.get('self_frac', 0) or 0))}%")
-            don = ["#" + str(d.get("donor_id", "?")) for d in (f.get("pollen") or [])]
+            don = ["#" + str(d.get("donor_id", "?")) for d in (f.get("pollen") or [])
+                   if not d.get("weevil")]
             if don:
                 bits.append("pollinated with " + ", ".join(don[:3]) + (" \u2026" if len(don) > 3 else ""))
+            wv = f.get("weevil")
+            if wv:
+                bits.append(f"weevil eggs found: cross spoiled (pollen from #{wv.get('donor_id', '?')})"
+                            + (", pick it off" if states[k] in ("bud", "open", "pod", "ripe") else ""))
             removed = int(f.get("anthers_removed", 0) or 0)
             st = states[k]
             if st in ("bud", "open") and not e:
@@ -7846,7 +7879,7 @@ class GardenApp(InspectorMixin):
                 else:
                     ready_txt = "not mature today"
                 bits.append(f"{left} anther{'s' if left != 1 else ''} left, {ready_txt}")
-                if not removed and not don:
+                if not removed and not don and not wv:
                     bits.append("selfs if untouched")
             elif not e and not don and st == "not yet":
                 bits.append("untouched (selfs)")
@@ -7854,6 +7887,86 @@ class GardenApp(InspectorMixin):
         if len(ks) > 4:
             parts.append(f"\u2026 and {len(ks) - 4} more selected")
         return "\n".join(parts)
+
+    # A pea weevil that is not caught in time: on one visit in four it
+    # spoils a bud or open flower of its plant (see wildlife._lay_eggs).
+    WEEVIL_SPOIL_CHANCE = 0.25
+
+    def _weevil_visit(self, tile):
+        """A weevil left a plant (or crept into a flower) uncaught: with
+        WEEVIL_SPOIL_CHANCE it laid its eggs in one bud / open flower and
+        brought pollen from another flowering plant of this garden. The
+        flower is marked (f["weevil"]); the harvest treats the pollen like
+        any other: it fertilises an emasculated flower, and on an untouched
+        one it wins now and then (the flower mostly fertilises itself)."""
+        try:
+            if (getattr(self, "_tutorial_active", False) or getattr(self, "_startup_hold", False)
+                    or getattr(self, "fast_forward", False)):
+                return
+            # not in a mission: a weevil's cross could spoil (or even fake)
+            # what the mission asks for
+            if getattr(self, "_active_mission", None):
+                return
+            plant = getattr(tile, "plant", None)
+            if plant is None or not getattr(plant, "alive", False):
+                return
+            states = self._flower_states(plant)
+            fl = plant.ensure_flowers()
+            ks = [k for k, st in enumerate(states)
+                  if st in ("bud", "open") and k < len(fl)
+                  and not fl[k].get("removed") and not fl[k].get("weevil")]
+            if not ks or random.random() >= self.WEEVIL_SPOIL_CHANCE:
+                return
+            # pollen from another plant of this garden that is in flower
+            donors = []
+            for t in self.tiles:
+                d = getattr(t, "plant", None)
+                if (d is None or d is plant or not getattr(d, "alive", False)
+                        or getattr(d, "emasculated", False)):
+                    continue
+                if any(st == "open" for st in self._flower_states(d)):
+                    donors.append(d)
+            if not donors:
+                return
+            donor = random.choice(donors)
+            g = getattr(donor, "genotype", None) or infer_genotype_from_traits(
+                dict(getattr(donor, "traits", {}) or {}), random)
+            k = random.choice(ks)
+            day = getattr(self.garden, "day", None)
+            fl[k].setdefault("pollen", []).append({
+                "donor_id": getattr(donor, "id", "?"), "donor_genotype": dict(g),
+                "day": day, "when": self._sim_when(), "weevil": True})
+            fl[k]["weevil"] = {"donor_id": getattr(donor, "id", "?"), "day": day,
+                               "when": self._sim_when()}
+            plant.sync_reproduction()
+            plant.__dict__.pop("_grown_qcache", None)
+            logging.info("Pea weevil: plant #%s flower %d got pollen from #%s",
+                         getattr(plant, "id", "?"), k + 1, getattr(donor, "id", "?"))
+            self._toast(f"Weevil eggs in a flower of plant #{getattr(plant, 'id', '?')}: "
+                        "cross spoiled. Pick it off in the inspection window.", level="warn")
+        except Exception:
+            logging.debug("weevil visit failed", exc_info=True)
+
+    def _remove_weevil_pod(self, plant, k):
+        """Pick off a pod that grew from a flower a weevil spoiled. True if
+        it was picked off."""
+        fl = plant.ensure_flowers()
+        if not (0 <= k < len(fl)) or fl[k].get("removed") or fl[k].get("harvested"):
+            return False
+        fl[k]["removed"] = {"day": int(getattr(self.garden, "day", 0)),
+                            "when": self._sim_when(), "as": "pod"}
+        try:
+            plant.sync_reproduction()
+        except Exception:
+            pass
+        for attr in ("img_obj", "_icon_key"):
+            try:
+                setattr(plant, attr, None)
+            except Exception:
+                pass
+        plant.__dict__.pop("_grown_qcache", None)
+        self.render_all()
+        return True
 
     def _remove_flowers(self, plant, ks):
         """Pick off buds / open flowers ks (0-based): they set no pod and

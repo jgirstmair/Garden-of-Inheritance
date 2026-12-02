@@ -2099,10 +2099,49 @@ def _self_generation(plants, pid, memo, depth=0):
     return r
 
 
-def check_self_generations(app):
+GENS_KEY = "mission_self_generations"
+GENS_COLORS = ("purple", "white")
+
+
+def _gens_params(app):
+    par = getattr(app, "_active_mission_params", None)
+    if not isinstance(par, dict):
+        par = {}
+        if getattr(app, "_active_mission", None) == GENS_KEY:
+            app._active_mission_params = par
+    return par
+
+
+def setup_self_generations(app):
+    return {}
+
+
+def _gens_chain(plants, pid):
+    """The plant's line, from its starting plant on: [generation 1, ..., pid]."""
+    chain, cur = [], str(pid)
+    for _ in range(80):
+        s = plants.get(cur)
+        if s is None:
+            break
+        chain.append(cur)
+        if s.get("mom") is None:
+            break
+        cur = s["mom"]
+    return list(reversed(chain))
+
+
+def _flower_col(snap):
+    """The plant's real flower colour (whether seen or not)."""
+    return _norm(((snap or {}).get("traits") or {}).get("flower_color")) or None
+
+
+def _gens_lines(app):
+    """The two lines, by the flower colour of their starting plant (as the
+    player saw it flower): {colour: {"best": generation reached, "best_pid",
+    "ready": [generation-4 plants that set their own pods]}}, and the plants."""
     plants = _all_plants(app)
     memo = {}
-    best, best_pid, done = 0, None, False
+    out = {c: {"best": 0, "best_pid": None, "ready": []} for c in GENS_COLORS}
     for pid, s in plants.items():
         p = s.get("_plant")
         if p is not None and int(getattr(p, "stage", 0) or 0) < 1:
@@ -2110,27 +2149,288 @@ def check_self_generations(app):
         g = _self_generation(plants, pid, memo)
         if not g:
             continue
-        if g > best or (g == best and p is not None):
-            best, best_pid = g, pid
+        chain = _gens_chain(plants, pid)
+        col = _known(plants.get(chain[0]), "flower_color") if chain else None
+        if col not in out:
+            continue                  # (its starting plant hasn't flowered yet)
+        L = out[col]
+        if g > L["best"] or (g == L["best"] and p is not None):
+            L["best"], L["best_pid"] = g, pid
         if g >= SELF_GENERATIONS:
             podded = (p is not None and int(getattr(p, "stage", 0) or 0) >= 6) or bool(
                 ((getattr(app, "archive", {}) or {}).get("pod_seeds") or {}).get(str(pid)))
-            done = done or podded
+            if podded:
+                L["ready"].append(pid)
+    for L in out.values():
+        L["ready"].sort(key=lambda x: (len(x), x))
+    return out, plants
+
+
+def _gens_truth(plants, pid):
+    """(kept the starting colour in every generation?, the chain, the first
+    plant that flowered otherwise or None)."""
+    chain = _gens_chain(plants, pid)
+    start = _flower_col(plants.get(chain[0])) if chain else None
+    odd = next((x for x in chain if _flower_col(plants.get(x)) != start), None)
+    return odd is None, chain, odd
+
+
+def gens_quiz_pending(app):
+    if getattr(app, "_active_mission", None) != GENS_KEY:
+        return False
+    try:
+        par = _gens_params(app)
+        if par.get("quiz_ok") or par.get("quiz_wrong"):
+            return False
+        lines, _pl = _gens_lines(app)
+        return all(lines[c]["ready"] for c in GENS_COLORS)
+    except Exception:
+        return False
+
+
+def check_self_generations(app):
     N = SELF_GENERATIONS
-    items = [("Generation 1: plants from your starting seeds", best >= 1)]
-    for n in range(2, N + 1):
-        items.append((f"Generation {n}: from the seeds of generation {n - 1}", best >= n))
-    items.append((f"Generation {N} sets its own pods", done))
+    par = _gens_params(app)
+    lines, _plants = _gens_lines(app)
+    items = []
+    for c in GENS_COLORS:
+        L = lines[c]
+        items.append((f"{c.capitalize()} line: generation {min(L['best'], N)} of {N}"
+                      + (", setting its own pods" if L["ready"] else ""), bool(L["ready"])))
+    both = all(lines[c]["ready"] for c in GENS_COLORS)
+    answered = bool(par.get("quiz_ok"))
+    items.append(("Abbot Cyril's question answered", answered))
+    done = both and answered
     if done:
         hint = ""
-    elif best >= N:
-        hint = f"Let your generation-{N} plant (#{best_pid}) flower and set its pods."
-    elif best:
-        hint = (f"Furthest so far: generation {best} (plant #{best_pid}). Harvest its seeds and "
-                "sow them. A seed from a cross starts no generation here.")
+    elif both:
+        hint = ("Abbot Cyril has a question about your two lines: look at each one's family "
+                "tree in the TIE first.")
     else:
-        hint = "Sow some of your starting seeds."
-    return Progress(done, items, hint)
+        todo = [c for c in GENS_COLORS if not lines[c]["ready"]]
+        c = todo[0]
+        L = lines[c]
+        if L["best"] >= N:
+            hint = f"Let your generation-{N} plant of the {c} line (#{L['best_pid']}) set its pods."
+        elif L["best"]:
+            hint = (f"{c.capitalize()} line: furthest so far generation {L['best']} "
+                    f"(plant #{L['best_pid']}). Harvest its own seeds and sow them. A seed "
+                    "from a cross starts no generation here.")
+        else:
+            hint = (f"Sow starting seeds until one grows into a {c}-flowered plant: it starts "
+                    f"the {c} line.")
+    prog = Progress(done, items, hint)
+    prog.failed = bool(par.get("quiz_wrong"))
+    if (both and not answered and not prog.failed
+            and getattr(app, "_active_mission", None) == GENS_KEY
+            and not getattr(app, "fast_forward", False)):
+        import time as _t
+        w = getattr(app, "_gens_q_win", None)
+        try:
+            is_open = w is not None and w.winfo_exists()
+        except Exception:
+            is_open = False
+        if not is_open and _t.time() - float(getattr(app, "_gens_q_closed", 0) or 0) > _q_wait(app, "gens", 45):
+            try:
+                app.root.after(600, lambda: open_gens_quiz(app))
+            except Exception:
+                pass
+    return prog
+
+
+def gens_failed_text(app):
+    w = (_gens_params(app).get("quiz_wrong") or {})
+    col, pid, chain, odd = w.get("color"), w.get("pid"), w.get("chain") or [], w.get("odd")
+    look = ("Next time, open each plant's family tree in the TIE and look at every "
+            "generation before you answer.")
+    if odd is not None:
+        other = "white" if col == "purple" else "purple"
+        gen = (chain.index(odd) + 1) if odd in chain else "?"
+        return (f"Not quite, Gregor. In the line of #{pid}, plant #{odd} (generation {gen}) "
+                f"flowered {other}, though its starting plant #{chain[0] if chain else '?'} "
+                f"was {col}. A {col} plant can carry the other colour hidden and pass it on, "
+                f"even when it only pollinates itself. {look}")
+    return (f"Not quite, Gregor. The line of #{pid} flowered {col} in every generation, "
+            f"from #{chain[0] if chain else '?'} to #{pid}: its colour never changed. {look}")
+
+
+def gens_congrats(app):
+    res = (_gens_params(app).get("quiz_result") or {})
+    base = ("Four generations in two lines, each from its own seeds, and you "
+            "read them rightly! ")
+    pur = res.get("purple")
+    if pur is False:
+        return base + ("Your purple line turned white along the way: its purple starter was "
+                       "a hybrid, carrying white hidden. Your white line could never do that: "
+                       "white hides nothing. That is why Mendel tested his peas for two years "
+                       "before he crossed them.")
+    return base + ("Both kept their colour: true breeders. A pea keeps its line going all by "
+                   "itself, Gregor, and stays true to it. That is why Mendel chose it.")
+
+
+def open_gens_quiz(app):
+    """»Your two lines, Gregor«: pick a generation-4 plant of each line and
+    say whether its flowers kept the starting plant's colour in every
+    generation. Both right: the mission is done; one wrong: it fails."""
+    if not gens_quiz_pending(app):
+        return None
+    old = getattr(app, "_gens_q_win", None)
+    try:
+        if old is not None and old.winfo_exists():
+            old.lift()
+            return old
+    except Exception:
+        pass
+    import time as _t
+    lines, plants = _gens_lines(app)
+    try:
+        import sys
+        mod = sys.modules.get(type(app).__module__)
+        app._set_day_length(float(getattr(mod, "SPEED_REAL_TIME_SECS", 3600.0)))
+    except Exception:
+        pass
+    bg = getattr(app, "INSPECTOR_BG", BG)
+    win = tk.Toplevel(app.root)
+    win.withdraw()          # shown once placed (below)
+    app._gens_q_win = win
+    win.title("Abbot Cyril asks")
+    win.configure(bg=bg)
+    win.resizable(False, False)
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    outer = tk.Frame(win, bg=bg, padx=24, pady=18)
+    outer.pack(fill="both", expand=True)
+    tk.Label(outer, text="Four generations, Gregor! One question.",
+             font=("Segoe UI", 18, "bold"), bg=bg, fg=INK).pack(anchor="w")
+    tk.Label(outer, text=("Pick one plant of generation 4 in each line. Did its flowers keep "
+                          "the colour of its starting plant in every generation? Its family "
+                          "tree in the TIE shows them all. A wrong answer, and the mission "
+                          "is lost."),
+             font=("Segoe UI", 13, "italic"), bg=bg, fg=MUTED, wraplength=600,
+             justify="left").pack(anchor="w", pady=(2, 8))
+    par = _gens_params(app)
+    draft = par.get("quiz_draft") or {}
+    pick, ans, marks = {}, {}, {}
+    for c in GENS_COLORS:
+        box = tk.Frame(outer, bg=bg)
+        box.pack(fill="x", pady=(8, 2))
+        head = tk.Frame(box, bg=bg)
+        head.pack(fill="x")
+        mk = tk.Label(head, text="", font=("Segoe UI", 14, "bold"), bg=bg, width=2)
+        mk.pack(side="left", anchor="n")
+        marks[c] = mk
+        try:
+            _photo_label(head, _trait_pil("flower_color", c, 26), bg).pack(side="left", padx=(0, 6))
+        except Exception:
+            pass
+        tk.Label(head, text=f"The {c} line", font=("Segoe UI", 14, "bold"), bg=bg,
+                 fg=INK).pack(side="left")
+        ready = lines[c]["ready"]
+        pv = tk.StringVar(win, value=str(draft.get(f"{c}:pid") or ready[0]))
+        if pv.get() not in ready:
+            pv.set(ready[0])
+        pick[c] = pv
+        prow = tk.Frame(box, bg=bg)
+        prow.pack(anchor="w", padx=(34, 0), pady=(2, 0))
+        tk.Label(prow, text="Plant:", font=("Segoe UI", 13), bg=bg, fg=INK).pack(side="left")
+        if len(ready) == 1:
+            tk.Label(prow, text=f"#{ready[0]}", font=("Segoe UI", 13, "bold"), bg=bg,
+                     fg=INK).pack(side="left", padx=(6, 0))
+        else:
+            for pid in ready[:8]:
+                tk.Radiobutton(prow, text=f"#{pid}", variable=pv, value=pid,
+                               font=("Segoe UI", 13), bg=bg, fg=INK, activebackground=bg,
+                               selectcolor="#fffdf7", cursor="hand2",
+                               highlightthickness=0).pack(side="left", padx=(6, 0))
+        av = tk.IntVar(win, value=int(draft.get(f"{c}:ans", -1)))
+        ans[c] = av
+        for ai, a in enumerate((f"Yes: {c} in every generation",
+                                "No: the colour changed along the way")):
+            tk.Radiobutton(box, text=a, variable=av, value=ai, font=("Segoe UI", 13), bg=bg,
+                           fg=INK, activebackground=bg, selectcolor="#fffdf7", anchor="w",
+                           cursor="hand2", highlightthickness=0).pack(anchor="w", padx=(34, 0))
+    msg = tk.Label(outer, text="", font=("Segoe UI", 13, "bold"), bg=bg, fg="#a0522d",
+                   wraplength=600, justify="left")
+    msg.pack(anchor="w", pady=(10, 0))
+    bar = tk.Frame(outer, bg=bg)
+    bar.pack(fill="x", pady=(12, 0))
+
+    def _keep():
+        try:
+            d = {}
+            for c in GENS_COLORS:
+                d[f"{c}:pid"] = pick[c].get()
+                d[f"{c}:ans"] = ans[c].get()
+            _gens_params(app)["quiz_draft"] = d
+        except Exception:
+            pass
+
+    def _close():
+        _keep()
+        app._gens_q_closed = _t.time()
+        app._gens_q_wait = 45
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
+    def _answer():
+        _keep()
+        missing = [c for c in GENS_COLORS if ans[c].get() < 0]
+        if missing:
+            msg.configure(text=f"The {missing[0]} line still needs an answer.")
+            return
+        _lines, pl = _gens_lines(app)
+        result, wrong = {}, None
+        for c in GENS_COLORS:
+            pid = pick[c].get()
+            kept, chain, odd = _gens_truth(pl, pid)
+            result[c] = kept
+            ok = (ans[c].get() == 0) == kept
+            marks[c].configure(text=("✓" if ok else "✗"),
+                               fg=("#4f7a28" if ok else "#B0102C"))
+            if not ok and wrong is None:
+                wrong = {"color": c, "pid": pid, "chain": chain, "odd": odd}
+        par_ = _gens_params(app)
+        par_["quiz_result"] = result
+        if wrong:
+            par_["quiz_wrong"] = wrong
+        else:
+            par_["quiz_ok"] = True
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        try:
+            check_all(app)
+        except Exception:
+            pass
+
+    ok_btn = tk.Label(bar, text="My answers", font=("Segoe UI", 14, "bold"),
+                      bg="#7A9A3C", fg="white", padx=14, pady=5, cursor="hand2")
+    ok_btn.pack(side="right")
+    _click(app, ok_btn, _answer)
+    later = tk.Label(bar, text="Later", font=("Segoe UI", 14), bg="#e8e0cf", fg=INK,
+                     padx=14, pady=5, cursor="hand2")
+    later.pack(side="right", padx=(0, 8))
+    _click(app, later, lambda: _later_choice(app, win, bar, bg, "gens", keep=_keep))
+    win.protocol("WM_DELETE_WINDOW", _close)
+    try:
+        win.update_idletasks()
+        ww = win.winfo_reqwidth()
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
+        y = app.root.winfo_rooty() + 110
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    # shown only now, in its place
+    try:
+        win.deiconify()
+    except Exception:
+        pass
+    return win
 
 
 # ---------------------------------------------------------------------------
@@ -4321,13 +4621,15 @@ def ex_contrast(app, parent, bg):
 
 def ex_self_generations(app, parent, bg):
     f = _ex_frame(parent, bg)
-    parts = []
-    for g in range(1, SELF_GENERATIONS + 1):
-        if g > 1:
-            parts.append(("t", "\u2192 selfed \u2192", 13))
-        parts += [("t", str(g), 15), ("i", "flower_color", "purple", 40)]
-    _ex_row(f, bg, parts).pack()
-    _caption(f, bg, "each generation from its own seeds")
+    for col in GENS_COLORS:
+        parts = []
+        for g in range(1, SELF_GENERATIONS + 1):
+            if g > 1:
+                parts.append(("t", "\u2192", 15))
+            parts += [("t", str(g), 15), ("i", "flower_color", col, 36)]
+        parts.append(("t", "?", 17))
+        _ex_row(f, bg, parts).pack(anchor="w")
+    _caption(f, bg, "two lines, each from its own seeds: did each keep its colour?")
     return f
 
 
@@ -4631,25 +4933,30 @@ MISSIONS = [
         "tier": "easy",
         "title": "Four Generations",
         "short": "Four Generations",
-        "aim": (f"Let a line of peas pollinate itself for {SELF_GENERATIONS} generations: sow, "
-                "harvest the plants' own seeds, sow those, and so on, until generation "
-                f"{SELF_GENERATIONS} sets its own pods."),
+        "aim": (f"Let two lines of peas pollinate themselves for {SELF_GENERATIONS} "
+                "generations, one from a purple-flowered and one from a white-flowered "
+                "plant. Then tell Abbot Cyril whether each line kept its flower colour."),
         "background": (
             "A pea pollinates itself before its flower even opens, so a line left to itself "
             "needs no help and no brush. Mendel chose the pea for this: his lines kept "
-            "going, generation after generation, without strange pollen getting in."),
+            "going, generation after generation, without strange pollen getting in. But "
+            "does a line always stay the way it started?"),
         "steps": [
-            "Sow some of your starting seeds: generation 1. Let the plants pollinate "
-            "themselves (they do it on their own) and harvest their seeds.",
+            "Sow starting seeds until you have a purple-flowered and a white-flowered plant: "
+            "generation 1 of each line. Let them pollinate themselves (they do it on their "
+            "own) and harvest their seeds.",
             "Sow those seeds: generation 2. Again harvest their own seeds, and so on.",
-            f"Needed: a plant of generation {SELF_GENERATIONS} that sets its own pods. A seed "
-            "from a cross starts no generation here.",
+            f"Needed: in each line, a plant of generation {SELF_GENERATIONS} that sets its own "
+            "pods. A seed from a cross (by hand or by a pea weevil) starts no generation here.",
+            f"Then Abbot Cyril asks: pick a generation-{SELF_GENERATIONS} plant of each line "
+            "and say whether its flowers kept the starting colour in every generation. Look "
+            "at its family tree in the TIE first: a wrong answer, and the mission is lost.",
         ],
+        "setup": setup_self_generations,
         "check": check_self_generations,
+        "failed_text": gens_failed_text,
         "achievement": "Four Generations",
-        "congrats": (f"{SELF_GENERATIONS} generations, each from its own seeds, without a single "
-                     "brush stroke! A pea keeps its line going all by itself, Gregor. That "
-                     "is why Mendel chose it."),
+        "congrats": gens_congrats,
     },
     {
         "key": "mission_dominance",

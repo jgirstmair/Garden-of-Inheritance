@@ -4486,20 +4486,50 @@ class TraitInheritanceExplorer(_TIEBase):
         cache[key] = im
         return im
 
-    def _aa_draw_curve(self, c, x1, y1, x2, y2, ctrl, color, width, tags):
-        """Vertical S-curve (cubic Bézier) from (x1, y1) down to (x2, y2),
-        drawn smooth. Returns the canvas item or None."""
+    @staticmethod
+    def _bezier_pts(x1, y1, x2, y2, ctrl, n=40):
+        """Points of the vertical S-curve (cubic Bézier) from (x1, y1) down
+        to (x2, y2): leaves and arrives vertically, `ctrl` below / above."""
+        pts = []
+        for i in range(n + 1):
+            t = i / float(n)
+            u = 1 - t
+            bx = u ** 3 * x1 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t ** 3 * x2
+            by = (u ** 3 * y1 + 3 * u * u * t * (y1 + ctrl)
+                  + 3 * u * t * t * (y2 - ctrl) + t ** 3 * y2)
+            pts.append((bx, by))
+        return pts
+
+    @staticmethod
+    def _tree_link_pts(x1, y1, x2, y2, n=14):
+        """A family-tree line from a parent (x1, y1) down to a child (x2, y2):
+        straight down to halfway, across, and straight down again, with wide
+        round corners. Straight down when the two are one above the other."""
+        import math as _m
+        if abs(x2 - x1) < 1.5:
+            return [(x1, y1), (x2, y2)]
+        span = max(1.0, y2 - y1)
+        ym = y1 + span * 0.5
+        sgn = 1 if x2 > x1 else -1
+        r = max(4.0, min(span * 0.2, abs(x2 - x1) / 2.0, span * 0.5))
+        pts = [(x1, y1), (x1, ym - r)]
+        for i in range(n + 1):                      # down, turning across
+            a = _m.pi / 2 * i / n
+            pts.append((x1 + sgn * r * (1 - _m.cos(a)), ym - r + r * _m.sin(a)))
+        pts.append((x2 - sgn * r, ym))
+        for i in range(n + 1):                      # across, turning down
+            a = _m.pi / 2 * i / n
+            pts.append((x2 - sgn * r + sgn * r * _m.sin(a), ym + r * (1 - _m.cos(a))))
+        pts.append((x2, y2))
+        return pts
+
+    def _aa_draw_curve(self, c, x1, y1, x2, y2, ctrl, color, width, tags, pts=None):
+        """Vertical S-curve (cubic Bézier) from (x1, y1) down to (x2, y2) —
+        or the given points — drawn smooth. Returns the canvas item or None."""
         try:
             from PIL import Image as _I, ImageDraw as _D, ImageTk as _T
-            pts = []
-            n = 40
-            for i in range(n + 1):
-                t = i / float(n)
-                u = 1 - t
-                bx = u ** 3 * x1 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t ** 3 * x2
-                by = (u ** 3 * y1 + 3 * u * u * t * (y1 + ctrl)
-                      + 3 * u * t * t * (y2 - ctrl) + t ** 3 * y2)
-                pts.append((bx, by))
+            if pts is None:
+                pts = self._bezier_pts(x1, y1, x2, y2, ctrl)
             m = width + 3
             ox = min(x1, x2) - m
             oy = min(y1, y2) - m
@@ -5158,56 +5188,47 @@ class TraitInheritanceExplorer(_TIEBase):
                 #   P2 = (x2, y2-r - span*0.45)              — lower ctrl, x locked to child
                 #   P3 = (x2, y2-r)                          — child top
                 r_connect = 0    # lines start at the node centre, hidden below the circle
-                drawn_edges = set()
 
+                def seed_mother(sid, m):
+                    """The plant that bore the seed (mother_id is only the
+                    smaller of the two ids; seed_parent_id is the real one)."""
+                    snp = self._get_snap(sid)
+                    sp_ = (snp.get("seed_parent_id") if isinstance(snp, dict)
+                           else getattr(snp, "seed_parent_id", None))
+                    return str(sp_) if sp_ not in (None, "", -1) else (
+                        None if m is None else str(m))
+
+                # Style: a family tree, every line with wide round corners;
+                # the fathers' lines first, the mothers' on top: the stretch
+                # down into each child is always its mother's colour.
+                edges, drawn_edges = [], set()
                 for idx in range(1, len(layers)):
                     _, row = layers[idx]
                     for sid in row:
-                        m, f   = parents_of(sid)
-                        selfed = (m is not None and f is not None and str(m) == str(f))
-
+                        m, f = parents_of(sid)
+                        mom = seed_mother(sid, m)
                         for ppid in (m, f):
                             if ppid is None:
                                 continue
-                            sp       = str(ppid)
-                            edge_key = (sp, sid)
-                            if edge_key in drawn_edges or sp not in pos or sid not in pos:
+                            sp = str(ppid)
+                            if (sp, sid) in drawn_edges or sp not in pos or sid not in pos:
                                 continue
-                            drawn_edges.add(edge_key)
-
-                            color  = _node_color(sp)
-                            x1, y1 = pos[sp]
-                            x2, y2 = pos[sid]
-                            span   = max(1, (y2 - r_connect) - (y1 + r_connect))
-                            ctrl   = span * 0.8    # stronger S-bend
-
-                            if self._SMOOTH_TREE and self._aa_draw_curve(
-                                    c, x1, y1 + r_connect, x2, y2 - r_connect, ctrl,
-                                    color, self.LINK_W, ("edge",)) is not None:
-                                continue
-                            if selfed:
-                                # Selfed → x1 ≈ x2: draw a clean vertical S so any
-                                # tiny residual x-offset stays invisible.
-                                c.create_line(
-                                    x1, y1 + r_connect,
-                                    x1, y1 + r_connect + ctrl,
-                                    x2, y2 - r_connect - ctrl,
-                                    x2, y2 - r_connect,
-                                    smooth=True, width=self.LINK_W, fill=color,
-                                    tags=("edge",),
-                                )
-                            else:
-                                # Cross → elegant cubic S that sweeps from parent x
-                                # to child x.  Opposite-direction curves from two
-                                # parents will naturally intersect to form a visible ×.
-                                c.create_line(
-                                    x1, y1 + r_connect,
-                                    x1, y1 + r_connect + ctrl,
-                                    x2, y2 - r_connect - ctrl,
-                                    x2, y2 - r_connect,
-                                    smooth=True, width=self.LINK_W, fill=color,
-                                    tags=("edge",),
-                                )
+                            drawn_edges.add((sp, sid))
+                            edges.append((sp == mom, sp, sid))
+                edges.sort(key=lambda e: e[0])          # fathers first, mothers last
+                for _is_mom, sp, sid in edges:
+                    color = _node_color(sp)
+                    x1, y1 = pos[sp]
+                    x2, y2 = pos[sid]
+                    pts = self._tree_link_pts(x1, y1 + r_connect, x2, y2 - r_connect)
+                    if self._SMOOTH_TREE and self._aa_draw_curve(
+                            c, x1, y1, x2, y2, 0, color, self.LINK_W, ("edge",),
+                            pts=pts) is not None:
+                        continue
+                    # (a Mac draws lines smoothly itself)
+                    c.create_line(*[v for p_ in pts for v in p_],
+                                  width=self.LINK_W, fill=color,
+                                  capstyle="round", joinstyle="round", tags=("edge",))
                 try:
                     c.tag_lower("edge")
                 except Exception:

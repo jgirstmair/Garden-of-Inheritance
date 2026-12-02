@@ -198,6 +198,19 @@ def _sign_color(widget):
 
 # Tags whose items are all made when the tile is built (never later), so
 # their item ids can be looked up once and remembered.
+def _hand_crossed(plant):
+    """Has this plant pollen put on by hand? (Pollen a pea weevil brought
+    in is not a cross of the player's: it is marked on the flower in the
+    inspection window instead.)"""
+    pc = getattr(plant, "pending_cross", None)
+    if not pc:
+        return False
+    donors = (pc.get("donors") or []) if isinstance(pc, dict) else []
+    if not donors:
+        return True
+    return any(not (isinstance(d, dict) and d.get("weevil")) for d in donors)
+
+
 _STATIC_TAGS = frozenset({"plant_img", "badge_group", "p_badge", "e_badge",
                           "bang_badge", "sel_border", "water_items",
                           "health_items", "tile_label", "bg"})
@@ -1646,7 +1659,7 @@ class TileCanvas(tk.Canvas):
         """Update visibility of status badges."""
         # P badge: plant has pending cross/pollinated
         try:
-            has_pending = bool(getattr(self.plant, "pending_cross", False))
+            has_pending = _hand_crossed(self.plant)
             self.itemconfig("p_badge", state="normal" if has_pending else "hidden")
         except Exception:
             pass
@@ -1661,7 +1674,7 @@ class TileCanvas(tk.Canvas):
             
             inspected_today = (getattr(self.plant, "last_anther_check_day", None) == today)
             anthers_ok = bool(getattr(self.plant, "anthers_available_today", False))
-            has_pending = bool(getattr(self.plant, "pending_cross", False))
+            has_pending = _hand_crossed(self.plant)
             
             show_bang = (not has_pending) and inspected_today and anthers_ok
             
