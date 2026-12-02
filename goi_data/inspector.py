@@ -1234,18 +1234,8 @@ class InspectorMixin:
         bottom_row = tk.Frame(win, bg=BG)
         bottom_row.pack(pady=(8, 12))
         # (Close, the Genotype Viewer and the TIE are tabs of the shared
-        # plant window now — see plant_window.py)
-        def _open_law_wizard_close_inspector_first():
-            try:
-                win.destroy()
-            except Exception:
-                pass
-            self._test_mendelian_laws_now()
-
-        if not getattr(self, "_tutorial_active", False):
-            self._make_flat_button(bottom_row, "Unlock Laws", _open_law_wizard_close_inspector_first,
-                                   bg="#e0dccf", fg="#333333",
-                                   font=("Segoe UI", 14, "bold")).pack(side="left", padx=6)
+        # plant window now — see plant_window.py; the laws are unlocked with
+        # »Unlock« beside them in the main window, or a plot's right-click menu)
 
         # The Hidden / Dominant Seven: the player shows the plant to Cyril
         try:
@@ -1260,6 +1250,8 @@ class InspectorMixin:
                 lambda p=plant: _ms.claim_seven(self, p, parent=win),
                 bg="#d9c27a", fg="#3b2a1a",
                 font=("Segoe UI", 14, "bold")).pack(side="left", padx=6)
+        if not bottom_row.winfo_children():
+            bottom_row.pack_forget()         # (nothing to show: no empty gap)
 
         self._insp_fit = _fit_window
         try:
