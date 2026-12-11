@@ -86,6 +86,19 @@ def install(game_globals):
 class InspectorMixin:
     """The plant Inspect window (inherited by GardenApp)."""
 
+    def _on_inspect_button(self):
+        """The »Inspect« button: Plant Roulette opens the TIE (the family
+        tree is what that mission is about); otherwise the Inspect window.
+        (Its tab in the plant window still opens the Inspect window.)"""
+        try:
+            import missions as _ms
+            if _ms.tie_family_only(self):
+                self._open_tie_for_selected()
+                return
+        except Exception:
+            pass
+        self._on_inspect_unified()
+
     def _on_inspect_unified(self):
         idx = getattr(self, "selected_index", None)
         plant = self.tiles[idx].plant if (idx is not None and 0 <= idx < len(self.tiles)) else None
@@ -159,24 +172,7 @@ class InspectorMixin:
         # Emasculate / Pollinate: per flower, in the flower list below
         # the header (see _build_flower_panel).
 
-        # _apply_pollen requires stage == 5 EXACTLY (not >= 5 — a plant
-        # past flowering can't be pollinated at all, not just "not yet")
-        # and garden.phase in (morning, noon) — matching both here so the
-        # button doesn't show and then fail when clicked.
-        checked_today = getattr(plant, "last_anther_check_day", None) == self._today()
-        pollen_ok = checked_today and bool(getattr(plant, "anthers_available_today", False))
-
-        # pollen status — anthers/pollen collection remains possible past
-        # flowering (see _ensure_anther_check_today), unlike "Can be
-        # pollinated" above which is receiving pollen and genuinely does
-        # require stage == 5 exactly. Only shown once today's check has
-        # actually run — otherwise anthers_available_today could still be
-        # holding yesterday's stale value.
-        # (pollen availability / Collect Pollen: in the Flowers section)
-
-        # buds / flowers: one per later pod (pods_total is the plant's
-        # number of flowers; pods = flowers that set seed)
-        # (buds / flowers: shown as icons in the Flowers section)
+        # (pollen, buds and flowers: shown in the Flowers section)
 
         # pods / harvest
         if getattr(plant, "stage", 0) >= 6:
@@ -1246,7 +1242,7 @@ class InspectorMixin:
         if _kind:
             _word = "recessive" if _kind == "rec" else "dominant"
             self._make_flat_button(
-                bottom_row, f"\u2691  All seven {_word}",
+                bottom_row, f"All seven {_word}",
                 lambda p=plant: _ms.claim_seven(self, p, parent=win),
                 bg="#d9c27a", fg="#3b2a1a",
                 font=("Segoe UI", 14, "bold")).pack(side="left", padx=6)
@@ -1832,7 +1828,6 @@ class InspectorMixin:
             except Exception:
                 return
             stage = int(getattr(plant, "stage", 0) or 0)
-            pods = int(getattr(plant, "pods_remaining", 0) or 0)
             fls = self._plant_flowers(plant)
             harvested = sum(1 for f in fls if f.get("harvested"))
             # one entry per pod still on the plant: ripe (harvestable) or not
@@ -2049,6 +2044,11 @@ class InspectorMixin:
         except Exception:
             pass
         small = getattr(plant, "img_obj", None)
+        try:
+            import tile as _tm
+            small = _tm.day_photo(small)          # (in daylight here)
+        except Exception:
+            pass
         args = getattr(plant, "_grown_args", None)
         key = getattr(plant, "_icon_key", None)
         if (args and isinstance(key, tuple) and key and key[0] == "grown"):
@@ -2352,8 +2352,7 @@ class InspectorMixin:
             no = len(ks) - nb
             parts = ([f"{nb} bud{'s' if nb != 1 else ''}"] if nb else []) + \
                     ([f"{no} flower{'s' if no != 1 else ''}"] if no else [])
-            if not _ask("Remove", f"Remove {' and '.join(parts)}?\n\n"
-                                  "They will not become pods.", yes_text="Remove",
+            if not _ask("Remove", f"Remove {' and '.join(parts)}?", yes_text="Remove",
                         yes_icon="remove.png"):
                 return
             n = self._remove_flowers(plant, ks)
@@ -2517,7 +2516,6 @@ class InspectorMixin:
                             fg="white" if en_p else "#a09a8c")
             # pollen of this plant (anthers checked once a day from flowering on)
             today = self._today()
-            stage = int(getattr(plant, "stage", 0) or 0)
             if "open" in states:
                 checked = getattr(plant, "last_anther_check_day", None) == today
                 pk = ("collect" if (checked and bool(getattr(plant, "anthers_available_today", False)))

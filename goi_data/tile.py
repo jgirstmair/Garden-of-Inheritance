@@ -8,6 +8,7 @@ Each tile shows a plant's icon, health bar, water bar, and status badges.
 import math
 import random
 import tkinter as tk
+import functools
 from plant import Plant
 
 try:
@@ -50,6 +51,1227 @@ def _find_base_image(pil_imgs, mode, season, vi, bucket):
             if img is not None:
                 return img
     return None
+
+
+# ============================================================================
+# Small seasonal things on empty grass (experiment: GRASS_DECOR = False
+# turns it off). Drawn ONCE per design in daylight colours and baked into
+# the grass picture the plot already uses — no extra canvas items, nothing
+# per frame; for each light level only toned like the grass under it.
+# ============================================================================
+
+GRASS_DECOR = True
+
+# How snow is SHOWN (the weather's cover itself is unchanged): only a narrow
+# band of the cover (SNOW_VISUAL_WINDOW wide, around SNOW_VISUAL_CENTER) is
+# drawn as the see-through, half-snowy look; below it the plot is green,
+# above it white. 0.15 = 15 % of the old in-between look; 1.0 = as before.
+SNOW_VISUAL_WINDOW = 0.15
+SNOW_VISUAL_CENTER = 0.20       # (a little snow already shows: one snowy hour)
+
+
+def snow_visual(cover):
+    """The cover as it is drawn (see SNOW_VISUAL_WINDOW / _CENTER)."""
+    w = max(0.01, min(1.0, SNOW_VISUAL_WINDOW))
+    c = SNOW_VISUAL_CENTER if w < 1.0 else 0.5
+    v = (float(cover) - (c - w / 2.0)) / w
+    v = max(0.0, min(1.0, v))
+    return v * v * (3.0 - 2.0 * v) if w < 1.0 else v      # (soft at both ends)
+_DECOR_LAYERS = {}      # (kind, design, size, grass colour) -> RGBA layer (daylight)
+_DECOR_TONE = {}        # (season, vi, bucket) -> per-channel (gain, offset)
+
+
+def _decor_kind(season, base_season, snow_bkt):
+    """What lies on the grass: snowballs on snow, twigs in autumn and in a
+    winter without snow, flowers in spring, tall grass in summer."""
+    if snow_bkt >= 3:
+        return "snow"
+    if snow_bkt > 0:
+        return None                  # (snow coming / going: nothing)
+    if season == "winter":
+        return "bare"
+    return {"spring": "spring", "summer": "summer", "autumn": "autumn"}.get(base_season)
+
+
+def _leaf_picture(rng, col, S, maple=False, kind=None):
+    """One fallen leaf, drawn S times larger than it will show: a maple
+    (five pointed lobes, deep cuts between them), an oak (rounded lobes)
+    or a pointed leaf with a toothed edge (beech, linden), each with its
+    stem and veins. `kind`: "maple", "oak" or "pointed"."""
+    import math
+    from PIL import ImageDraw as _D
+    kind = kind or ("maple" if maple else "pointed")
+    dark = tuple(int(c * 0.55) for c in col)
+    vein = tuple(int(c * 0.48) for c in col)
+    L = rng.uniform(10.0, 12.5) * S                # leaf length (blade)
+    pad = int(S * 3)
+    size = int(L * 1.6) + 2 * pad
+    im = _PilImage.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = _D.Draw(im)
+    cx, base_y = size / 2, size / 2 + L / 2        # leaf points up from its base
+    ow = max(1, int(S * 0.45))
+    if kind == "maple":
+        # five lobes, each a sharp point with a tooth on either side, and
+        # deep, round-bottomed cuts between them; the stem in the bottom cut
+        R = L * 0.62
+        cy = base_y - R * 0.80
+        lobes = [(-212, 0.62), (-152, 0.92), (-90, 1.0), (-28, 0.92), (32, 0.62)]
+        pts = [(cx, cy + R * 0.30)]                 # the bottom cut, at the stem
+        for i, (ang, rr) in enumerate(lobes):
+            a = math.radians(ang)
+            def P(da, r):
+                return (cx + math.cos(a + math.radians(da)) * R * r,
+                        cy + math.sin(a + math.radians(da)) * R * r)
+            pts += [P(-25, 0.50 * rr + 0.04), P(-19, 0.80 * rr), P(-12, 0.72 * rr),
+                    P(-6, 0.90 * rr), P(0, 1.04 * rr), P(6, 0.90 * rr), P(12, 0.72 * rr),
+                    P(19, 0.80 * rr), P(25, 0.50 * rr + 0.04)]
+            if i < len(lobes) - 1:                  # the cut to the next lobe
+                am = math.radians((ang + lobes[i + 1][0]) / 2)
+                pts.append((cx + math.cos(am) * R * 0.36, cy + math.sin(am) * R * 0.36))
+        d.polygon(pts, fill=col + (252,), outline=dark + (255,), width=ow)
+        for ang, rr in lobes:                       # veins out to each point
+            a = math.radians(ang)
+            d.line([(cx, cy), (cx + math.cos(a) * R * rr * 0.88,
+                               cy + math.sin(a) * R * rr * 0.88)],
+                   fill=vein + (215,), width=max(1, int(S * 0.38)))
+        d.line([(cx, cy), (cx + S * 0.3, base_y + S * 0.6)], fill=vein + (245,),
+               width=max(1, int(S * 0.6)))         # the stem
+        return im
+    if kind == "oak":
+        # long, with 4-5 rounded lobes a side, narrow at the stem
+        W = L * rng.uniform(0.62, 0.70)
+        nl = rng.choice((4, 5))
+        left, right = [], []
+        for k in range(61):
+            t = k / 60.0
+            env = (math.sin(math.pi * min(1.0, t * 1.08)) ** 0.55) * (0.55 + 0.45 * t ** 0.4)
+            wav = 0.50 + 0.50 * abs(math.sin(math.pi * nl * t + 0.3)) ** 0.6
+            w = W / 2 * env * wav
+            yy = base_y - L * t
+            left.append((cx - w, yy))
+            right.append((cx + w, yy))
+        d.polygon(left + right[::-1], fill=col + (252,), outline=dark + (255,), width=ow)
+        d.line([(cx, base_y), (cx, base_y - L * 0.93)], fill=vein + (230,),
+               width=max(1, int(S * 0.45)))
+        for j in range(1, nl + 1):                  # a vein into each lobe
+            t = (j - 0.2) / (nl + 0.3)
+            yy = base_y - L * t
+            env = (math.sin(math.pi * min(1.0, t * 1.08)) ** 0.55) * (0.55 + 0.45 * t ** 0.4)
+            for sgn in (-1, 1):
+                d.line([(cx, yy + L * 0.05), (cx + sgn * W / 2 * env * 0.8, yy)],
+                       fill=vein + (160,), width=max(1, int(S * 0.25)))
+        d.line([(cx, base_y), (cx - S * 0.3, base_y + S * 1.6)], fill=vein + (245,),
+               width=max(1, int(S * 0.6)))         # the stem
+        return im
+    # a pointed leaf: widest a little below the middle, a sharp tip, and a
+    # toothed edge
+    W = L * rng.uniform(0.60, 0.70)
+    left, right = [], []
+    n = 40
+    for k in range(n + 1):
+        t = k / float(n)                            # 0 = base, 1 = tip
+        w = W / 2 * (math.sin(math.pi * t) ** 0.7) * (1.0 - 0.30 * t)
+        if 0.12 < t < 0.92 and k % 2:
+            w *= 0.86                               # the teeth
+        yy = base_y - L * t
+        left.append((cx - w, yy))
+        right.append((cx + w, yy))
+    d.polygon(left + right[::-1], fill=col + (252,), outline=dark + (255,), width=ow)
+    d.line([(cx, base_y), (cx, base_y - L * 0.95)], fill=vein + (230,),
+           width=max(1, int(S * 0.45)))             # the midrib
+    for t in (0.25, 0.42, 0.59, 0.76):              # side veins
+        yy = base_y - L * t
+        w = W / 2 * (math.sin(math.pi * t) ** 0.7) * (1.0 - 0.30 * t) * 0.85
+        for sgn in (-1, 1):
+            d.line([(cx, yy), (cx + sgn * w, yy - L * 0.13)], fill=vein + (160,),
+                   width=max(1, int(S * 0.25)))
+    d.line([(cx, base_y), (cx + S * 0.3, base_y + S * 1.6)], fill=vein + (245,),
+           width=max(1, int(S * 0.6)))             # the stem
+    return im
+
+
+import collections as _collections
+_PERSONAL_PIL = _collections.OrderedDict()   # key -> PIL picture (a plot's own tracks/leaves)
+PERSONAL_PIL_MAX = 1500         # (~30 MB)
+SHARED_PHOTO_MAX = 2400         # PhotoImages shared by plots; beyond, the oldest unused go
+
+
+def _trim_photo_cache(app, cache):
+    """Let the oldest shared pictures go that no plot shows now, down to
+    four fifths of SHARED_PHOTO_MAX (they are made again when needed)."""
+    try:
+        used = set()
+        tiles = app._all_plot_tiles() if hasattr(app, "_all_plot_tiles") else []
+        for t in tiles:
+            used.add(getattr(t, "_bg_cache_key", None))
+        goal = int(SHARED_PHOTO_MAX * 0.8)
+        for k in list(cache.keys()):
+            if len(cache) <= goal:
+                break
+            if k not in used:
+                del cache[k]
+    except Exception:
+        pass
+
+
+_DECOR_FLOWERS = {}             # (kind, design) -> its flowers, (x, y) as parts of the plot
+
+
+def decor_flower_spots(tile):
+    """Where the little flowers in the grass of this plot are (canvas
+    points), as it shows now: for bees and butterflies; [] if none."""
+    dk = getattr(tile, "_decor_now", None)
+    if not dk:
+        return []
+    fl = _DECOR_FLOWERS.get(tuple(dk))
+    if not fl:
+        return []
+    try:
+        w = int(getattr(tile, "w", 0) or tile.winfo_width() or 85)
+        h = int(tile.winfo_height() or w)
+    except Exception:
+        w = h = 85
+    return [(int(fx * w), int(fy * h)) for fx, fy in fl]
+
+
+def _decor_layer(kind, design, size, grass_rgb, tex=None):
+    """The layer for one design (cached): an RGBA picture of `size`.
+    `tex`: the ground picture in daylight (snow heaps are made of it)."""
+    key = (kind, design, size, grass_rgb)
+    lay = _DECOR_LAYERS.get(key)
+    if lay is not None:
+        return lay
+    import math, random as _r
+    from PIL import ImageDraw as _D
+    W, H = size
+    S = 4                                    # drawn 4x, then scaled down
+    im = _PilImage.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    d = _D.Draw(im)
+    import zlib
+    rng = _r.Random(zlib.crc32(f"{kind}:{design}".encode()))     # (the same every run)
+
+    def spot(top=0.16, bottom=0.92):
+        # anywhere but the corners (the number top right, the note corner
+        # bottom right) and the very edges
+        for _ in range(60):
+            x = rng.uniform(0.07, 0.93) * W
+            y = rng.uniform(top, bottom) * H
+            if x > 0.70 * W and y > 0.72 * H:
+                continue                        # (the note corner)
+            if x > 0.55 * W and y < 0.24 * H:
+                continue                        # (the number)
+            return x, y
+        return 0.4 * W, 0.6 * H
+
+    # (shape: blades, height px, spread px, lean, arching)
+    SHAPES = {"tuft": ((6, 9), (6, 10), 2.0, 0.5, 0.0),
+              "tall": ((4, 6), (14, 20), 1.4, 0.3, 0.0),
+              "wide": ((8, 12), (5, 8), 4.2, 0.9, 0.0),
+              "arch": ((5, 8), (9, 14), 1.8, 0.4, 1.0)}
+
+    def clumps(n, dark, mid, pale, seeds=0.0, scale=(0.7, 1.3), seed_col=(176, 162, 112)):
+        """`n` clumps of grass, each its own shape and size; a seed head
+        on some tall ones (`seeds`: how often)."""
+        for _ in range(n):
+            x, y = spot(top=0.30)
+            shape = rng.choice(("tuft", "tuft", "tall", "wide", "arch"))
+            (b0, b1), (h0, h1), spread, lean0, arch = SHAPES[shape]
+            k = rng.uniform(*scale)                      # this clump's size
+            side = rng.choice((-1, 1))
+            d.ellipse([x * S - spread * 1.3 * k * S, y * S - 0.7 * S,
+                       x * S + spread * 1.3 * k * S, y * S + 0.9 * S], fill=dark + (40,))
+            heads = rng.randint(1, 2) if (shape == "tall" and rng.random() < seeds) else 0
+            for b in range(rng.randint(b0, b1)):
+                hgt = rng.uniform(h0, h1) * k * S
+                lean = rng.uniform(-lean0, lean0) + side * arch * rng.uniform(0.6, 1.0)
+                x0 = x * S + rng.uniform(-spread, spread) * k * S
+                pts = [(x0 + lean * hgt * (t / 6.0) ** (1.6 if arch else 2.0),
+                        y * S - hgt * (t / 6.0) * (1.0 - 0.25 * arch * (t / 6.0)))
+                       for t in range(7)]
+                colr = (mid if b % 3 == 0 else pale if b % 5 == 4 else dark)
+                d.line(pts, fill=colr + (250,), width=int(S * rng.uniform(1.2, 1.6)))
+                if b < heads:
+                    tx, ty = pts[-1]
+                    d.ellipse([tx - 0.8 * S, ty - 2.2 * S, tx + 0.8 * S, ty + 0.5 * S],
+                              fill=seed_col + (230,))
+
+    def tex_clumps(n, scale, light=1.40, dark=0.66, tint=(206, 232, 96), lines=False,
+                   dry=None):
+        """(dry: (dark, light) straw colours — the same clump, gone dry)"""
+        """`n` round, bushy clumps made of the grass texture itself:
+        brighter on top, darker at the foot, short blade tips on top."""
+        from PIL import ImageFilter as _F, ImageChops as _C
+        if tex is None:
+            return
+        tS = tex.convert("RGB").resize((W * S, H * S), _PilImage.NEAREST)
+        for _ in range(n):
+            x, y = spot(top=0.34, bottom=0.90)
+            k = rng.uniform(*scale)
+            w = rng.uniform(8, 12) * k * S
+            # (a fan of blades: as tall as it is wide, dry tufts a bit taller)
+            h = w * (rng.uniform(1.0, 1.3) if dry is not None else rng.uniform(0.85, 1.15))
+            cx, foot = x * S, y * S
+            # an airy clump: a fan of single tapered blades from a small,
+            # low base, the ground showing between them
+            mask = _PilImage.new("L", im.size, 0)
+            md = _D.Draw(mask)
+            md.ellipse([cx - w * 0.24, foot - h * 0.14, cx + w * 0.24, foot + h * 0.08],
+                       fill=120)                                  # the base
+            nbl = rng.randint(12, 18) if dry is not None else rng.randint(9, 15)
+            for _bl in range(nbl):
+                bx = cx + rng.uniform(-0.36, 0.36) * w
+                bh = h * rng.uniform(0.55, 1.15)
+                lean = (bx - cx) / (w * 0.3) * rng.uniform(0.15, 0.45) * bh \
+                    + rng.uniform(-0.12, 0.12) * bh             # fanning outwards
+                bw = S * rng.uniform(0.45, 0.75)                  # half its width at the foot
+                tip = (bx + lean, foot - bh)
+                mid = (bx + lean * 0.45, foot - bh * 0.55)
+                md.polygon([(bx - bw, foot), (mid[0] - bw * 0.6, mid[1]), tip,
+                            (mid[0] + bw * 0.6, mid[1]), (bx + bw, foot)], fill=255)
+            mask = mask.filter(_F.GaussianBlur(S * 0.12))
+            # its own grass, from elsewhere in the picture (on the pixel grid)
+            src = _C.offset(tS, rng.randrange(-20, 20) * S, rng.randrange(-20, 20) * S)
+            if dry is not None:
+                from PIL import ImageOps as _O
+                src = _O.colorize(src.convert("L"), black=dry[0], white=dry[1])
+            lit = src.point(lambda v: min(255, int(v * light + 6)))
+            shd = src.point(lambda v: int(v * dark))
+            if tint is not None:
+                lit = _PilImage.blend(lit, _PilImage.new("RGB", im.size, tint), 0.28)
+            grad = _PilImage.new("L", (1, 256))
+            for v in range(256):                                # top light, foot dark
+                grad.putpixel((0, v), max(0, min(255, int(255 * (1.35 - v / 175.0)))))
+            top_y, bot_y = int(foot - h), int(foot + h * 0.15)
+            gmask = _PilImage.new("L", im.size, 0)
+            gm = grad.resize((im.size[0], max(1, bot_y - top_y)))
+            gmask.paste(gm, (0, top_y))
+            body = _PilImage.composite(lit, shd, gmask)
+            # the blades in smooth shades of the grass (straw when dry): the
+            # busy texture alone made thin blades vanish; a touch of it stays
+            if dry is not None:
+                c_hi, c_lo = dry[1], dry[0]
+            else:
+                c_hi = tuple(min(255, int(v * 1.45 + 10)) for v in (gr, gg, gb))
+                if tint is not None:
+                    c_hi = tuple(int(a_ * 0.75 + b_ * 0.25) for a_, b_ in zip(c_hi, tint))
+                c_lo = (int(gr * 0.62), int(gg * 0.70), int(gb * 0.40))
+            smooth = _PilImage.composite(_PilImage.new("RGB", im.size, c_hi),
+                                         _PilImage.new("RGB", im.size, c_lo), gmask)
+            body = _PilImage.blend(smooth, body, 0.30).convert("RGBA")
+            # a soft shade at its foot
+            sh = _PilImage.new("RGBA", im.size, (0, 0, 0, 0))
+            _D.Draw(sh).ellipse([cx - w * 0.55, foot - h * 0.12, cx + w * 0.6, foot + h * 0.28],
+                                fill=(int(gr * 0.42), int(gg * 0.48), int(gb * 0.28), 95))
+            im.alpha_composite(sh.filter(_F.GaussianBlur(S * 0.8)))
+            if lines:
+                # a hint of shade between the blades: a few thin darker
+                # strokes rising from the foot
+                ln = _PilImage.new("RGBA", im.size, (0, 0, 0, 0))
+                lnd = _D.Draw(ln)
+                shade_c = ((int(dry[0][0] * 0.9), int(dry[0][1] * 0.9), int(dry[0][2] * 0.9), 95)
+                           if dry is not None else
+                           (int(gr * 0.50), int(gg * 0.58), int(gb * 0.32), 95))
+                for _l in range(rng.randint(3, 5)):
+                    lx = cx + rng.uniform(-0.38, 0.38) * w
+                    lh = h * rng.uniform(0.45, 0.85)
+                    lean = rng.uniform(-0.25, 0.25) * lh
+                    lnd.line([(lx, foot), (lx + lean * 0.5, foot - lh * 0.5), (lx + lean, foot - lh)],
+                             fill=shade_c, width=max(1, int(S * 0.6)))
+                body = _PilImage.alpha_composite(body, ln)
+            body.putalpha(mask)
+            im.alpha_composite(body)
+
+    flowers = []
+
+    def flower(x, y, pet, mid, r):
+        flowers.append((x / W, y / H))           # (for the bees and butterflies)
+        for k_ in range(5):
+            a_ = k_ * 2 * math.pi / 5 + rng.uniform(0, 1)
+            px, py = x * S + math.cos(a_) * r, y * S + math.sin(a_) * r
+            d.ellipse([px - r * 0.75, py - r * 0.75, px + r * 0.75, py + r * 0.75],
+                      fill=pet + (235,))
+        d.ellipse([x * S - r * 0.55, y * S - r * 0.55, x * S + r * 0.55, y * S + r * 0.55],
+                  fill=mid + (245,))
+
+    gr, gg, gb = grass_rgb
+    if kind == "spring":
+        cols = [((246, 243, 232), (236, 196, 60)),    # daisy
+                ((150, 182, 226), (246, 226, 120)),   # forget-me-not
+                ((240, 214, 80), (214, 160, 40))]     # a small yellow one
+        # mostly young grass (clumps with a hint of shade between the
+        # blades); a flower on about one plot in three
+        tex_clumps(rng.randint(2, 4), (0.6, 1.0), tint=(190, 238, 96), lines=True)
+        for _ in range(rng.choice((0, 0, 0, 0, 1, 1, 2))):
+            x, y = spot()
+            pet, mid = rng.choice(cols)
+            flower(x, y, pet, mid, rng.uniform(1.5, 2.1) * S)
+    elif kind == "summer":
+        # round, bushy clumps of the grass itself, different sizes; a dry,
+        # pale tuft now and then; a summer flower very rarely
+        tex_clumps(rng.randint(4, 7), (0.6, 1.35), lines=True)
+        if rng.random() < 0.45:
+            tex_clumps(rng.randint(1, 2), (0.85, 1.2), light=1.22, dark=0.74, tint=None,
+                       lines=True, dry=((122, 104, 52), (232, 210, 136)))
+        if rng.random() < 0.15 or design == 5:     # (about one plot in ten)
+            pet, mid = rng.choice([((196, 52, 40), (60, 40, 30)),        # poppy
+                                   ((86, 116, 204), (60, 70, 140)),      # cornflower
+                                   ((244, 242, 232), (230, 190, 60))])   # chamomile
+            x, y = spot()
+            flower(x, y, pet, mid, rng.uniform(1.6, 2.0) * S)
+    elif kind in ("autumn", "bare"):
+        if kind == "autumn":                     # dry, straw-coloured clumps
+            tex_clumps(rng.randint(1, 3), (0.9, 1.35), light=1.28, dark=0.70, tint=None,
+                       lines=True, dry=((126, 98, 50), (238, 206, 128)))
+        else:                                    # winter: greyer, flattened
+            clumps(rng.randint(0, 2), (104, 90, 66), (146, 130, 100), (178, 164, 132),
+                   scale=(0.5, 0.8))
+        n_twigs = (rng.randint(2, 3) if kind == "bare"
+                   else (1 if rng.random() < 0.2 else 0))        # autumn: now and then
+        for _ in range(n_twigs):
+            x, y = spot()
+            L = rng.uniform(13, 20) * S
+            a = rng.uniform(-0.5, 0.5) + (0 if rng.random() < 0.5 else math.pi)
+            x2, y2 = x * S + math.cos(a) * L, y * S + math.sin(a) * L * 0.5
+            wood = rng.choice([(74, 50, 30), (86, 58, 34), (66, 46, 30)])
+            d.line([(x * S, y * S + 0.6 * S), (x2, y2 + 0.6 * S)], fill=(40, 30, 20, 90),
+                   width=int(S * 1.8))                                # its shade
+            d.line([(x * S, y * S), (x2, y2)], fill=wood + (250,), width=int(S * 2.0))
+            d.line([(x * S, y * S - 0.4 * S), (x2, y2 - 0.4 * S)], fill=(168, 128, 86, 150),
+                   width=int(S * 0.5))                                # the light edge
+            for _k in range(rng.randint(1, 2)):          # a side twig or two
+                f = rng.uniform(0.3, 0.7)
+                bx, by = x * S + (x2 - x * S) * f, y * S + (y2 - y * S) * f
+                b_a = a + rng.choice((-1, 1)) * rng.uniform(0.5, 0.9)
+                bl = L * rng.uniform(0.25, 0.4)
+                d.line([(bx, by), (bx + math.cos(b_a) * bl, by + math.sin(b_a) * bl * 0.5)],
+                       fill=wood + (245,), width=int(S * 1.4))
+        # (the fallen leaves are a layer of their own: _leaf_layer, new each day)
+    elif kind == "snow":
+        # a low heap or two: a few overlapping mounds, lit from above,
+        # shaded blue-grey low down, a soft shadow at the foot
+        from PIL import ImageFilter as _F, ImageChops as _C
+        n_heaps = rng.choice((1, 1, 1, 2))
+        sizes = sorted((rng.uniform(8, 24) for _ in range(n_heaps)), reverse=True)
+        for wid_px in sizes:                     # big and small heaps
+            x, y = spot(top=0.40, bottom=0.88)
+            wid = wid_px * S
+            hgt = wid * rng.uniform(0.45, 0.60)
+            bumps = [(x * S, wid * 0.62, hgt)]   # the main mound
+            for _b in range(rng.randint(1, 3)):  # and smaller ones beside it
+                off = rng.uniform(0.18, 0.36) * wid * rng.choice((-1, 1))
+                bumps.append((x * S + off, wid * rng.uniform(0.35, 0.5),
+                              hgt * rng.uniform(0.45, 0.75)))
+            foot = y * S
+            # the shadow, a little to the right
+            sh = _PilImage.new("RGBA", im.size, (0, 0, 0, 0))
+            _D.Draw(sh).ellipse([x * S - wid * 0.50, foot - hgt * 0.10, x * S + wid * 0.70,
+                                 foot + hgt * 0.26], fill=(70, 92, 140, 80))
+            im.alpha_composite(sh.filter(_F.GaussianBlur(S * 0.8)))
+            body = _PilImage.new("L", im.size, 0)
+            bd = _D.Draw(body)
+            for bx, bw, bh in bumps:              # each mound a half-ellipse
+                bd.ellipse([bx - bw / 2, foot - bh, bx + bw / 2, foot + bh], fill=255)
+            bd.rectangle([0, foot, im.size[0], im.size[1]], fill=0)   # (flat foot)
+            shade = _PilImage.new("RGBA", im.size, (128, 148, 188, 255))
+            lit = _PilImage.new("RGBA", im.size, (0, 0, 0, 0))
+            ld = _D.Draw(lit)
+            for bx, bw, bh in bumps:              # the lit upper part, shifted up-left
+                ld.ellipse([bx - bw / 2 - S * 0.4, foot - bh - S * 0.4,
+                            bx + bw / 2 - bw * 0.18, foot + bh * 0.10],
+                           fill=(236, 242, 250, 255))
+            for bx, bw, bh in bumps:              # a bright rim on top
+                ld.ellipse([bx - bw * 0.30, foot - bh - S * 0.2,
+                            bx + bw * 0.12, foot - bh * 0.55], fill=(255, 255, 255, 235))
+            if tex is not None:
+                # made of the snow around it: its own texture, but lit
+                # brighter on top and bluer in the shade, the two blending
+                # softly, and a faint contour (the same texture alone would
+                # vanish into the snow)
+                tS = tex.convert("RGB").resize(im.size, _PilImage.NEAREST)
+                r_, g_, b_ = tS.split()
+                sh_t = _PilImage.merge("RGB", (r_.point(lambda v: int(v * 0.60)),
+                                               g_.point(lambda v: int(v * 0.67)),
+                                               b_.point(lambda v: int(v * 0.86))))
+                li_t = _PilImage.blend(tS, _PilImage.new("RGB", im.size, (250, 252, 255)), 0.40)
+                lit_mask = lit.getchannel("A").filter(_F.GaussianBlur(S * 0.9))
+                heap = _PilImage.composite(li_t, sh_t, lit_mask).convert("RGBA")
+                edge = _C.subtract(body, body.filter(_F.MinFilter(int(S * 1.5) | 1)))
+                heap.paste((112, 132, 178), mask=edge.point(lambda v: int(v * 0.55)))
+            else:
+                heap = _PilImage.alpha_composite(shade, lit)
+            # (a soft edge, the foot fading into the snow around it)
+            body = body.filter(_F.GaussianBlur(S * 0.5))
+            fade = _PilImage.new("L", im.size, 255)
+            _D.Draw(fade).rectangle([0, foot - hgt * 0.18, im.size[0], im.size[1]], fill=150)
+            fade = fade.filter(_F.GaussianBlur(hgt * 0.12))
+            heap.putalpha(_C.multiply(body, fade))
+            im.alpha_composite(heap)
+    lay = im.resize((W, H), _PilImage.LANCZOS)
+    if len(_DECOR_LAYERS) > 120:
+        _DECOR_LAYERS.clear()
+    _DECOR_LAYERS[key] = lay
+    _DECOR_FLOWERS[(kind, design)] = tuple(flowers)
+    return lay
+
+
+DECOR_PERIOD_DAYS = 4          # each plot's design changes every few days (staggered)
+BIRD_TRACKS = True              # bird footprints in fresh snow, across plots
+TRACK_VISITS_PER_DAY = (0, 1, 1, 2)   # birds come 0-2 times a day (1 on average), any hour
+TRACK_MAX_VISITS = 60           # (a safety cap: ~6 weeks without fresh snow)
+
+
+def sim_abs_day(app):
+    """The garden's calendar day as one running number (the date's ordinal):
+    it goes on from day to day and year to year (garden.day stays put)."""
+    g = getattr(app, "garden", None)
+    try:
+        import datetime as _dt
+        return _dt.date(int(g.year), int(g.month), int(g.day_of_month)).toordinal()
+    except Exception:
+        return int(getattr(g, "day", 0) or 0)
+
+
+def sim_abs_hour(app):
+    """The garden's hour as one running number (for the bird tracks)."""
+    g = getattr(app, "garden", None)
+    return sim_abs_day(app) * 24 + int(getattr(g, "clock_hour", 0) or 0) % 24
+
+
+@functools.lru_cache(maxsize=512)
+def _visit_hours(day):
+    """The hours the birds came on this calendar day: 0-2 visits, each at
+    a random hour, day or night (the same for this day every time)."""
+    import random as _r, zlib
+    rng = _r.Random(zlib.crc32(f"birdvisits{int(day)}".encode()))
+    return sorted(rng.sample(range(24), rng.choice(TRACK_VISITS_PER_DAY)))
+
+
+def track_epoch(app):
+    """The bird visits whose tracks lie in the snow now (a tuple of the
+    hours they came), or None: each visit leaves new trails in new places;
+    they all stay until it snows again (the app notes the last hour it
+    snowed, _last_snow_abs, also in the save); while it snows, none."""
+    g = getattr(app, "garden", None)
+    if "\u2744" in str(getattr(g, "weather", "") or ""):
+        return None                                  # snowing: covered
+    day = sim_abs_day(app)
+    now = sim_abs_hour(app)
+    last = getattr(app, "_last_snow_abs", None)
+    if last is None or last < 240000:                # (unknown, or an old-style count:
+        last = now                                   #  as if it had just snowed)
+        try:
+            app._last_snow_abs = now
+        except Exception:
+            pass
+    ck = (now, last)
+    if _EPOCH_MEMO.get("k") == ck:                   # (asked by every plot: once an hour)
+        return _EPOCH_MEMO["v"]
+    visits = []
+    d_ = day
+    while len(visits) < TRACK_MAX_VISITS and d_ > day - 40:
+        for h_ in reversed(_visit_hours(d_)):
+            t = d_ * 24 + h_
+            if t > now:
+                continue
+            if last is not None and t <= last:
+                break
+            visits.append(t)
+            if len(visits) >= TRACK_MAX_VISITS:
+                break
+        else:
+            d_ -= 1
+            continue
+        break
+    out = tuple(sorted(visits)) if visits else None
+    _EPOCH_MEMO["k"], _EPOCH_MEMO["v"] = ck, out
+    return out
+_EPOCH_MEMO = {}
+_TRACK_SETS = {}                # (plot, day, rows, cols, cell) -> footprints in the garden
+
+
+def _decor_design(idx, plot_idx, day):
+    """Which design (0 = none) lies on this plot today: each plot changes
+    every DECOR_PERIOD_DAYS days, all plots on different days."""
+    import zlib
+    off = zlib.crc32(f"o{plot_idx}:{idx}".encode()) % DECOR_PERIOD_DAYS
+    epoch = (int(day) + off) // DECOR_PERIOD_DAYS
+    h = zlib.crc32(f"d{plot_idx}:{idx}:{epoch}".encode())
+    return (0, 0, 0, 1, 2, 3, 4, 5, 6)[h % 9]
+
+
+_LEAF_LAYERS = {}
+
+
+LEAF_SHARE = 10                 # % of plots with fallen leaves at any time
+LEAF_PERIOD_HOURS = 5           # the wind brings and takes them this often
+
+
+def _leaf_variant(idx, plot_idx, hour):
+    """Which few fallen leaves lie on this plot now (0: none): about one
+    plot in ten; the wind brings and takes them every few hours, each
+    plot at its own time (`hour`: the garden's running hour)."""
+    import zlib
+    off = zlib.crc32(f"leafoff{plot_idx}:{idx}".encode()) % LEAF_PERIOD_HOURS
+    slot = (int(hour) + off) // LEAF_PERIOD_HOURS
+    h = zlib.crc32(f"leaves{plot_idx}:{idx}:{slot}".encode())
+    if h % 100 >= LEAF_SHARE:
+        return 0
+    return 1 + (h // 100) % 60
+
+
+def _leaf_layer(variant, size):
+    """1-3 fallen leaves, each its own kind, colour, place and angle (cached
+    per variant; 0: none)."""
+    if variant <= 0:
+        return None
+    key = (variant, size)
+    lay = _LEAF_LAYERS.get(key)
+    if lay is not None:
+        return lay
+    import random as _r
+    W, H = size
+    S = 4
+    rng = _r.Random(variant * 7919 + 17)
+    im = _PilImage.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    for _ in range(rng.choice((1, 1, 2, 2, 3))):
+        for _try in range(30):
+            x, y = rng.uniform(0.08, 0.92) * W, rng.uniform(0.18, 0.92) * H
+            if not (x > 0.70 * W and y > 0.72 * H) and not (x > 0.55 * W and y < 0.24 * H):
+                break
+        col = rng.choice([(206, 104, 34), (180, 62, 30), (218, 156, 44), (150, 52, 30),
+                          (196, 132, 40)])
+        leaf = _leaf_picture(rng, col, S, kind=rng.choice(
+            ("maple", "maple", "maple", "maple", "oak", "oak", "pointed")))
+        leaf = leaf.rotate(rng.uniform(0, 360), expand=True, resample=_PilImage.BICUBIC)
+        im.alpha_composite(leaf, (int(x * S - leaf.width / 2), int(y * S - leaf.height / 2)))
+    lay = im.resize(size, _PilImage.LANCZOS)
+    _LEAF_LAYERS[key] = lay
+    return lay
+
+
+_BATCH_BY_TILE = {}
+
+
+def _batch_prints(plot_idx, batch, rows, cols, cell):
+    """The trails one visit of birds left (seeded by the hour it came: no
+    two visits leave the same trails)."""
+    return _track_set(plot_idx, batch, rows, cols, cell)
+
+
+def _batch_by_tile(plot_idx, batch, rows, cols, cell):
+    """One visit's footprints sorted by the plot they fall on (cached):
+    {tile index: [(x, y, heading) in that plot's pixels]}."""
+    key = (plot_idx, batch, rows, cols, cell)
+    out = _BATCH_BY_TILE.get(key)
+    if out is not None:
+        return out
+    out = {}
+    m = 6
+    for x, y, h in _batch_prints(plot_idx, batch, rows, cols, cell):
+        c0, c1 = int((x - m) // cell), int((x + m) // cell)
+        r0, r1 = int((y - m) // cell), int((y + m) // cell)
+        for r in range(max(0, r0), min(rows - 1, r1) + 1):
+            for c in range(max(0, c0), min(cols - 1, c1) + 1):
+                out.setdefault(r * cols + c, []).append((x - c * cell, y - r * cell, h))
+    if len(_BATCH_BY_TILE) > 400:
+        _BATCH_BY_TILE.clear()
+    _BATCH_BY_TILE[key] = out
+    return out
+
+
+def _track_set(plot_idx, day, rows, cols, cell):
+    """One night's bird tracks in one plot's garden (cached): footprints
+    as (x, y, heading) in garden pixels — a walk or a hop that wanders
+    across the plots. `day`: which night (see track_epoch)."""
+    key = (plot_idx, day, rows, cols, cell)
+    ts = _TRACK_SETS.get(key)
+    if ts is not None:
+        return ts
+    import math, random as _r, zlib
+    rng = _r.Random(zlib.crc32(f"tracks{plot_idx}:{int(day)}".encode()))
+    GW, GH = cols * cell, rows * cell
+    prints = []
+    n = rng.choice((2, 3, 3, 4))
+    for t_i in range(n):
+        # spread over the whole garden: each trail starts in its own part of
+        # it (a grid of the garden, a random cell), some come in at an edge
+        gx, gy = rng.random(), rng.random()
+        part = (t_i + rng.randrange(4)) % 4
+        x = (gx * 0.5 + (0.5 if part % 2 else 0.0)) * GW
+        y = (gy * 0.5 + (0.5 if part // 2 else 0.0)) * GH
+        head = rng.uniform(0, 2 * math.pi)
+        if rng.random() < 0.3:                    # flew in: starts at an edge, heads inwards
+            edge = rng.randrange(4)
+            if edge == 0:
+                x, head = 0.0, rng.uniform(-0.8, 0.8)
+            elif edge == 1:
+                x, head = GW, math.pi + rng.uniform(-0.8, 0.8)
+            elif edge == 2:
+                y, head = 0.0, math.pi / 2 + rng.uniform(-0.8, 0.8)
+            else:
+                y, head = GH, -math.pi / 2 + rng.uniform(-0.8, 0.8)
+        hop = rng.random() < 0.4                  # sparrows hop, crows and doves walk
+        step = cell * (0.15 if hop else 0.10)
+        side = 1
+        for _k in range(rng.randint(20, 55)):
+            head += rng.gauss(0, 0.22)
+            if rng.random() < 0.05:
+                head += rng.uniform(-1.2, 1.2)    # a sudden turn: something to peck at
+            x += math.cos(head) * step
+            y += math.sin(head) * step
+            if not (-cell < x < GW + cell and -cell < y < GH + cell):
+                break
+            nx, ny = -math.sin(head), math.cos(head)
+            gap = cell * 0.035
+            if hop:                               # two feet side by side
+                prints.append((x + nx * gap, y + ny * gap, head))
+                prints.append((x - nx * gap, y - ny * gap, head))
+            else:                                 # left, right, left ...
+                prints.append((x + nx * gap * side, y + ny * gap * side, head))
+                side = -side
+    if len(_TRACK_SETS) > 64:
+        _TRACK_SETS.clear()
+    _TRACK_SETS[key] = prints
+    return prints
+
+
+_TRACK_ACC = {}                 # (plot, idx, rows, cols, size) -> (visits, layer or None)
+
+
+def _draw_prints(mine, size, cell):
+    """An RGBA layer with these footprints (plot pixels), or None."""
+    if not mine:
+        return None
+    import math
+    from PIL import ImageDraw as _D
+    S = 4
+    im = _PilImage.new("RGBA", (size[0] * S, size[1] * S), (0, 0, 0, 0))
+    d = _D.Draw(im)
+    col_ = (78, 98, 146, 235)                 # pressed snow, in its own shade
+    w = max(1, int(S * 0.85))
+    toe = cell * 0.068 * S
+    for x, y, h in mine:
+        X, Y = x * S, y * S
+        for da, ln in ((-0.6, 0.8), (0.0, 1.0), (0.6, 0.8)):      # three toes forward
+            d.line([(X, Y), (X + math.cos(h + da) * toe * ln, Y + math.sin(h + da) * toe * ln)],
+                   fill=col_, width=w)
+        d.line([(X, Y), (X - math.cos(h) * toe * 0.45, Y - math.sin(h) * toe * 0.45)],
+               fill=col_, width=w)                                # and one back
+    return im.resize(size, _PilImage.LANCZOS)
+
+
+def _track_layer(plot_idx, day, idx, row, col, rows, cols, size):
+    """The footprints of these visits (`day`: a tuple of visit hours, or one)
+    that fall on this plot: an RGBA layer, or None. Kept per plot and
+    built on: a new visit only draws its own trails on top of the last."""
+    visits = day if isinstance(day, tuple) else (day,)
+    cell = size[0]
+    akey = (plot_idx, idx, rows, cols, size)
+    old = _TRACK_ACC.get(akey)
+    if old is not None and old[0] == visits:
+        return old[1]
+    if old is not None and visits[:len(old[0])] == old[0]:
+        base, new_v = old[1], visits[len(old[0]):]          # only the new visits
+    else:
+        base, new_v = None, visits                          # (snowed since: anew)
+    mine = []
+    for v in new_v:
+        mine += _batch_by_tile(plot_idx, v, rows, cols, cell).get(idx, ())
+    add = _draw_prints(mine, size, cell)
+    if add is None:
+        lay = base
+    elif base is None:
+        lay = add
+    else:
+        lay = base.copy()
+        lay.alpha_composite(add)
+    ver = old[2] if (old is not None and lay is old[1] and len(old) > 2) else (akey, visits)
+    _TRACK_ACC[akey] = (visits, lay, ver)
+    return lay
+
+
+def _track_version(plot_idx, idx, rows, cols, size):
+    """A name for the tracks picture this plot shows now (it stays the same
+    while new visits leave nothing on this plot)."""
+    acc = _TRACK_ACC.get((plot_idx, idx, rows, cols, size))
+    return acc[2] if acc is not None and len(acc) > 2 and acc[1] is not None else None
+
+
+
+# ============================================================================
+# Drawn soil beds (DRAWN_SOIL): a plot with a plant shows its own grass
+# (the same as when empty, so the edges match the plots around it in every
+# season) with a dug bed drawn on it — each plot its own bed (shape,
+# moisture, clods, pebbles, straw). False: the old soil pictures
+# (icons/textures/soil_*.png) with their own grass round the soil.
+# ============================================================================
+DRAWN_SOIL = True
+SOIL_VARIANTS = 12
+_SOIL_PATCHES = {}
+_DRAWN_SOIL = {}
+
+
+def _soil_variant(idx, plot_idx):
+    return 1 + (idx * 37 + plot_idx * 101 + (idx // 7) * 5) % SOIL_VARIANTS
+
+
+_SOIL_PAL = {
+    "dark":  (108, 72, 40),
+    "mid":   (148, 104, 62),
+    "light": (176, 131, 81),
+    "hi":    (204, 162, 106),
+    "rim":   (82, 54, 29),
+    "stone": (138, 132, 122),
+    "stone_d": (96, 90, 82),
+    "straw": (196, 172, 104),
+}
+
+def _vnoise(rng, W, H, cell):
+    """Value noise 0..1 (bilinear), one octave."""
+    gw, gh = W // cell + 2, H // cell + 2
+    g = [[rng.random() for _ in range(gw)] for _ in range(gh)]
+    out = [[0.0] * W for _ in range(H)]
+    for y in range(H):
+        gy, fy = divmod(y / cell, 1)
+        gy = int(gy)
+        for x in range(W):
+            gx, fx = divmod(x / cell, 1)
+            gx = int(gx)
+            a = g[gy][gx] * (1 - fx) + g[gy][gx + 1] * fx
+            b = g[gy + 1][gx] * (1 - fx) + g[gy + 1][gx + 1] * fx
+            out[y][x] = a * (1 - fy) + b * fy
+    return out
+
+def _soil_patch_layer(variant, size=(85, 85)):
+    """A dug soil patch in pixel style (RGBA, transparent outside): an
+    uneven bed with a dark rim, clods with light tops and dark undersides,
+    furrows, a few pebbles and bits of straw, crumbs spilled onto the
+    grass. Each variant different (shape, moisture, clods, stones)."""
+    key = (variant, size)
+    lay = _SOIL_PATCHES.get(key)
+    if lay is not None:
+        return lay
+    import math
+    import random
+    W, H = size
+    rng = random.Random(variant * 92821 + 7)
+    im = _PilImage.new("RGBA", (W, H), (0, 0, 0, 0))
+    px = im.load()
+    cx = W / 2 + rng.uniform(-2.5, 2.5)
+    cy = H / 2 + rng.uniform(-1.5, 2.5)
+    hw = W * rng.uniform(0.29, 0.34)
+    hh = H * rng.uniform(0.37, 0.415)
+    rad = min(hw, hh) * rng.uniform(0.35, 0.7)
+    edge_n = _vnoise(rng, W, H, 6)
+    edge_n2 = _vnoise(rng, W, H, 3)
+    tone_n = _vnoise(rng, W, H, 7)
+    fine_n = _vnoise(rng, W, H, 2)
+    moist = rng.uniform(-0.12, 0.14)        # darker (wetter) or drier bed
+    furrow_k = rng.uniform(0.0, 1.0)        # how plain the furrows are
+    fy0 = rng.uniform(0, 6.28)
+    inside = [[False] * W for _ in range(H)]
+    # -- the bed's outline: a rounded rectangle, its edge wobbling
+    for y in range(H):
+        for x in range(W):
+            dx = max(0.0, abs(x + 0.5 - cx) - (hw - rad))
+            dy = max(0.0, abs(y + 0.5 - cy) - (hh - rad))
+            dist = math.hypot(dx, dy) - rad
+            dist += (edge_n[y][x] - 0.5) * 4.5 + (edge_n2[y][x] - 0.5) * 2.2
+            inside[y][x] = dist < 0
+    def lerp(a, b, t):
+        return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+    for y in range(H):
+        for x in range(W):
+            if not inside[y][x]:
+                continue
+            t = tone_n[y][x] * 0.45 + fine_n[y][x] * 0.55 - moist + (rng.random() - 0.5) * 0.12
+            # furrows: rows a little darker, gently wavy
+            fr = math.sin((y + 1.5 * math.sin(x * 0.18 + fy0)) * 0.9 + fy0)
+            t -= 0.10 * furrow_k * max(0.0, fr)
+            if t < 0.30:
+                c = _SOIL_PAL["dark"]
+            elif t < 0.52:
+                c = _SOIL_PAL["mid"]
+            elif t < 0.72:
+                c = _SOIL_PAL["light"]
+            else:
+                c = _SOIL_PAL["mid"] if rng.random() < 0.5 else _SOIL_PAL["light"]
+            px[x, y] = c + (255,)
+    # -- clods: small uneven lumps, each its own shape and shade (a little
+    # lighter on top, a soft shadow below and to the right), some of them
+    # darker moist clumps — scattered unevenly, more in some places
+    shapes = (((0, 0),), ((0, 0), (1, 0)), ((0, 0), (1, 1)), ((0, 0), (0, 1)),
+              ((0, 0), (1, 0), (0, 1)), ((0, 0), (1, 0), (1, 1)),
+              ((1, 0), (0, 1), (1, 1)), ((0, 0), (1, 0), (2, 1)),
+              ((0, 0), (1, 0), (0, 1), (1, 1)))
+
+    def _mix(a, b, t):
+        return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+    clump_n = _vnoise(rng, W, H, 5)              # (where the clods gather)
+    n_clods = int(rng.uniform(16, 32))
+    for _ in range(n_clods * 6):
+        if n_clods <= 0:
+            break
+        x, y = rng.randrange(W), rng.randrange(H)
+        if not inside[y][x] or rng.random() > clump_n[y][x] * 1.3:
+            continue
+        shp = rng.choice(shapes)
+        if not all(0 <= x + dx < W - 1 and 0 <= y + dy < H - 1 and inside[y + dy][x + dx]
+                   for dx, dy in shp):
+            continue
+        moist = rng.random() < 0.3
+        if moist:
+            top = _mix(_SOIL_PAL["dark"], _SOIL_PAL["mid"], rng.uniform(0.0, 0.4))
+        else:
+            top = _mix(_SOIL_PAL["light"], _SOIL_PAL["hi"], rng.uniform(0.0, 0.75))
+        cells = set(shp)
+        for dx, dy in shp:
+            old = px[x + dx, y + dy][:3]
+            px[x + dx, y + dy] = _mix(old, top, rng.uniform(0.55, 0.95)) + (255,)
+        if not moist:
+            for dx, dy in shp:
+                for sx, sy in ((dx, dy + 1), (dx + 1, dy + 1)):
+                    if (sx, sy) in cells or not inside[y + sy][x + sx] or rng.random() < 0.35:
+                        continue
+                    old = px[x + sx, y + sy][:3]
+                    px[x + sx, y + sy] = _mix(old, _SOIL_PAL["dark"], rng.uniform(0.35, 0.7)) + (255,)
+        n_clods -= 1
+    # -- pebbles and straw
+    for _ in range(rng.randint(1, 5)):
+        x, y = rng.randrange(W), rng.randrange(H)
+        if inside[y][x] and x + 1 < W and y + 1 < H and inside[y + 1][x + 1]:
+            px[x, y] = _SOIL_PAL["stone"] + (255,)
+            px[x + 1, y] = _SOIL_PAL["stone"] + (255,) if rng.random() < 0.6 else px[x + 1, y]
+            px[x, y + 1] = _SOIL_PAL["stone_d"] + (255,)
+    for _ in range(rng.randint(0, 3)):
+        x, y = rng.randrange(W), rng.randrange(H)
+        dx_ = rng.choice((1, 1, -1))
+        for k in range(rng.randint(2, 4)):
+            xx, yy = x + k * dx_, y + (k // 2)
+            if 0 <= xx < W and 0 <= yy < H and inside[yy][xx]:
+                px[xx, yy] = _SOIL_PAL["straw"] + (255,)
+    # -- the rim: the bed's outermost pixels darker (a little dug in)
+    for y in range(H):
+        for x in range(W):
+            if not inside[y][x]:
+                continue
+            border = any(not (0 <= x + ex < W and 0 <= y + ey < H and inside[y + ey][x + ex])
+                         for ex, ey in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+            far = y > 0 and not inside[y - 1][x]
+            if far:
+                px[x, y] = _SOIL_PAL["rim"] + (255,)        # the far edge in shadow
+                if y + 1 < H and inside[y + 1][x]:
+                    px[x, y + 1] = _SOIL_PAL["dark"] + (255,)
+            elif border:
+                px[x, y] = _SOIL_PAL["dark"] + (255,)
+    # -- crumbs spilled onto the grass, near the bed
+    for _ in range(rng.randint(6, 16)):
+        x, y = rng.randrange(W), rng.randrange(H)
+        if inside[y][x]:
+            continue
+        near = any(0 <= x + ex < W and 0 <= y + ey < H and inside[y + ey][x + ex]
+                   for ex in (-2, -1, 0, 1, 2) for ey in (-2, -1, 0, 1, 2))
+        if near:
+            px[x, y] = (_SOIL_PAL["mid"] if rng.random() < 0.6 else _SOIL_PAL["dark"]) + (255,)
+    # a touch of softness (the pixels' edges a little less hard)
+    try:
+        from PIL import ImageFilter as _F
+        soft = im.filter(_F.GaussianBlur(0.45))
+        im = _PilImage.blend(im, soft, 0.55)
+    except Exception:
+        pass
+    _SOIL_PATCHES[key] = im
+    return im
+
+
+def soil_wet_from_water(percent):
+    """How wet a bed looks (0 … 3) from its plant's soil moisture (the water
+    bar): dry or slightly moist 0, evenly moist 1, soggy 2, waterlogged 3."""
+    try:
+        p = float(percent or 0)
+    except Exception:
+        return 0
+    return 0 if p <= 50 else (1 if p <= 75 else (2 if p <= 90 else 3))
+
+
+def _wet_soil_layer(lay, wet):
+    """The bed after rain (wet 1 … 3): darker and a little richer in
+    colour, its light clod tops dulled — moist earth."""
+    try:
+        from PIL import ImageEnhance as _E
+        a = lay.getchannel("A")
+        rgb = lay.convert("RGB")
+        rgb = _E.Color(rgb).enhance(1.0 + 0.08 * wet)
+        rgb = _E.Contrast(rgb).enhance(1.0 - 0.07 * wet)
+        rgb = _E.Brightness(rgb).enhance(1.0 - 0.07 * wet)
+        out = rgb.convert("RGBA")
+        out.putalpha(a)
+        return out
+    except Exception:
+        return lay
+
+
+def clear_texture_caches():
+    """The ground textures were made anew (Background Texture Blur — it
+    softens only the grass; the soil and the drawn beds stay sharp): every
+    picture made from them is dropped, so the plots are made from the new
+    ones."""
+    for c in (_DRAWN_SOIL, _DECOR_LAYERS, _DECOR_TONE, _PERSONAL_PIL, _PUD_SRC):
+        try:
+            c.clear()
+        except Exception:
+            pass
+
+
+def _drawn_soil_image(pil_imgs, season, gvi, bucket, svar, wet=0):
+    """The plot's grass (season, its grass variant, light step) with its dug
+    bed on it, toned like the grass (cached). Winter: the bed only faintly
+    (snow lies on it). wet: the earth darker and moister after rain."""
+    key = (season, gvi, bucket, svar, wet)
+    im = _DRAWN_SOIL.get(key)
+    if im is not None:
+        return im
+    g = _find_base_image(pil_imgs, 'grass', season, gvi, bucket)
+    if g is None:
+        return None
+    gd = _find_base_image(pil_imgs, 'grass', season, gvi, 100) or g
+    lay = _soil_patch_layer(svar, g.size)
+    if wet:
+        lay = _wet_soil_layer(lay, wet)
+    if season == 'winter':
+        a = lay.getchannel("A").point(lambda v: int(v * 0.3))
+        lay = lay.copy()
+        lay.putalpha(a)
+    im = _with_layer(g, gd, lay, ('soil', season, gvi, bucket))
+    try:
+        if im.mode == "RGBA":
+            im = im.convert("RGB")
+    except Exception:
+        pass
+    _DRAWN_SOIL[key] = im
+    if len(_DRAWN_SOIL) > 1500:
+        for k in list(_DRAWN_SOIL)[:300]:
+            _DRAWN_SOIL.pop(k, None)
+    return im
+
+# ============================================================================
+# Rain and snowfall on the ground (cheap: baked into the plot pictures, which
+# only change when the wetness or the snowfall changes — about once per game
+# hour at most, never per frame)
+# ============================================================================
+_FLAKE_LAYERS = {}
+# puddle plots: their picture before the puddle, to draw its shimmer from
+_PUD_SRC = _collections.OrderedDict()
+
+
+def wet_bucket(level):
+    """0 (dry) … 3 (soaked) from the garden's wetness (0 … 1)."""
+    v = float(level or 0.0)
+    return 0 if v < 0.15 else (1 if v < 0.45 else (2 if v < 0.75 else 3))
+
+
+def _wet_img(img, wet):
+    """The ground after rain: darker and a little deeper in colour, the
+    wetter the more (wet 1 … 3)."""
+    try:
+        from PIL import ImageEnhance as _E
+        out = img.convert("RGB")
+        out = _E.Color(out).enhance(1.0 - 0.03 * wet)
+        out = _E.Brightness(out).enhance(1.0 - 0.08 * wet)
+        return _E.Contrast(out).enhance(1.0 + 0.05 * wet)
+    except Exception:
+        return img
+
+
+def _puddle_spot(idx, plot_idx):
+    """Where this plot's puddle lies after rain, or None (about one plot in
+    fourteen has a hollow where the water gathers)."""
+    import random as _r
+    rng = _r.Random(idx * 7907 + plot_idx * 104729 + 3)
+    if rng.random() >= 0.07:
+        return None
+    return rng.randint(1, 10 ** 6)
+
+
+def _with_puddle(img, day_img, seed, level, phase=0):
+    """A wet spot in the plot's own picture after rain: the grass in a
+    hollow soaked — darker, a little cooler, its own texture still showing
+    through — fading out over a ragged, pixel-dithered edge; when it is
+    very wet (level 3) a thin film of standing water in the middle, only
+    a faint grey-blue sheen over the grass, with a few tiny glints of sky
+    (they shimmer: phase 0, 1, 2, see TileCanvas.show_puddle_phase). No
+    rim, no open water — a soaked patch, not a pond. Toned to the light
+    of the hour like the rest of the picture."""
+    import math
+    import random
+    from PIL import ImageDraw as _D, ImageFilter as _F, ImageStat as _St
+    base = img.convert("RGB")
+    try:
+        import numpy as _np
+    except Exception:
+        return base                     # (no numpy: no wet spots)
+    W, H = base.size
+    rng = random.Random(seed)
+    R = (0.15 if level <= 2 else 0.20) * min(W, H) * rng.uniform(0.85, 1.15)
+    cx = rng.uniform(max(0.30 * W, 1.6 * R), min(0.70 * W, W - 1.6 * R))
+    cy = rng.uniform(max(0.40 * H, 1.0 * R), min(0.72 * H, H - 1.0 * R))
+    # -- the shape: two or three overlapping lumpy blobs, flattened
+    m = _PilImage.new("L", (W, H), 0)
+    d = _D.Draw(m)
+    for j in range(rng.choice((2, 2, 3))):
+        ox, oy = (0.0, 0.0) if j == 0 else (rng.uniform(-0.7, 0.7) * R, rng.uniform(-0.2, 0.2) * R)
+        rx = R * (rng.uniform(0.95, 1.15) if j == 0 else rng.uniform(0.5, 0.75))
+        ry = rx * rng.uniform(0.45, 0.6)
+        ph = [rng.uniform(0, 6.28) for _ in range(3)]
+        pts = []
+        for i in range(32):
+            t = 2 * math.pi * i / 32
+            k = 1 + 0.14 * math.sin(2 * t + ph[0]) + 0.09 * math.sin(3 * t + ph[1]) + 0.07 * math.sin(6 * t + ph[2])
+            pts.append((cx + ox + math.cos(t) * rx * k, cy + oy + math.sin(t) * ry * k))
+        d.polygon(pts, fill=255)
+    soft = _np.asarray(m.filter(_F.GaussianBlur(max(1.0, R * 0.32))), dtype=_np.float32) / 255.0
+    if not soft.any():
+        return base
+    # pixel-art edge: the soaked part fades out in dithered steps, so its
+    # rim is ragged pixels among the grass rather than a smooth smudge
+    noise = _np.random.RandomState(seed % (2 ** 31)).rand(H, W).astype(_np.float32)
+    w = _np.clip(soft * 1.35 - 0.12, 0.0, 1.0)
+    w = _np.where(w > noise * 0.9, _np.maximum(w, 0.55), w * 0.25)
+    w = _np.round(w * 3.0) / 3.0                       # three strengths: pixel steps
+    arr = _np.asarray(base, dtype=_np.float32)
+    lum = arr.mean(axis=2)
+    # -- soaked grass: darker and a touch cooler / richer, texture kept
+    soak = 0.30 + 0.08 * min(level, 3)
+    dark = arr * _np.array([1.0 - soak * 1.15, 1.0 - soak * 0.95, 1.0 - soak * 0.75], _np.float32)
+    out = arr * (1.0 - w[..., None]) + dark * w[..., None]
+    # -- the light of the hour (for the sky's colours below)
+    try:
+        f = (_St.Stat(base.convert("L")).mean[0] + 1) / (_St.Stat(day_img.convert("L")).mean[0] + 1)
+    except Exception:
+        f = 1.0
+    f = max(0.25, min(1.1, f))
+    if level >= 3:
+        # a thin film of standing water in the middle: a faint sheen, the
+        # grass still visible beneath (brighter blades poke through)
+        # (dithered and broken by the blades: no smooth pond-like oval)
+        cw = _np.clip((soft - 0.6) / 0.3, 0.0, 1.0)
+        noise2 = _np.random.RandomState((seed * 7 + 1) % (2 ** 31)).rand(H, W).astype(_np.float32)
+        cw = _np.where(cw > noise2 * 0.85, cw, 0.0)
+        blade = _np.where(lum < 125, 1.0, 0.35).astype(_np.float32)
+        a = (0.30 * cw * blade)[..., None]
+        core = (cw > 0.5) & (lum < 125)
+        sheen = _np.array([118, 138, 156], _np.float32) * f
+        out = out * (1.0 - a) + sheen * a
+        # tiny glints of sky: single pixels / short dashes in the film,
+        # a few of them moving a pixel between the shimmer steps
+        ys, xs = _np.nonzero(core)
+        if len(ys):
+            glint = _np.array([196, 210, 224], _np.float32) * f
+            n = max(2, int(R / 3))
+            for j in range(n):
+                i = rng.randrange(len(ys))
+                y, x = int(ys[i]), int(xs[i])
+                st = (phase + j) % 3
+                x += (0, 1, -1)[st]
+                L = 1 if (st == 2 or rng.random() < 0.5) else 2
+                for k in range(L):
+                    xx = x + k
+                    if 0 <= xx < W and core[y, xx]:
+                        out[y, xx] = out[y, xx] * 0.35 + glint * 0.65
+    return _PilImage.fromarray(_np.clip(out, 0, 255).astype(_np.uint8), "RGB")
+
+
+def _flake_layer(variant, size):
+    """Falling snow on the plot: small soft flakes (shared by all plots of
+    the same variant, 1 … 3)."""
+    key = (variant, size)
+    lay = _FLAKE_LAYERS.get(key)
+    if lay is not None:
+        return lay
+    import random as _r
+    from PIL import ImageDraw as _D, ImageFilter as _F
+    W, H = size
+    S = 3
+    rng = _r.Random(variant * 4447 + 11)
+    im = _PilImage.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    d = _D.Draw(im)
+    n = int(W * H / 230)
+    for _ in range(n):
+        x, y = rng.uniform(0, W) * S, rng.uniform(0, H) * S
+        r = rng.choice((1.2, 1.4, 1.7, 2.1)) * S
+        d.ellipse((x - r + S * 0.6, y - r + S * 0.6, x + r + S * 0.6, y + r + S * 0.6),
+                  fill=(120, 136, 160, 70))                      # (a faint shadow)
+        d.ellipse((x - r, y - r, x + r, y + r), fill=(250, 252, 255, rng.randint(190, 245)))
+    im = im.filter(_F.GaussianBlur(S * 0.35))
+    lay = im.resize(size, _PilImage.LANCZOS)
+    _FLAKE_LAYERS[key] = lay
+    return lay
+
+
+def _with_layer(img, day_img, lay, tone_key, neutral=False):
+    """`img` with an extra layer drawn in daylight colours, toned like it.
+    neutral: only darker with the light, in its own colours (the bird
+    tracks: toned like the snow they turned blue at night)."""
+    try:
+        if neutral and day_img is not img:
+            from PIL import ImageStat as _St
+            k = (_St.Stat(img.convert("L")).mean[0] + 1.0) / (_St.Stat(day_img.convert("L")).mean[0] + 1.0)
+            k = max(0.2, min(1.0, k))
+            r, g, b, a = lay.split()
+            lut = [int(x * k) for x in range(256)]
+            lay = _PilImage.merge("RGBA", (r.point(lut), g.point(lut), b.point(lut), a))
+        elif day_img is not img:
+            tone = _decor_tone(day_img, img, tone_key)
+            r, g, b, a = lay.split()
+            ch = [band.point([max(0, min(255, int(x * gain + off))) for x in range(256)])
+                  for band, (gain, off) in zip((r, g, b), tone)]
+            lay = _PilImage.merge("RGBA", (ch[0], ch[1], ch[2], a))
+        out = img.convert("RGBA")
+        out.alpha_composite(lay)
+        return out
+    except Exception:
+        return img
+
+
+def _decor_tone(day_img, now_img, key):
+    """How the light of the hour changes colours: per channel gain and
+    offset, from the grass in daylight to the grass now (cached)."""
+    t = _DECOR_TONE.get(key)
+    if t is not None:
+        return t
+    from PIL import ImageStat as _S
+    a = _S.Stat(day_img.convert("RGB"))
+    b = _S.Stat(now_img.convert("RGB"))
+    t = []
+    for c in range(3):
+        g = (b.stddev[c] / a.stddev[c]) if a.stddev[c] > 1e-3 else 1.0
+        t.append((g, b.mean[c] - a.mean[c] * g))
+    if len(_DECOR_TONE) > 4000:
+        _DECOR_TONE.clear()
+    _DECOR_TONE[key] = t
+    return t
+
+
+def _with_decor(img, day_img, kind, design, tone_key):
+    """`img` (the grass now) with the design on it, toned like the grass."""
+    try:
+        size = img.size
+        sm = day_img.convert("RGB").resize((1, 1), _PilImage.BOX).getpixel((0, 0))
+        grass_rgb = tuple(int(v) // 8 * 8 for v in sm)        # (a few layers, not one per shade)
+        lay = _decor_layer(kind, design, size, grass_rgb,
+                           tex=(day_img if kind in ("snow", "spring", "summer", "autumn") else None))
+        if day_img is not img:
+            tone = _decor_tone(day_img, img, tone_key)
+            r, g, b, a = lay.split()
+            ch = []
+            for band, (gain, off) in zip((r, g, b), tone):
+                ch.append(band.point([max(0, min(255, int(x * gain + off))) for x in range(256)]))
+            lay = _PilImage.merge("RGBA", (ch[0], ch[1], ch[2], a))
+        out = img.convert("RGBA")
+        out.alpha_composite(lay)
+        return out
+    except Exception:
+        return img
 
 
 # ============================================================================
@@ -216,6 +1438,203 @@ _STATIC_TAGS = frozenset({"plant_img", "badge_group", "p_badge", "e_badge",
                           "health_items", "tile_label", "bg"})
 
 
+
+# --------------------------------------------------------------------------
+# Snow on the beehive and the weather station: lies on their upward-facing,
+# gently sloped surfaces while the garden is snowed over (and stays with it)
+# --------------------------------------------------------------------------
+_SNOWY_OBJ = {}
+
+
+def special_snow_level(cover):
+    """0 (none), 1 (a thin layer), 2 (deep) from a plot's snow cover."""
+    v = snow_visual(float(cover or 0.0))
+    return 0 if v < 0.2 else (1 if v < 0.6 else 2)
+
+
+def special_snow_light(bucket):
+    """The light on the snow, in steps of 10 (0 night … 100 full day)."""
+    try:
+        return max(0, min(100, int(round(float(bucket) / 10.0)) * 10))
+    except Exception:
+        return 100
+
+
+_LIT_LUT = {}
+
+
+def lit_object_pil(pil, light):
+    """The picture in the light of the hour (0 night … 100 day): darker
+    toward night, with a cool cast — as much as the garden around it (about
+    two thirds of daylight at full night)."""
+    if light >= 100:
+        return pil
+    f = 0.67 + 0.33 * max(0.0, min(1.0, light / 100.0))
+    n_ = 1.0 - max(0.0, min(1.0, light / 100.0))
+    lut = _LIT_LUT.get(light)
+    if lut is None:
+        gains = (f * (1 - 0.07 * n_), f * (1 - 0.03 * n_), f * (1 + 0.05 * n_))
+        lut = _LIT_LUT[light] = sum(([max(0, min(255, int(v * k))) for v in range(256)]
+                                     for k in gains), []) + list(range(256))
+    return pil.convert("RGBA").point(lut)
+
+
+PLANT_NIGHT = True      # plants darken with the light of the hour (off in performance mode)
+_LIT_KEEP = 6           # pictures per plot with their other-light copies (rest + sway frames)
+_LIT_LEVELS = 3         # copies kept per picture (dusk, night, the next step)
+import weakref as _weakref
+# The PIL picture behind a plant PhotoImage, and the light it was made in
+# (registered where the game makes one: a new picture at night is made
+# straight in the night's light, and no picture is copied back out of Tk).
+PHOTO_PIL = _weakref.WeakKeyDictionary()
+PHOTO_LIGHT = _weakref.WeakKeyDictionary()
+_DAY_PHOTO = _weakref.WeakKeyDictionary()
+
+
+def register_photo(photo, pil, light=100):
+    try:
+        PHOTO_PIL[photo] = pil
+        if light < 100:
+            PHOTO_LIGHT[photo] = light
+    except Exception:
+        pass
+    return photo
+
+
+def plant_light_level(bucket, fast=False):
+    """The light a plant is shown in for the garden's light step `bucket`
+    (0 night … 100 day), in steps of 10. At the fastest speeds only day
+    and night (the plants keep their daylight through the short twilight)."""
+    lt = special_snow_light(bucket)
+    if fast:
+        return 0 if lt < 50 else 100
+    return lt
+
+
+def day_photo(photo):
+    """The plant picture in daylight (for the side panel, the Inspect
+    window …) even if it was made in the night's light."""
+    if photo is None or PHOTO_LIGHT.get(photo, 100) >= 100:
+        return photo
+    ph = _DAY_PHOTO.get(photo)
+    if ph is None:
+        pil = PHOTO_PIL.get(photo)
+        if pil is None:
+            return photo
+        ph = _DAY_PHOTO[photo] = _PilImageTk.PhotoImage(pil)
+    return ph
+
+
+def snowy_object_pil(pil, level, rails=False, light=100):
+    """The object with soft snow lying on it: a rounded, cushion-like layer
+    on its upward-facing surfaces (thinner on the slopes, rounded over the
+    corners), only where the sky is open above; deep snow (level 3) covers
+    the whole top face. light (0 night … 100 day): the snow darkens toward a
+    cool blue-grey at night, like the snow on the ground. rails: the weather
+    station's wooden handrails get a
+    line of snow too. level 1..3. The picture grows by a transparent margin
+    on every side (the snow may rise above the roof): its centre stays."""
+    import math
+    from PIL import Image, ImageFilter, ImageChops, ImageDraw
+    src = pil.convert("RGBA")
+    W0, H0 = src.size
+    base = min(W0, H0)
+    level = 1 if level <= 1 else 2
+    t = {1: base * 0.05, 2: base * 0.12}[level]
+    P = int(math.ceil(t * 1.5)) + 3
+    im = Image.new("RGBA", (W0 + 2 * P, H0 + 2 * P), (0, 0, 0, 0))
+    im.paste(src, (P, P))
+    W, H = im.size
+    A = im.getchannel("A").load()
+    px = im.load()
+    solid = lambda x, y: 0 <= x < W and 0 <= y < H and A[x, y] > 120
+    lum = lambda x, y: 0.3 * px[x, y][0] + 0.59 * px[x, y][1] + 0.11 * px[x, y][2]
+    # the open-sky surface: the topmost solid pixel of each column
+    top = {}
+    for x in range(W):
+        for y in range(H):
+            if solid(x, y):
+                top[x] = y
+                break
+    # drawn 4x larger, then reduced: soft, rounded edges
+    K = 4
+    m = Image.new("L", (W * K, H * K), 0)
+    d = ImageDraw.Draw(m)
+    xs = sorted(top)
+    for x in xs:
+        y = top[x]
+        nb = [top[x2] for x2 in (x - 2, x + 2) if x2 in top]
+        slope = max([abs(v - y) for v in nb] or [9]) / 2.0
+        if slope > 4:
+            continue                                  # a vertical edge
+        w_ = 1.0 if slope <= 1.0 else max(0.35, 1.0 - (slope - 1.0) * 0.22)
+        # (the very ends of a roof: the snow rounds off over the corner)
+        edge_ = min(x - xs[0], xs[-1] - x)
+        if edge_ < 3:
+            w_ *= 0.55 + 0.15 * edge_
+        r = t * w_ * (0.9 + 0.1 * math.sin(x * 0.7))
+        cy = y - r * 0.25
+        d.ellipse(((x + 0.5 - r) * K, (cy - r * 0.75) * K, (x + 0.5 + r) * K,
+                   (cy + r * 0.75) * K), fill=255)
+    # the whole top face lies under the snow (thin or deep): the light
+    # surface reached from the top, up to its outline — and whatever sits
+    # on it (the hive's dark handle): each row filled from its first to its
+    # last snowy pixel
+    limit = min(top.values() or [0]) + int(H0 * (0.42 if H0 <= W0 * 1.3 else 0.22))
+    seen, todo, face = set(), [(x, top[x] + 1) for x in xs], {}
+    while todo:
+        x, y = todo.pop()
+        if (x, y) in seen or not (0 <= x < W and 0 <= y < H) or y > limit:
+            continue
+        seen.add((x, y))
+        if not solid(x, y) or lum(x, y) < 150:
+            continue
+        face.setdefault(y, []).append(x)
+        todo += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    for x in xs:                                   # (the top rim itself)
+        face.setdefault(top[x], []).append(x)
+    for y, row in face.items():
+        x0, x1 = min(row), max(row)
+        for x in range(x0, x1 + 1):
+            if solid(x, y):
+                d.rectangle((x * K, y * K, (x + 1) * K, (y + 1) * K), fill=255)
+    if rails:
+        def wood(x, y):
+            if not solid(x, y):
+                return False
+            r_, g_, b_ = px[x, y][:3]
+            return r_ > 140 and 80 <= g_ <= 175 and b_ < 110 and r_ - b_ > 70
+        rr = {1: 0.55, 2: 0.9}[level]
+        for x in range(W):
+            for y in range(1, H):
+                if wood(x, y) and not wood(x, y - 1):
+                    # on the rail's upper side, the wood still showing below
+                    d.ellipse(((x + 0.5 - rr) * K, (y - 1.0 - rr) * K, (x + 0.5 + rr) * K,
+                               (y - 1.0 + rr * 0.8) * K), fill=255)
+    m = m.filter(ImageFilter.GaussianBlur(K * 0.6))
+    snow = m.resize((W, H), Image.LANCZOS)
+    snow = snow.point(lambda v: 0 if v < 18 else min(255, int(v * 1.25)))
+    # soft shading: a cool blue toward the snow's lower rim, a faint grey
+    # rim outside it (no hard outline)
+    shifted = Image.new("L", (W, H), 0)
+    shifted.paste(snow.crop((0, 2, W, H)), (0, 0))
+    rim = ImageChops.subtract(snow, shifted).filter(ImageFilter.GaussianBlur(0.7))
+    halo = ImageChops.subtract(snow.filter(ImageFilter.GaussianBlur(1.1)), snow)
+    halo = halo.point(lambda v: min(255, int(v * 1.6)))
+    # night: darker, as much as the snow on the ground (about two thirds of
+    # its daylight at full night, as the garden's own light does)
+    f = 0.67 + 0.33 * max(0.0, min(1.0, light / 100.0))
+    n_ = 1.0 - max(0.0, min(1.0, light / 100.0))           # (a cool cast at night)
+    tint = lambda r_, g_, b_: (int(r_ * f * (1 - 0.07 * n_)), int(g_ * f * (1 - 0.03 * n_)),
+                               int(min(255, b_ * f * (1 + 0.05 * n_))))
+    out = im.copy()
+    for (r_, g_, b_), a_ in ((tint(120, 132, 155), halo), (tint(251, 253, 255), snow),
+                             (tint(200, 212, 232), rim.point(lambda v: int(v * 0.8)))):
+        out.alpha_composite(Image.merge("RGBA", (
+            Image.new("L", (W, H), r_), Image.new("L", (W, H), g_),
+            Image.new("L", (W, H), b_), a_)))
+    return out
+
 class TileCanvas(tk.Canvas):
     # (every new item may sit above the ones that must stay on top:
     # see _stack_raise)
@@ -245,6 +1664,24 @@ class TileCanvas(tk.Canvas):
     - Plant ID or status label
     """
     
+    # A selected plot always shows its plant's number (not only on hover):
+    # setting .selected (done in many places) updates the label at once.
+    @property
+    def selected(self):
+        return self.__dict__.get("_selected", False)
+
+    @selected.setter
+    def selected(self, value):
+        value = bool(value)
+        if value == self.__dict__.get("_selected"):
+            return
+        self.__dict__["_selected"] = value
+        if "label_item" in self.__dict__:
+            try:
+                self._sync_label_visibility()     # (positions its background too)
+            except Exception:
+                pass
+
     def __init__(self, parent, idx, app, soil_color, plant: Plant, configs,
                  selected: bool = False, locked: bool = False, season_override=None):
         """
@@ -531,19 +1968,18 @@ class TileCanvas(tk.Canvas):
         )
     
     def _place_plant_icon(self):
-        """Drawn ("Grown") plants stand on the health bar / hearts: their
+        """Drawn ("Grown") plants stand just above the health hearts: their
         picture is anchored at the bottom, so tall plants never grow out of
-        the top of the plot. Classic pictures keep their centred spot."""
+        the top of the plot. The same spot with the health bar — the plant
+        never moves when the display is switched. Classic pictures keep
+        their centred spot."""
         try:
             key = getattr(self.plant, "_icon_key", None) if self.plant is not None else None
             grown = isinstance(key, tuple) and bool(key) and key[0] == "grown"
             x0, y0 = self._icon_default_xy
             if grown:
-                hearts = bool(getattr(self.app, "_health_hearts_enabled", False))
-                top = getattr(self, "_hearts_top_y", None) if hearts else None
+                top = getattr(self, "_hearts_top_y", None)
                 base_y = (top if top is not None else self.hb_y_start) + 3
-                if hearts and top is not None:
-                    base_y = top + 3
                 self.itemconfig(self.img_item, anchor="s")
                 self.coords(self.img_item, x0, base_y)
                 ph = self._icon_height()
@@ -579,44 +2015,25 @@ class TileCanvas(tk.Canvas):
         except Exception:
             return 64
 
-    # Snow lying ON a sown seed / young seedling (drawn above its picture):
-    # the seed is under the snow, a seedling pokes out of it.
-    _SNOW_TOP_CACHE = {}
-
-    def _snow_top_photo(self, w, h, level):
-        key = (w, h, level)
-        ph = self._SNOW_TOP_CACHE.get(key)
-        if ph is not None or not _PIL_AVAILABLE:
-            return ph
-        try:
-            import random as _r
-            from PIL import ImageDraw as _D, ImageFilter as _F
-            S = 3
-            # transparent snow colour (not black): no dark fringe when blurred
-            im = _PilImage.new("RGBA", (w * S, h * S), (238, 243, 249, 0))
-            d = _D.Draw(im)
-            a = int(245 * min(1.0, 0.35 + level / 7.0))
-            rng = _r.Random(w * 31 + h)
-            # a low drift: a few overlapping soft mounds
-            for i in range(7):
-                cx = rng.uniform(0.15, 0.85) * w * S
-                rx = rng.uniform(0.18, 0.34) * w * S
-                ry = rng.uniform(0.45, 0.8) * h * S
-                d.ellipse((cx - rx, h * S - ry, cx + rx, h * S + ry * 0.6),
-                          fill=(238, 243, 249, a))
-            im = im.filter(_F.GaussianBlur(S * 1.2)).resize((w, h), _PilImage.LANCZOS)
-            ph = _PilImageTk.PhotoImage(im)
-        except Exception:
-            ph = None
-        self._SNOW_TOP_CACHE[key] = ph
-        return ph
+    def apply_snow_state(self):
+        """After quiet snow changes (Fast Forward): the snow over a sown
+        seed and on the hive / station (the ground is repainted by the
+        light pass that calls this)."""
+        self.__dict__.pop("_snow_dirty", None)
+        self._update_snow_top()
+        if getattr(self, "special_object", None):
+            try:
+                if special_snow_level(self.snow_cover) != self.__dict__.get("_special_snow_lv"):
+                    self._render_special_object()
+            except Exception:
+                pass
 
     def _update_snow_top(self):
         """A sown seed (not yet come up) lies under the snow: its picture
         is hidden while the plot is snowed over."""
         try:
             p = self.plant
-            cover = float(getattr(self, "snow_cover", 0.0) or 0.0)
+            cover = snow_visual(float(getattr(self, "snow_cover", 0.0) or 0.0))
             stage = int(getattr(p, "stage", 0) or 0) if p is not None else 0
             hide = (p is not None and getattr(p, "alive", True) and stage <= 1
                     and cover > 0.15 and not getattr(self, "special_object", None))
@@ -856,6 +2273,7 @@ class TileCanvas(tk.Canvas):
                 try:
                     pil_img = _PilImage.open(path).convert("RGBA")
                     pil_img.thumbnail((target_w, target_h), _PilImage.LANCZOS)
+                    self._special_object_pil = pil_img
                     self._special_object_img = _PilImageTk.PhotoImage(pil_img)
                 except Exception:
                     self._special_object_img = None
@@ -886,9 +2304,9 @@ class TileCanvas(tk.Canvas):
         self.bind("<Double-Button-1>", 
                  lambda e: self.app._on_tile_double_click(e, self.idx))
 
-        # Allele reveal-on-hover — only shows once _genotype_revealed has
-        # been set (via the Genotype Viewer's own Reveal button on any
-        # plant; see GardenApp._format_plant_alleles_for_hover), and only
+        # Allele reveal-on-hover — only while the alleles are shown
+        # (»Show alleles« ticked in the TIE or the Genotype Viewer; see
+        # GardenApp._format_plant_alleles_for_hover), and only
         # for tiles that currently have a plant. Looks the plant up fresh
         # at hover time via self.app.tiles[self.idx] rather than caching
         # self.plant from __init__, since this tile's plant can change
@@ -1395,6 +2813,14 @@ class TileCanvas(tk.Canvas):
         self._update_selection_border()
 
         state = self._get_render_state()
+        if getattr(self, 'special_object', None):
+            # (the snow on a beehive / weather station is part of its look)
+            try:
+                if (special_snow_level(getattr(self, "snow_cover", 0.0))
+                        != self.__dict__.get("_special_snow_lv")):
+                    self._render_state = None
+            except Exception:
+                pass
         if state == self._render_state:
             return
         self._render_state = state
@@ -1496,6 +2922,27 @@ class TileCanvas(tk.Canvas):
         except Exception:
             pass
         img = getattr(self, '_special_object_img', None)
+        # in the light of the hour (darker at night), and snowed over: the
+        # same picture with snow on it
+        lv = 0
+        try:
+            lv = special_snow_level(getattr(self, "snow_cover", 0.0))
+            pil = self.__dict__.get("_special_object_pil")
+            lt = special_snow_light(getattr(self, "_lighting_bucket", 100))
+            if (lv or lt < 100) and pil is not None and _PIL_AVAILABLE:
+                key = (self.special_object, pil.size, lv, lt)
+                ph = _SNOWY_OBJ.get(key)
+                if ph is None:
+                    im_ = (snowy_object_pil(pil, lv, rails=(self.special_object
+                                                            == "measuring_station"))
+                           if lv else pil)
+                    ph = _PilImageTk.PhotoImage(lit_object_pil(im_, lt), master=self)
+                    _SNOWY_OBJ[key] = ph
+                img = ph
+            self._special_snow_lt = lt
+        except Exception:
+            pass
+        self._special_snow_lv = lv
         if img is not None:
             try:
                 self.itemconfig("plant_img", state="normal")
@@ -1509,8 +2956,90 @@ class TileCanvas(tk.Canvas):
             except Exception:
                 pass
 
+    # ── Plants in the light of the hour ───────────────────────────────
+    # The plant picture on the plot darkens toward night like the beehive
+    # (lit_object_pil). The garden's plant light (GardenApp._plant_lt_shown)
+    # changes for all plots together, once every plot's copy for the new
+    # light is ready (made ahead of time, a few per frame — see
+    # GardenApp._plant_relight_step): no plots darkening one after another.
+
+    def _plant_light(self):
+        if not (PLANT_NIGHT and _PIL_AVAILABLE):
+            return 100
+        return int(getattr(self.app, "_plant_lt_shown", 100))
+
+    def _lit_plant_photo(self, photo, light):
+        """photo in the light `light` (0..100); made once, then kept."""
+        if photo is None:
+            return photo
+        base_lt = PHOTO_LIGHT.get(photo, 100)
+        if light == base_lt:
+            return photo
+        c = self.__dict__.get("_lit_cache")
+        if c is None:
+            c = self._lit_cache = _collections.OrderedDict()
+        ent = c.get(id(photo))
+        if ent is None or ent[0] is not photo:
+            ent = c[id(photo)] = [photo, None, {}]
+            on_plot = self.__dict__.get("_plant_shown")
+            for k_ in list(c):
+                if len(c) <= _LIT_KEEP:
+                    break
+                e_ = c[k_]
+                if e_[0] is not on_plot and on_plot not in e_[2].values():
+                    del c[k_]
+        else:
+            c.move_to_end(id(photo))
+        ph = ent[2].get(light)
+        if ph is None:
+            if ent[1] is None:                             # the picture itself, once
+                ent[1] = PHOTO_PIL.get(photo)
+                if ent[1] is None:
+                    if base_lt < 100:
+                        return photo
+                    ent[1] = _PilImageTk.getimage(photo)
+            # keep the last few light steps — never the one on the plot now
+            # (its Tk image would vanish with it)
+            on_plot = self.__dict__.get("_plant_shown")
+            for old in list(ent[2]):
+                if len(ent[2]) < _LIT_LEVELS:
+                    break
+                if ent[2][old] is not on_plot:
+                    del ent[2][old]
+            ph = ent[2][light] = _PilImageTk.PhotoImage(lit_object_pil(ent[1], light), master=self)
+        return ph
+
+    def plant_light_ready(self, light):
+        """True when the plant's picture for this light is at hand."""
+        base = self.__dict__.get("_plant_base")
+        if base is None or self.plant is None or light == PHOTO_LIGHT.get(base, 100):
+            return True
+        ent = (self.__dict__.get("_lit_cache") or {}).get(id(base))
+        return bool(ent and ent[0] is base and light in ent[2])
+
+    def show_plant_photo(self, photo):
+        """Shows this plant picture on the plot, in the garden's light."""
+        self._plant_base = photo
+        try:
+            img = self._lit_plant_photo(photo, self._plant_light())
+        except Exception:
+            img = photo
+        self.itemconfig(self.img_item, image=img)
+        self._plant_shown = img
+
+    def prepare_plant_light(self, light):
+        """Makes the plant picture's copy for this light ahead of time."""
+        base = self.__dict__.get("_plant_base")
+        if base is None or self.plant is None or not (PLANT_NIGHT and _PIL_AVAILABLE):
+            return
+        try:
+            self._lit_plant_photo(base, light)
+        except Exception:
+            pass
+
     def _render_empty(self):
         """Render an empty plot — label only, no icon (seedling is the first stage)."""
+        self._plant_base = None
         try:
             self.itemconfig(self.label_item, text="", state="hidden")
             self._id_sign_sync()
@@ -1542,7 +3071,7 @@ class TileCanvas(tk.Canvas):
         if img is not None:
             try:
                 self.itemconfig("plant_img", state="normal")
-                self.itemconfig(self.img_item, image=img)
+                self.show_plant_photo(img)
                 self._place_plant_icon()          # stands where the plant stood
             except Exception:
                 pass
@@ -1555,15 +3084,16 @@ class TileCanvas(tk.Canvas):
                 pass
     
     def _sync_label_visibility(self):
-        """Plant number (or "dead"): only on hover (or when the game wants
-        all numbers shown)."""
+        """Plant number (or "dead"): on hover, on a selected plot, or when
+        the game wants all numbers shown."""
         try:
             if self.plant is None:
                 self._id_sign_sync()
                 return
             text = str(self.itemcget(self.label_item, "text"))
             always = bool(getattr(self.app, "_always_show_plant_ids", False))
-            show = always or getattr(self, "_mouse_over", False) or text.endswith("!")
+            show = (always or getattr(self, "_mouse_over", False) or self.selected
+                    or text.endswith("!"))
             self.itemconfig(self.label_item, state=("normal" if show else "hidden"))
         except Exception:
             pass
@@ -1648,8 +3178,9 @@ class TileCanvas(tk.Canvas):
         try:
             img_obj = getattr(self.plant, "img_obj", None)
             if img_obj is not None:
-                self.itemconfig(self.img_item, image=img_obj)
+                self.show_plant_photo(img_obj)
             else:
+                self._plant_base = None
                 self.itemconfig(self.img_item, image="")
         except Exception:
             pass
@@ -1684,7 +3215,6 @@ class TileCanvas(tk.Canvas):
                     self.plant.anthers_available_today = False
                 except Exception:
                     pass
-                show_bang = False
             
             # (Pollen ready used to be shown as "#89!" on the plot; the
             # Inspect window shows it now, so the plot keeps its plain number.)
@@ -1814,6 +3344,17 @@ class TileCanvas(tk.Canvas):
             self.itemconfig(self.water_drop_item, fill=color)
         except Exception:
             pass
+        # the bed's earth shows how moist it is (watering can, rain): its
+        # picture is made anew only when the moisture band changes
+        try:
+            band = soil_wet_from_water(percent)
+            if band != self.__dict__.get('_water_band'):
+                self._water_band = band
+                if DRAWN_SOIL and self.__dict__.get('plant') is not None:
+                    self._bg_cache_key = None
+                    self.set_soil_color(self.__dict__.get('_last_applied_hex') or self.soil)
+        except Exception:
+            pass
     
     # ========================================================================
     # Appearance
@@ -1832,6 +3373,14 @@ class TileCanvas(tk.Canvas):
         actually changes.
         """
         self._last_applied_hex = soil_hex
+        # a beehive / weather station (and its snow) follows the light of the hour
+        if self.__dict__.get("special_object"):
+            try:
+                if (special_snow_light(getattr(self, "_lighting_bucket", 100))
+                        != self.__dict__.get("_special_snow_lt")):
+                    self._render_special_object()
+            except Exception:
+                pass
 
         if self._try_set_bg_image():
             # Texture active — nothing else to update
@@ -1861,11 +3410,16 @@ class TileCanvas(tk.Canvas):
         except Exception:
             pass
 
-    def _try_set_bg_image(self) -> bool:
+    def _try_set_bg_image(self, bucket=None, apply=True) -> bool:
         """
         Look up (or lazily bake) the PhotoImage for the current
         (mode, season, variant, lighting_bucket, snow_bucket) and swap it
         onto bg_img_item.  Returns True on success, False if not ready.
+
+        apply=False (with bucket: a coming light step): only bake the
+        picture, ahead of time — into the shared cache, or (a plot's own
+        picture) kept as self._prepared — so that when the step comes, the
+        plot only has to show it (GardenApp._daynight_prefetch).
 
         Hot-path optimisations
         ──────────────────────
@@ -1904,6 +3458,7 @@ class TileCanvas(tk.Canvas):
                         except Exception:
                             pass
                     self._bg_img_cleared_for_disabled = True
+                self._decor_now = None
                 return False
             self._bg_img_cleared_for_disabled = False
             cache    = app.__dict__.get('_bg_photo_cache')
@@ -1928,6 +3483,7 @@ class TileCanvas(tk.Canvas):
                 rng = random.Random(self.idx * 31337 + getattr(self, 'plot_idx', 0) * 104729)
                 self._bg_grass_vi = rng.randint(0, n_g - 1)
                 self._bg_soil_vi  = rng.randint(0, n_s - 1)
+                # (GRASS_DECOR: the design changes by the day, see _decor_design)
 
             # ── Mode and variant ──────────────────────────────────────────
             plant = self.plant
@@ -1946,7 +3502,7 @@ class TileCanvas(tk.Canvas):
             # scene mix seasons tile-by-tile (tutorial.py's locked autumn
             # border around a spring interior).
             season = getattr(self, '_season_override', None) or app.__dict__.get('_bg_current_season', 'spring')
-            snow_bkt    = min(7, round(self.snow_cover * 7))
+            snow_bkt    = min(7, round(snow_visual(self.snow_cover) * 7))
 
             # Winter always shows autumn textures as its base — winter textures
             # only appear when it's actually snowing (on any season).
@@ -1958,26 +3514,118 @@ class TileCanvas(tk.Canvas):
             if season == 'winter':
                 vi = min(vi, 4)
 
-            bucket = self._lighting_bucket
+            # drawn soil beds: the plot's own grass with its bed on it
+            drawn = DRAWN_SOIL and mode == 'soil'
+            if drawn:
+                gvi = min(self._bg_grass_vi, 4) if season == 'winter' else self._bg_grass_vi
+                vi = ('d', gvi, _soil_variant(self.idx, getattr(self, 'plot_idx', 0)))
 
-            key = (mode, base_season, vi, bucket, snow_bkt)
+            wet = 0                     # (set below: the rain's wetness)
+            soil_wet = 0                # (the bed: the rain's or its own watering)
+
+            def fb(m_, s_, v_, b_):
+                if drawn and m_ == 'soil':
+                    return _drawn_soil_image(pil_imgs, s_, v_[1], b_, v_[2], soil_wet)
+                return _find_base_image(pil_imgs, m_, s_, v_, b_)
+
+            if bucket is None:
+                bucket = self._lighting_bucket
+
+            dk = None
+            g_day = sim_abs_day(app)
+            # (Fast Forward: the plots without their small details — tufts,
+            # fallen leaves, bird tracks change day by day and would make
+            # every refresh re-make every plot's picture; back when it ends.
+            # Not with "full detail" in the Fast Forward Rendering settings.)
+            _ffw = bool(app.__dict__.get('fast_forward', False)
+                        and app.__dict__.get('_ff_lean', True))
+            if GRASS_DECOR and mode == 'grass' and not _ffw:
+                design = _decor_design(self.idx, getattr(self, 'plot_idx', 0), g_day)
+                kind = _decor_kind(season, base_season, snow_bkt) if design else None
+                if kind:
+                    dk = (kind, design)
+            tk_ = None
+            trk_lay = None
+            if BIRD_TRACKS and snow_bkt >= 7 and getattr(self, 'special_object', None) is None and not _ffw:
+                try:
+                    import sys as _sys
+                    _mod = _sys.modules.get(type(app).__module__)
+                    cols = int(getattr(_mod, 'TILES_PER_ROW', 16))
+                    rows = int(getattr(_mod, 'ROWS', 8))
+                    sz = fb(mode, base_season, vi, bucket)
+                    sz = sz.size if sz is not None else (85, 85)
+                    t_ep = track_epoch(app)
+                    if t_ep is not None:
+                        trk_lay = _track_layer(getattr(self, 'plot_idx', 0), t_ep, self.idx,
+                                               self.idx // cols, self.idx % cols, rows, cols, sz)
+                        if trk_lay is not None:
+                            tk_ = _track_version(getattr(self, 'plot_idx', 0), self.idx,
+                                                 rows, cols, sz)
+                except Exception:
+                    tk_ = None
+            lk = None
+            if GRASS_DECOR and mode == 'grass' and season == 'autumn' and snow_bkt == 0 and not _ffw:
+                lk = _leaf_variant(self.idx, getattr(self, 'plot_idx', 0),
+                                   sim_abs_hour(app)) or None
+            # rain: the ground wet (darker), a puddle on some plots; falling
+            # snow: flakes on the plots (not under deep snow / the station)
+            wet = 0
+            pud = None
+            flk = 0
+            if snow_bkt < 3:
+                wet = int(app.__dict__.get('_wet_bkt', 0) or 0)
+                # (puddles only on empty grass: none on a plot with a plant,
+                # nor under the beehive / weather station)
+                if (wet >= 2 and getattr(self, 'special_object', None) is None
+                        and plant is None and mode == 'grass'):
+                    pud = _puddle_spot(self.idx, getattr(self, 'plot_idx', 0))
+            soil_wet = wet
+            if drawn and plant is not None and snow_bkt < 3:
+                soil_wet = max(wet, soil_wet_from_water(getattr(plant, 'water', 0)))
+            if app.__dict__.get('_flakes_on') and getattr(self, 'special_object', None) is None:
+                flk = 1 + (self.idx * 7 + getattr(self, 'plot_idx', 0) * 3) % 3
+            # (the tracks by their picture: a visit that leaves nothing on this
+            # plot doesn't redraw it)
+            key = (mode, base_season, vi, bucket, snow_bkt, dk,
+                   (tk_ if trk_lay is not None else None), lk,
+                   wet, ((pud, wet) if pud is not None else None), flk, soil_wet)
             if key == self._bg_cache_key:
                 return True   # nothing changed — zero tkinter calls
+            if not apply and not app.__dict__.get('_bg_texture_enabled', True):
+                return False
 
             # ── Lazily bake PhotoImage ────────────────────────────────────
             if cache is None:
                 cache = {}
                 app._bg_photo_cache = cache
 
-            if key not in cache:
-                base = _find_base_image(pil_imgs, mode, base_season, vi, bucket)
+            # Pictures with this plot's own bird tracks or fallen leaves are
+            # the plot's own (one PhotoImage each, the last few pictures kept
+            # as PIL images): in the shared cache they piled up by the
+            # thousand — every plot x every visit x every light step — until
+            # Tk ran out of memory (a crash on Windows).
+            personal = trk_lay is not None or lk is not None or pud is not None
+            photo = None if personal else cache.get(key)
+            if personal:
+                prep = self.__dict__.get('_prepared')
+                if prep is not None and prep[0] == key:
+                    photo = prep[1]            # (baked ahead of this light step)
+                if not apply and photo is not None:
+                    return True
+            elif not apply and photo is not None:
+                return True                    # (already baked)
+            img = _PERSONAL_PIL.get(key) if (personal and photo is None) else None
+            if photo is None and img is not None:
+                _PERSONAL_PIL.move_to_end(key)
+            if photo is None and img is None:
+                base = fb(mode, base_season, vi, bucket)
                 if base is None:
                     return False
 
                 if snow_bkt > 0:
                     # Snow on any season blends from base toward winter textures.
                     t = (snow_bkt / 7.0) ** 0.75
-                    winter_tex = _find_base_image(pil_imgs, mode, 'winter', vi, bucket)
+                    winter_tex = fb(mode, 'winter', vi, bucket)
                     if winter_tex is not None:
                         img = _PilImage.blend(
                             base.convert('RGBA'),
@@ -1986,6 +3634,50 @@ class TileCanvas(tk.Canvas):
                         img = base
                 else:
                     img = base
+                # the bird tracks first: snow heaps lie on top of them
+                if tk_ is not None:
+                    day2 = fb(mode, base_season, vi, 100)
+                    if day2 is not None:
+                        wd = fb(mode, 'winter', vi, 100)
+                        if wd is not None:
+                            day2 = _PilImage.blend(day2.convert('RGBA'), wd.convert('RGBA'),
+                                                   (snow_bkt / 7.0) ** 0.75)
+                    lay = trk_lay
+                    if lay is not None:
+                        img = _with_layer(img, day2 if day2 is not None else img, lay,
+                                          (mode, base_season, vi, bucket, snow_bkt),
+                                          neutral=True)
+                if dk is not None:
+                    day = fb(mode, base_season, vi, 100)
+                    if day is not None and snow_bkt > 0:
+                        wd = fb(mode, 'winter', vi, 100)
+                        if wd is not None:
+                            day = _PilImage.blend(day.convert('RGBA'), wd.convert('RGBA'),
+                                                  (snow_bkt / 7.0) ** 0.75)
+                    img = _with_decor(img, day if day is not None else img, dk[0], dk[1],
+                                      (base_season, vi, bucket, snow_bkt))
+                if lk is not None:
+                    # the day's fallen leaves, on top
+                    lay = _leaf_layer(lk, img.size)
+                    if lay is not None:
+                        day3 = fb(mode, base_season, vi, 100)
+                        img = _with_layer(img, day3 if day3 is not None else img, lay,
+                                          (mode, base_season, vi, bucket, snow_bkt))
+                if wet:
+                    img = _wet_img(img, wet)
+                if pud is not None:
+                    day4 = fb(mode, base_season, vi, 100)
+                    day4 = day4 if day4 is not None else img
+                    if not flk:                 # (the shimmer: see show_puddle_phase)
+                        _PUD_SRC[key] = (img, day4, pud, wet)
+                        while len(_PUD_SRC) > 300:
+                            _PUD_SRC.popitem(last=False)
+                    img = _with_puddle(img, day4, pud, wet)
+                if flk:
+                    lay = _flake_layer(flk, img.size)
+                    day5 = fb(mode, base_season, vi, 100)
+                    img = _with_layer(img, day5 if day5 is not None else img, lay,
+                                      (mode, base_season, vi, bucket, snow_bkt))
                 # Soil and grass are opaque: without an alpha channel the
                 # picture is copied rather than blended when drawn (cheaper,
                 # above all on the Mac).
@@ -1994,10 +3686,26 @@ class TileCanvas(tk.Canvas):
                         img = img.convert("RGB")
                 except Exception:
                     pass
-                cache[key] = _PilImageTk.PhotoImage(img)
+                if personal:
+                    _PERSONAL_PIL[key] = img
+                    while len(_PERSONAL_PIL) > PERSONAL_PIL_MAX:
+                        _PERSONAL_PIL.popitem(last=False)
+            if photo is None:
+                photo = _PilImageTk.PhotoImage(img)
+                if not personal:
+                    cache[key] = photo
+                    if len(cache) > SHARED_PHOTO_MAX:
+                        _trim_photo_cache(app, cache)
+            if not apply:
+                if personal:
+                    self._prepared = (key, photo)
+                return True
+            self._prepared = None
 
-            self.itemconfig(self.bg_img_item, image=cache[key])
+            self.itemconfig(self.bg_img_item, image=photo)
+            self._own_photo = photo if personal else None   # (the last one is let go)
             self._bg_cache_key = key
+            self._decor_now = dk                 # (its flowers: see decor_flower_spots)
 
             # Measuring station's canvas is resized taller than a single
             # baked texture image (see set_special_object) — tile a
@@ -2016,7 +3724,7 @@ class TileCanvas(tk.Canvas):
                         # layer created after it).
                         self.tag_raise(self._bg_img_item2, self.bg_rect)
                         self.tag_lower(self._bg_img_item2, self.img_item)
-                    self.itemconfig(self._bg_img_item2, image=cache[key])
+                    self.itemconfig(self._bg_img_item2, image=photo)
                 except Exception:
                     pass
 
@@ -2024,6 +3732,34 @@ class TileCanvas(tk.Canvas):
 
         except Exception:
             return False
+    def show_puddle_phase(self, phase):
+        """The puddle's reflections in shimmer step 0, 1 or 2 (only this
+        plot's picture is swapped; the three pictures are made once per
+        light step and kept)."""
+        key = self.__dict__.get('_bg_cache_key')
+        if not key or len(key) < 11 or key[9] is None or key[10]:
+            return
+        fr = self.__dict__.get('_pud_frames')
+        if fr is None or fr[0] != key:
+            fr = (key, {})
+            self._pud_frames = fr
+        photo = fr[1].get(phase)
+        if photo is None:
+            src = _PUD_SRC.get(key)
+            if src is None or not _PIL_AVAILABLE:
+                return
+            try:
+                im = _with_puddle(src[0], src[1], src[2], src[3], phase=phase).convert("RGB")
+                photo = _PilImageTk.PhotoImage(im)
+            except Exception:
+                return
+            fr[1][phase] = photo
+        try:
+            self.itemconfig(self.bg_img_item, image=photo)
+            self._own_photo = photo
+        except Exception:
+            pass
+
     # ========================================================================
     # Snow System
     # ========================================================================
@@ -2036,7 +3772,7 @@ class TileCanvas(tk.Canvas):
         like packed snow on soil rather than a blank tile.  A mild gamma
         curve makes coverage visible early.
         """
-        cover = self.snow_cover
+        cover = snow_visual(self.snow_cover)
         if cover <= 0.0:
             return soil_hex
         try:
@@ -2054,19 +3790,31 @@ class TileCanvas(tk.Canvas):
         except Exception:
             return soil_hex
 
-    def set_snow_cover(self, cover: float):
+    def set_snow_cover(self, cover: float, quiet=False):
         """
         Update snow coverage (0.0–1.0) and refresh tile colours.
 
         Called each simulated hour by the garden app.  Uses the last colour
         the day/night system passed to set_soil_color() so snow blends
         correctly on top of whatever lighting is active.
+        quiet (Fast Forward): only the state; drawn with the next garden
+        refresh (see apply_snow_state).
         """
         cover = max(0.0, min(1.0, float(cover)))
         if abs(cover - self.snow_cover) < 0.004:
             return                                 # skip trivial updates
         self.snow_cover = cover
+        if quiet:
+            self._bg_cache_key = None
+            self._snow_dirty = True
+            return
         self._update_snow_top()                    # snow over a seed / seedling
+        if getattr(self, "special_object", None):
+            try:
+                if special_snow_level(cover) != self.__dict__.get("_special_snow_lv"):
+                    self._render_special_object()  # snow on the hive / station
+            except Exception:
+                pass
         self._bg_cache_key = None                  # force image rebake with new snow level
         last = getattr(self, "_last_applied_hex", self.soil.lstrip("#") and self.soil)
         self.set_soil_color(last)                  # re-composite with new cover

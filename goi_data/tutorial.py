@@ -212,6 +212,8 @@ def _format_live_readout(app, name):
 #       while this line is showing, so the player's eye actually lands
 #       on the thing being described. Cleared (faded out) the moment the
 #       player advances past the line.
+#   "arrow_only": True — the arrow alone, without the pulsing box round
+#       the target (e.g. the seed count, which isn't something to click).
 #   "grant_seeds": adds this many seeds to app.available_seeds the
 #       moment this line is shown — used to hand out more starter seeds
 #       partway through the dialogue.
@@ -284,7 +286,7 @@ LECTURES = [
             ("Cyril",
              "Ah, I see you brought nine pea seeds.",
              {"highlight_words": ["nine"], "highlight_target": "seed_count",
-              "pause": True}),
+              "arrow_only": True, "pause": True}),
             ("Cyril",
              "Good! They are quite ready to be planted."),
             ("Cyril",
@@ -525,7 +527,7 @@ LECTURE_2_DIALOGUE = [
 
 # Part 3 ("Buds, Flowers & Pods") is played in four visits, LECTURE_3 to
 # LECTURE_6: Cyril returns once the first 3 plants are budding (see
-# _watch_for_budding / _play_lecture_3), then flowering, forming pods and
+# _watch_for_budding), then flowering, forming pods and
 # carrying ripe pods. Fast Forward stays locked until it is handed over
 # near the end of the last visit (LECTURE_6_DIALOGUE).
 LECTURE_3_DIALOGUE = [
@@ -633,8 +635,8 @@ LECTURE_6_DIALOGUE = [
      {"mood": 2, "highlight_words": ["different plants"],
       "pause": True, "no_skip": True, "live_readout": "harvest_plants",
       "wait_for_condition": "other_plants_harvested", "wait_for_hold_ms": 5000}),
-    ("Cyril", "Every seed you gather can be sown again next spring.",
-     {"highlight_words": ["sown again"], "pause": True}),
+    ("Cyril", "Every seed you gather can be planted again.",
+     {"highlight_words": ["planted again"], "pause": True}),
     # Fast Forward is handed over only now, at the very end of part 3.
     ("Cyril", "But waiting that long for a garden takes patience…",
      {"auto_advance_ms": 3000}),
@@ -1147,7 +1149,7 @@ _HIGHLIGHT_TARGETS = {
     "tie_punnett_btn": lambda app: _live_widget((getattr(_tie(app), "_section_btns", None) or {}).get("punnett")),
     "tie_pods_btn": lambda app: _live_widget((getattr(_tie(app), "_section_btns", None) or {}).get("pods")),
     "tie_best_fit": lambda app: _live_widget(getattr(_tie(app), "_cross_best_btn", None)),
-    "tie_reveal_button": lambda app: [w for w in (_live_widget(getattr(_tie(app), "_reveal_btn", None)),
+    "tie_reveal_button": lambda app: [w for w in (_live_widget(getattr(_tie(app), "_alleles_cb", None)),
                                                   _live_widget(getattr(app, "_gv_reveal_btn", None)))
                                       if w is not None],
     "tie_show_alleles": lambda app: _live_widget(getattr(_tie(app), "_alleles_cb", None)),
@@ -1492,26 +1494,6 @@ def _cross_mother(app):
     for p, _k, st, f in _all_flowers(app):
         if st == "open" and _hand_emasc(f):
             return p
-    return None
-
-
-def _cross_father_ready(app, mother):
-    """Another plant with an open flower whose anthers are ripe today."""
-    for p in _living_plant_list(app):
-        if p is mother:
-            continue
-        try:
-            if not p.can_collect_pollen()[0]:
-                continue
-        except Exception:
-            continue
-        for k, st, f in _flower_info(app, p):
-            if st == "open" and not _hand_emasc(f):
-                try:
-                    if app._flower_anthers_ready(p, k):
-                        return p
-                except Exception:
-                    pass
     return None
 
 
@@ -2133,7 +2115,6 @@ def _ratio_reply(app):
     p, w = getattr(app, "_tut_ratio_counts", None) or _ratio_counts(app)
     if w <= 0:
         return f"{p} purple, and no white one in flower yet."
-    rt = _ratio_text(p / float(w))
     if _ratio_ok(_tut_answer(app, "f2_ratio"), p, w):
         return f"Right: {p} purple and {w} white flowers in all."
     return f"Look again: {p} purple and {w} white flowers in all."
@@ -2206,7 +2187,7 @@ def open_question(app, key):
     win.withdraw()
     win._key = key
     app._tut_question_win = win
-    win.title("Abbot Cyril asks")
+    win.title("Abbot Cyril Napp asks")
     win.configure(bg=BG)
     win.resizable(False, False)
     try:
@@ -2240,7 +2221,7 @@ def open_question(app, key):
         pass
     head = tk.Frame(top, bg=BG)
     head.pack(side="left", fill="x", expand=True)
-    tk.Label(head, text="Abbot Cyril asks", font=("Segoe UI", 11, "italic"), bg=BG,
+    tk.Label(head, text="Abbot Cyril Napp asks", font=("Segoe UI", 11, "italic"), bg=BG,
              fg=MUTED).pack(anchor="w")
     if key == "f2_predict":
         question = "How will the grandchildren flower?"
@@ -2541,7 +2522,9 @@ _WAIT_CONDITIONS = {
     "tie_tab_punnett": lambda app, baseline: _tie_shows(app, lambda t: _tie_tab(t) == 1),
     "genotype_revealed": lambda app, baseline: bool(getattr(app, "_genotype_revealed", False)),
     "tie_alleles_hovered": lambda app, baseline: bool(getattr(app, "_tie_alleles_hovered", False)),
-    "tie_show_alleles": lambda app, baseline: _tie_shows(app, lambda t: bool(t._show_alleles_var.get())),
+    "tie_show_alleles": lambda app, baseline: (
+        bool(getattr(app, "_genotype_revealed", False) and getattr(app, "_show_alleles", False))
+        or _tie_shows(app, lambda t: bool(t._show_alleles_var.get()))),   # (TIE or Genotype tab)
     "f2_sown": lambda app, baseline: (len(_f2_plants(app)) >= 8
                                       or (_f2_plants(app) and _f2_seeds_left(app) == 0)),
     "inspector_window_closed": lambda app, baseline: (
@@ -2643,30 +2626,6 @@ def _plant_highlight_tiles(app, stage):
 
 
 _GLOW_CACHE = {}
-
-
-def _glow_photo(photo):
-    """A soft golden halo shaped like the plant icon `photo` (same centre,
-    a few pixels larger), cached per icon."""
-    key = str(photo)
-    if key in _GLOW_CACHE:
-        return _GLOW_CACHE[key]
-    glow = None
-    try:
-        from PIL import Image, ImageFilter, ImageTk
-        src = ImageTk.getimage(photo).convert("RGBA")
-        pad = 8
-        a = Image.new("L", (src.width + 2 * pad, src.height + 2 * pad), 0)
-        a.paste(src.getchannel("A").point(lambda v: 255 if v > 40 else 0), (pad, pad))
-        a = a.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(3.2))
-        a = a.point(lambda v: min(255, int(v * 1.3)))
-        halo = Image.new("RGBA", a.size, (255, 205, 70, 0))
-        halo.putalpha(a)
-        glow = ImageTk.PhotoImage(halo)
-    except Exception:
-        glow = None
-    _GLOW_CACHE[key] = glow
-    return glow
 
 
 _RING_GLOW = {}
@@ -2907,67 +2866,6 @@ class _ArrowGroup:
                 a.destroy()
             except Exception:
                 pass
-
-
-def _arrow_pil(pts, w, h, outline, fill):
-    """The tutorial arrow as a picture: the polygon filled, with a black
-    outline of the given width and round corners — drawn 4x larger and
-    scaled down, so its edges are smooth; transparent around."""
-    from PIL import Image, ImageDraw
-    ss = 4
-    im = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    xy = [(pts[i] * ss, pts[i + 1] * ss) for i in range(0, len(pts), 2)]
-    d.polygon(xy, fill=fill)
-    lw = int(outline * ss)
-    for a, b in zip(xy, xy[1:] + xy[:1]):
-        d.line([a, b], fill="black", width=lw)
-    r = lw / 2.0
-    for (x, y) in xy:
-        d.ellipse([x - r, y - r, x + r, y + r], fill="black")
-    return im.resize((w, h), Image.LANCZOS)
-
-
-def _arrow_strips(pts, w, h, outline):
-    """The arrow cut into solid rectangles (x, y, width, height, kind):
-    kind "o" for the black outline, "f" for the coloured inside. Each
-    pixel row is split into runs; equal runs in the rows below are
-    merged into one taller rectangle (the shaft is just three)."""
-    im = _arrow_pil(pts, w, h, outline, "#ff0000").convert("RGBA")
-    px = im.load()
-    rows = []
-    for y in range(h):
-        runs, x = [], 0
-        while x < w:
-            r, g, b, a = px[x, y]
-            kind = None if a < 110 else ("f" if r > 110 else "o")
-            x0 = x
-            while x + 1 < w:
-                r2, g2, b2, a2 = px[x + 1, y]
-                k2 = None if a2 < 110 else ("f" if r2 > 110 else "o")
-                if k2 != kind:
-                    break
-                x += 1
-            if kind:
-                runs.append((x0, x - x0 + 1, kind))
-            x += 1
-        rows.append(runs)
-    out, open_ = [], {}
-    for y, runs in enumerate(rows):
-        nxt = {}
-        for x0, wd, kind in runs:
-            key = (x0, wd, kind)
-            if key in open_:
-                nxt[key] = open_[key]
-                nxt[key][3] += 1
-            else:
-                nxt[key] = [x0, y, wd, 1, kind]
-        for key, rect in open_.items():
-            if key not in nxt:
-                out.append(tuple(rect))
-        open_ = nxt
-    out.extend(tuple(r) for r in open_.values())
-    return out
 
 
 class _SnapshotArrow:
@@ -3469,24 +3367,6 @@ class _EdgeBar:
             pass
 
 
-def _setup_bar(bar, color):
-    """One bar of the ring round the pointed-at control. On a Mac a
-    borderless window gets a soft shadow (the bars looked like blurred,
-    rounded pills): there the window is made transparent — which turns
-    the shadow off — and a coloured frame fills it."""
-    if sys.platform == "darwin":
-        try:
-            bar.wm_attributes("-transparent", True)
-            bar.configure(bg="systemTransparent")
-            f = tk.Frame(bar, bg=color, bd=0, highlightthickness=0)
-            f.place(x=0, y=0, relwidth=1, relheight=1)
-            bar._goi_fill = f
-            return
-        except Exception:
-            pass
-    bar.configure(bg=color)
-
-
 def _paint_bar(bar, color):
     f = getattr(bar, "_goi_fill", None)
     if f is not None:
@@ -3642,10 +3522,11 @@ class _ArrowHighlight:
     COLOR_A = "#DC143C"  # crimson
     COLOR_B = "#954535"  # chestnut brown
 
-    def __init__(self, app, target_widget, side="bottom"):
+    def __init__(self, app, target_widget, side="bottom", ring=True):
         _t0 = time.perf_counter()
         self.app = app
         self.target = target_widget
+        self._with_ring = ring    # False: only the arrow, no box round the target
         self.side = side      # "bottom" (points up) or "right" (points left)
         self._job = None
         self._alive = True
@@ -3720,7 +3601,8 @@ class _ArrowHighlight:
         except Exception:
             pass
         self._reposition()
-        self._build_ring()
+        if self._with_ring:
+            self._build_ring()
         self._keep_above_target_window()
         self._start_cycling()
         _dt = time.perf_counter() - _t0
@@ -3730,21 +3612,6 @@ class _ArrowHighlight:
         except Exception:
             pass
 
-    def _give_focus_back(self):
-        """macOS: a little borderless window that appears (a bar of the
-        ring) can take over as the active window — the game window then
-        only wakes up with the next click, and the click on the marked
-        button is lost. Hand the focus straight back to the window the
-        target sits in."""
-        if sys.platform != "darwin":
-            return
-        try:
-            top = self.target.winfo_toplevel()
-            self.app.root.after(1, top.focus_force)
-            import __main__ as _m
-            _m._ctrace(f"focus handed back to {top}")
-        except Exception:
-            pass
 
     def _target_on_top(self):
         """True when the pointed-at widget sits in an always-on-top window
@@ -5335,7 +5202,7 @@ class _StatusBarDialogue:
                 widgets.append(w)
                 sides.append(_ARROW_SIDES.get(name, "bottom"))
         if widgets:
-            arrows = [_ArrowHighlight(self.app, w, s)
+            arrows = [_ArrowHighlight(self.app, w, s, ring=not extra.get("arrow_only"))
                       for w, s in zip(widgets, sides)]
             self._active_arrow = arrows[0] if len(arrows) == 1 else _ArrowGroup(arrows)
             # Dismiss the arrow(s) the moment the player actually clicks
@@ -6831,7 +6698,7 @@ def _cyril_ask(app, text, question, yes_text, no_text, portrait="franz_1.png"):
     answer = {"yes": False}
     win = tk.Toplevel(app.root)
     win.withdraw()
-    win.title("Abbot Cyril")
+    win.title("Abbot Cyril Napp")
     win.configure(bg=BG)
     win.resizable(False, False)
     try:
@@ -6859,7 +6726,7 @@ def _cyril_ask(app, text, question, yes_text, no_text, portrait="franz_1.png"):
         pass
     col = tk.Frame(row, bg=BG)
     col.pack(side="left", fill="both", expand=True)
-    tk.Label(col, text="Abbot Cyril", font=("Segoe UI", 10, "italic"), bg=BG,
+    tk.Label(col, text="Abbot Cyril Napp", font=("Segoe UI", 10, "italic"), bg=BG,
              fg="#6b5a44").pack(anchor="w")
     tk.Label(col, text=text,
              font=("Segoe UI", 12), bg=BG, fg=INK, wraplength=340,
@@ -6969,13 +6836,6 @@ def _load_tutorial_progress(path=None):
     except Exception:
         pass
     return None
-
-
-def _delete_tutorial_progress():
-    try:
-        os.remove(_progress_path())
-    except Exception:
-        pass
 
 
 def _cancel_seedling_watch(app):
@@ -7470,7 +7330,6 @@ def _father_candidate(app, mother, strict=False):
     now — or, if none is, an open flower with anthers that can be made
     ripe for the lesson (see _pick_tutorial_father). None if no other
     plant has an open flower with anthers."""
-    ripe, other = None, None
     plot = _plot_of(app, mother) if mother is not None else None
     # a father of the other flower colour (purple for the white mother);
     # only if there is none, any other plant
@@ -8098,20 +7957,6 @@ def _p5_reached(app, target):
         return False
 
 
-def _p5_winter_line(app):
-    tgt = getattr(app, "_tut_p5_spring", None) or _p5_next_spring(app)
-    return f"Let the winter pass: Fast Forward {_p5_days_to(app, tgt)} days, until next spring."
-
-
-def _p5_arm_winter(app, month_day=None):
-    """The next spring is where the Fast Forward stops (and what its
-    window suggests)."""
-    tgt = _p5_next_spring(app, month_day)
-    app._tut_p5_spring = tgt
-    app._ff_suggest_days = lambda: _p5_days_to(app, tgt)
-    app._ff_stop_check = lambda: _p5_reached(app, tgt)
-
-
 def _true_breed_flower_colour(app):
     """The tutorial's seeds and plants breed true for flower colour (AA
     purple, aa white) — so the cross of part 4 and part 5 always works
@@ -8423,10 +8268,10 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
     # — revealing the alleles —
     ("Cyril", "One more thing, Gregor.",
      {"pause": True}),
-    ("Cyril", "The »TIE« and the »Genotype« tab both have a button: »Reveal Genotype«.",
-     {"highlight_words": ["Reveal Genotype"], "glow_targets": ["tie_reveal_button"],
+    ("Cyril", "The »TIE« and the »Genotype« tab both have a switch: »Show alleles«.",
+     {"highlight_words": ["Show alleles"], "glow_targets": ["tie_reveal_button"],
       "pause": True}),
-    ("Mendel", "Reveal the genotype? What would that show me?",
+    ("Mendel", "Alleles? What would that show me?",
      {"portrait": "mendel", "pause": True}),
     ("Cyril", "Not sure. I guess the hidden elements inside the plant, written as letters.",
      {"highlight_words": ["hidden elements"]}),
@@ -8434,7 +8279,7 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
      {"pause": True}),
     ("Cyril", "And it would spoil everything.",
      {"auto_advance_ms": 3000}),
-    ("Cyril", "Once you reveal the genotype, no law and no achievement can be won anymore.",
+    ("Cyril", "Once you show the alleles, no law and no achievement can be won anymore.",
      {"highlight_words": ["no law and no achievement"], "pause": True}),
     # the reveal is shown on a white grandchild (aa, with Aa parents)
     # (Cyril switches the TIE to a white grandchild himself, should it
@@ -8443,11 +8288,9 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
      {"highlight_words": ["white-flowering grandchild"], "tie_focus": "f2_white",
       "skip_if": "tie_open_f2_white",
       "pause": True, "no_skip": True, "wait_for_condition": "tie_open_f2_white"}),
-    ("Cyril", "Here, in my practice garden, it does no harm. Try it.",
-     {"highlight_words": ["Try it"], "glow_targets": ["tie_reveal_button"],
-      "pause": True, "no_skip": True, "wait_for_condition": "genotype_revealed"}),
-    ("Cyril", "Now tick »Show alleles« to see them on every plant in the family tree.",
-     {"highlight_words": ["Show alleles"], "glow_targets": ["tie_show_alleles"],
+    ("Cyril", "Here, in my practice garden, it does no harm. Tick »Show alleles«: the "
+     "letters appear on every plant in the family tree.",
+     {"highlight_words": ["Show alleles"], "glow_targets": ["tie_reveal_button"],
       "pause": True, "no_skip": True, "wait_for_condition": "tie_show_alleles"}),
     ("Cyril", "The capital letter is the dominant trait, such as purple flower colour.",
      {"highlight_words": ["dominant"], "pause": True}),
@@ -8712,10 +8555,6 @@ def _play_stage_lecture(app, part):
     _StatusBarDialogue(app, dialogue, on_finish=_done)
 
 
-def _play_lecture_3(app):
-    _play_stage_lecture(app, 3)
-
-
 def _garden_when(progress):
     """(year, month, day) of a saved tutorial garden."""
     try:
@@ -8734,6 +8573,10 @@ def _resume_tutorial(app, progress, was_active=False):
     _teardown_active_dialogue(app)
     app._tutorial_session = getattr(app, "_tutorial_session", 0) + 1
     app._tutorial_active = True
+    try:
+        app._refresh_mission_indicator()     # (no »Mission« badge in the tutorial)
+    except Exception:
+        pass
     _remember_realm(app, "tutorial")
     if not was_active:
         _save_pre_tutorial_state(app)
@@ -8869,6 +8712,10 @@ def exit_tutorial(app):
     app._tutorial_active = False
     try:
         app._refresh_plot_switcher_buttons()         # every garden open again
+    except Exception:
+        pass
+    try:
+        app._refresh_mission_indicator()             # (the garden's mission, if any)
     except Exception:
         pass
     _remember_realm(app, "garden")
@@ -9089,7 +8936,6 @@ def show_tutorial_map(app):
     # The path: a line through one picture per part (the plants of that
     # lesson, in the player's plant style), from seedling to crossing.
     node_rx, node_ry = col_w // 2 - 8, 58
-    node_r = node_ry
     path = tk.Canvas(win, width=col_w * n, height=node_ry * 2 + 14, bg=BG,
                      highlightthickness=0)
     path.pack(padx=14)
@@ -9264,6 +9110,10 @@ def start_tutorial(app, lecture_index=0, choice=None):
         app._tutorial_active = True
         try:
             app._refresh_plot_switcher_buttons()     # garden 2 closed again
+        except Exception:
+            pass
+        try:
+            app._refresh_mission_indicator()     # (no »Mission« badge in the tutorial)
         except Exception:
             pass
         _remember_realm(app, "tutorial")

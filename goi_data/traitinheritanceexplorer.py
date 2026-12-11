@@ -144,6 +144,15 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
     plants = archive.get("plants", {})
     if not isinstance(plants, dict) or not plants:
         return {"law1": False, "law2": False, "law3": False, "new": []}
+    # imported plants and their offspring (plant_export.py) prove no law
+    try:
+        import plant_export as _pe
+        _imp = _pe.app_imported_ids(app)
+        if _imp:
+            plants = _pe.without_imported(plants, _imp)
+            archive = dict(archive, plants=plants)
+    except Exception:
+        pass
 
     # Respect genotype reveal session rule (no credit once alleles were revealed)
     revealed = bool(getattr(app, "_genotype_revealed", False))
@@ -631,15 +640,6 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
         father_snap = _get_arch_snap(fid)
 
         if mother_snap and father_snap and mid not in (None, "", -1) and fid not in (None, "", -1) and str(mid) != str(fid):
-            try:
-                m_traits = dict(mother_snap.get("traits", {}) or {}) if isinstance(mother_snap, dict) else dict(getattr(mother_snap, "traits", {}) or {})
-            except Exception:
-                m_traits = {}
-            try:
-                f_traits = dict(father_snap.get("traits", {}) or {}) if isinstance(father_snap, dict) else dict(getattr(father_snap, "traits", {}) or {})
-            except Exception:
-                f_traits = {}
-
             m_geno = _geno_from_snap_law2(mother_snap)
             f_geno = _geno_from_snap_law2(father_snap)
 
@@ -1656,8 +1656,9 @@ class TraitInheritanceExplorer(_TIEBase):
 
     # ── Sections (as in the Inspect window) ─────────────────────────────────
     _SECTION_LIST = (("plant", "Traits"), ("archive", "Archive"), ("tree", "Family tree"),
-                     ("pods", "Pod Seeds"), ("punnett", "Punnett Square"), ("ratio", "Trait Ratio"))
-    _SECTION_TAB = {"pods": 0, "punnett": 1, "ratio": 2}
+                     ("pods", "Pod Seeds"), ("punnett", "Punnett Square"), ("ratio", "Trait Ratio"),
+                     ("diagram", "Inheritance"))
+    _SECTION_TAB = {"pods": 0, "punnett": 1, "ratio": 2, "diagram": 3}
     _SECTIONS_DEFAULT = {"plant": False, "archive": False, "tree": True, "tab": 0}
 
     @staticmethod
@@ -1702,7 +1703,7 @@ class TraitInheritanceExplorer(_TIEBase):
                         st[k] = bool(saved[k])
                 if "tab" in saved:
                     t = saved["tab"]
-                    st["tab"] = int(t) if t in (0, 1, 2) else None
+                    st["tab"] = int(t) if t in (0, 1, 2, 3) else None
         except Exception:
             pass
         if not (st["plant"] or st["archive"] or st["tree"] or st["tab"] is not None):
@@ -1729,7 +1730,14 @@ class TraitInheritanceExplorer(_TIEBase):
         return bool(st.get(key))
 
     def _style_section_btns(self):
+        revealed = bool(getattr(self.app, "_genotype_revealed", False))
         for key, b in (getattr(self, "_section_btns", None) or {}).items():
+            if key == "diagram":
+                # (locked until the genotype was revealed)
+                try:
+                    b.configure(text="Inheritance" if revealed else "Inheritance \U0001F512")
+                except Exception:
+                    pass
             on = self._section_on(key)
             # Pod Seeds / Punnett Square / Trait Ratio (one view at a time)
             # are green when open, the other sections brown
@@ -1860,33 +1868,6 @@ class TraitInheritanceExplorer(_TIEBase):
         except Exception:
             return False
 
-    def _maximize(self):
-        """Maximized on every system: "zoomed" (Windows and macOS), the
-        X11 "-zoomed" attribute, or else simply the screen's size."""
-        done = False
-        try:
-            self.state('zoomed')
-            done = True
-        except Exception:
-            pass
-        if not done:
-            try:
-                self.attributes('-zoomed', True)
-                done = True
-            except Exception:
-                pass
-
-        def _check():
-            try:
-                if getattr(self, "_max_h_cap", None):
-                    return          # the tutorial sized it itself (status bar stays free)
-                if not self._is_maximized():
-                    sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-                    top = 25 if platform.system() == "Darwin" else 0
-                    self.geometry(f"{sw}x{sh - top - 60}+0+{top}")
-            except Exception:
-                pass
-        self.after(250, _check)
 
     def _reveal_when_ready(self):
         """The window is built invisibly (all its size adjustments happen
@@ -2045,9 +2026,15 @@ class TraitInheritanceExplorer(_TIEBase):
             except Exception:
                 pass
             self.app._genotype_revealed = True
+            self.app._show_alleles = True
+            try:
+                self._show_alleles_var.set(True)
+                self._sync_allele_toggle()
+            except Exception:
+                pass
 
             # Actively widen the left panel NOW, not just next time this
-            # window happens to open fresh — _fix_sash (which normally
+            # window happens to open fresh — _fix_sash_once (which normally
             # sets this) only ever runs once, at construction, so without
             # this an already-open window would just keep wrapping
             # revealed text into more lines rather than the panel itself
@@ -2062,8 +2049,7 @@ class TraitInheritanceExplorer(_TIEBase):
                         # needs to grow by — otherwise sashpos() below
                         # just clamps back to whatever the window's
                         # current (still-too-narrow) width actually
-                        # allows, same silent-clamp issue _fix_sash's own
-                        # widening step exists to avoid.
+                        # allows.
                         grow_by = new_left_w - old_left_w
                         cur_w = self.winfo_width()
                         cur_h = self.winfo_height()
@@ -2084,6 +2070,13 @@ class TraitInheritanceExplorer(_TIEBase):
                 self._refresh_views()
             except Exception:
                 pass
+            # the Inheritance view is open now
+            try:
+                self._style_section_btns()
+                if self._active_tab() == 3:
+                    self._on_tab_changed()
+            except Exception:
+                pass
 
         # The plant shown, at the very left (so it stays visible whichever
         # sections are open), then its parents; the buttons on the right,
@@ -2096,22 +2089,44 @@ class TraitInheritanceExplorer(_TIEBase):
         self.lbl_left_parents = tk.Label(_title_box, text="", bg=self.BG, fg=self.MUTED,
                                          font=("Segoe UI", 12))
         self.lbl_left_parents.pack(side="left", padx=(10, 0))
+        self._title_box = _title_box
 
         # (closed with the shared plant window's »X« tab)
         # Export: a small picture, its name on hover
         self._export_btn = self._make_export_button(tb)
         self._export_btn.pack(side="right", padx=(6, 6))
-        self._reveal_btn = _mkbtn(tb, "Reveal Genotype", _reveal_genotype)
-        self._reveal_btn.pack(side="right", padx=(6, 0))
-        # "Show alleles" — only offered once the genotype has been revealed:
-        # the lineage tree then shows allele letters instead of pictures.
-        self._show_alleles_var = tk.BooleanVar(value=False)
+        self._reveal_cmd = _reveal_genotype
+        self._reveal_btn = None
+        # »Show alleles«: left, after the plant's name (off at first): the
+        # tree and the pods show allele letters instead of pictures (one
+        # switch for this window and the Genotype Viewer). Ticked the first
+        # time, it reveals the genotype — after a short question.
+        self._show_alleles_var = tk.BooleanVar(
+            value=bool(getattr(self.app, "_genotype_revealed", False)
+                       and getattr(self.app, "_show_alleles", False)))
+
+        def _toggle_alleles():
+            want = bool(self._show_alleles_var.get())
+            if want and not getattr(self.app, "_genotype_revealed", False):
+                try:
+                    ok = self.app._confirm_genotype_reveal(parent=self)
+                except Exception:
+                    ok = True
+                if not ok:
+                    self._show_alleles_var.set(False)
+                    return
+                self.app._genotype_revealed = True
+                self._reveal_cmd()                 # (the rest: wider panel, redraw)
+            try:
+                self.app._show_alleles = want
+            except Exception:
+                pass
+            self._refresh_views()
         self._alleles_cb = tk.Checkbutton(
             tb, text="Show alleles", variable=self._show_alleles_var,
             bg=self.BG, fg=self.ACCENT, selectcolor=self.CARD,
             activebackground=self.BG, activeforeground=self.ACCENT,
-            font=("Segoe UI", 11, "bold"),
-            command=lambda: self._refresh_views())
+            font=("Segoe UI", 12, "bold"), cursor="hand2", command=_toggle_alleles)
 
         # ── Section buttons (as in the Inspect window): each one opens or
         # closes its part of the window, which then fits itself to what is
@@ -2131,11 +2146,12 @@ class TraitInheritanceExplorer(_TIEBase):
             b.bind("<Button-1>", lambda e, k=key: self._toggle_section(k))
             self._section_btns[key] = b
         self._style_section_btns()
+        self._sync_allele_toggle()
         if self._family_only():
             # Plant Roulette: no other sections, no genotype to reveal
             secbar.pack_forget()
             try:
-                self._reveal_btn.pack_forget()
+                self._alleles_cb.pack_forget()
             except Exception:
                 pass
 
@@ -2163,10 +2179,29 @@ class TraitInheritanceExplorer(_TIEBase):
                   ("Pod shape", "Pod shape"), ("Pod color", "Pod color")]
         if self._family_only():
             _modes.append(("Flower position", "Flower position"))   # (tree only)
+        # Plant Roulette: the three traits drawn by the wheel stand out (an
+        # orange background), and the tree starts with the first of them
+        _MODE_KEY = {"Seed shape": "seed_shape", "Seed color": "seed_color",
+                     "Flowers": "flower_color", "Height": "plant_height",
+                     "Pod shape": "pod_shape", "Pod color": "pod_color",
+                     "Flower position": "flower_position"}
+        _drawn = []
+        if self._family_only():
+            try:
+                _drawn = list((getattr(self.app, "_active_mission_params", None) or {})
+                              .get("traits") or [])
+            except Exception:
+                _drawn = []
+            for label, _txt in _modes:
+                if _drawn and _MODE_KEY.get(label) == _drawn[0]:
+                    self.trait_mode.set(label)
         for label, _txt in _modes:
+            hi = _MODE_KEY.get(label) in _drawn
+            _bg = "#f3c98b" if hi else self.BG
             rb = tk.Radiobutton(trait_bar, text=_txt, variable=self.trait_mode, value=label,
-                                bg=self.BG, fg=self.FG, selectcolor=self.CARD, activebackground=self.BG,
-                                indicatoron=True, font=("Segoe UI", 10),
+                                bg=_bg, fg=self.FG, selectcolor=self.CARD, activebackground=_bg,
+                                indicatoron=True, font=("Segoe UI", 10, "bold" if hi else "normal"),
+                                padx=(4 if hi else 1),
                                 command=lambda: self._refresh_views())
             rb.pack(side="left", padx=(0, 6))
             self.__dict__.setdefault("_trait_rbs", {})[label] = rb    # (the tutorial lets one glow)
@@ -2191,6 +2226,7 @@ class TraitInheritanceExplorer(_TIEBase):
                        # drags the sash to resize it later, not just at
                        # initial open.
         pw.pack(fill="both", expand=True, padx=self.PAD, pady=(4, self.PAD))
+
 
         left = tk.Frame(pw, bg=self.PANEL, highlightthickness=1, highlightbackground="#d9cdb4")
         pw.add(left, weight=1)
@@ -2265,6 +2301,19 @@ class TraitInheritanceExplorer(_TIEBase):
         # is shared with every other panel) — this is the pane people asked
         # to have less wasted margin around, not the whole UI.
         canvas_frame.pack(fill="both", expand=True, padx=(4, self.PAD), pady=self.PAD)
+        self._tree_canvas_frame = canvas_frame
+
+        # Plant Roulette: once Abbot Cyril has asked for the predictions, a
+        # button below the family tree brings his questions back
+        self._cyril_bar = tk.Frame(lineage_pane, bg="#fbf7ee")
+        self._cyril_btn = tk.Label(self._cyril_bar, text="Answer Abbot Cyril's questions",
+                                   font=("Segoe UI", 13, "bold"), bg="#7A9A3C", fg="white",
+                                   padx=16, pady=6, cursor="hand2")
+        self._cyril_btn.pack(pady=(0, 10))
+        self._cyril_btn.bind("<Button-1>", lambda e: self._answer_cyril())
+        self._cyril_btn.bind("<Enter>", lambda e: self._cyril_btn.configure(bg="#6a8a30"))
+        self._cyril_btn.bind("<Leave>", lambda e: self._cyril_btn.configure(bg="#7A9A3C"))
+        self.after(300, self._poll_cyril_btn)
 
         self.canvas = tk.Canvas(canvas_frame, bg="#fbf7ee", highlightthickness=0)
         # Trees can keep growing across generations indefinitely, so
@@ -2479,6 +2528,12 @@ class TraitInheritanceExplorer(_TIEBase):
         self.ratio_tab_frame = tk.Frame(ratio_tab_body, bg=self.PANEL)
         self.ratio_tab_frame.pack(fill="both", expand=True, padx=self.PAD, pady=(0, self.PAD))
 
+        # ── Tab 3: Inheritance (the plant's diagram; locked until the
+        # genotype was revealed — see inheritance_diagram.py) ────────────
+        self.tie_notebook.add(tk.Frame(self.tie_notebook, bg=self.PANEL, height=1), text="  Inheritance  ")
+        self.diagram_tab_frame = tk.Frame(tab_content, bg=self.PANEL)
+        self._tab_frames.append(self.diagram_tab_frame)
+
         cross_ctrl = tk.Frame(cross_outer, bg=self.PANEL)
         cross_ctrl.pack(side="top", fill="x", padx=self.PAD, pady=(self.PAD, 4))
         self._cross_ctrl = cross_ctrl          # (its width: the least the tab needs)
@@ -2609,99 +2664,11 @@ class TraitInheritanceExplorer(_TIEBase):
         _build_menu(self._cross_t2_menu, self._cross_t2)
         # _cross_x_lbl and _cross_t2_menu packed/unpacked by _on_cross_settings_changed
 
-        # ── Maximize on open ────────────────────────────────────────────────
-        # Opening maximized (rather than a fixed computed size) gives the
-        # lineage tree real room to start with, and scales naturally with
-        # whatever screen the player has instead of guessing a fixed size.
-        # 'zoomed' is a Windows-only Tk state string — on macOS it doesn't
-        # reliably raise a catchable exception (Tk can silently accept an
-        # unrecognized state rather than erroring), so the '-zoomed'
-        # attribute fallback below — which is the actually-correct method
-        # on Mac — was never being reached there. Branching on the real
-        # platform instead of hoping the exception fires correctly.
-        # (macOS has no "-zoomed" attribute — that call failed silently
-        # there, so the TIE never opened maximized on a Mac)
-        # (no longer maximized: the window fits itself to the open sections,
-        # see _apply_sections / _auto_resize_window)
+        # (the window is not opened maximized: it fits itself to the open
+        # sections, see _apply_sections / _auto_resize_window)
         self._reveal_when_ready()
 
         # ── Initial window sizing (one-shot) ──────────────────────────────────
-        def _fix_sash():
-            try:
-                pw.update_idletasks()
-                left_w = self._desired_left_panel_w()
-                # Stored so _render_traits can compute its wraplength
-                # from this KNOWN, fixed value directly, instead of
-                # measuring traits_container.winfo_width() live — that
-                # measurement is timing-sensitive (Tk's pack/Panedwindow
-                # geometry propagation hasn't necessarily finished
-                # settling by the moment a render happens to run,
-                # particularly right after a fresh plant selection),
-                # and was still producing cropped text intermittently.
-                # A known constant sidesteps that whole class of
-                # measure-too-early bugs entirely.
-                self._left_panel_w = left_w
-
-                # Always compute a generous lineage width from SCREEN width,
-                # regardless of whether maximize-state detection below
-                # succeeds — self.state() == 'zoomed' checked True/False
-                # unreliably right after requesting maximize (Tk hadn't
-                # necessarily registered it yet at this point), which
-                # previously left this silently falling back to a fixed,
-                # much narrower 700px. Screen width has no such dependency.
-                avail_w = max(self.winfo_screenwidth(), 1024)
-                lineage_w = max(760, int((avail_w - left_w) * 0.5))
-                tabs_w = 760   # switching tabs pane
-                total_w = max(1024, left_w + lineage_w + tabs_w + 36)
-
-                maximized = self._is_maximized()
-                # state() checked unreliably right after requesting
-                # maximize in the first place — as a second signal, treat
-                # an already-reasonably-wide window as "don't touch it"
-                # too, so a false "not maximized" reading here can't
-                # accidentally shrink a window that actually did maximize.
-                # Compared against the ACTUAL required total_w computed
-                # above, not a stale hardcoded 1200 — that hardcoded
-                # number stopped scaling the moment left_w grew past
-                # what it was tuned for, so a window merely left open
-                # wide from an earlier session (>1200px, but still
-                # narrower than what left_w now actually needs) would
-                # silently skip the widen-the-window step below entirely,
-                # and pw.sashpos(0, left_w) clamps to whatever's actually
-                # available — so the panel never actually grew to the
-                # requested width, even though the request itself was
-                # correct.
-                already_wide = self.winfo_width() >= total_w
-
-                if _TIE_DEBUG: print(f"[TIE _fix_sash] screen_w={self.winfo_screenwidth()} "
-                      f"winfo_width={self.winfo_width()} state={self.state()!r} "
-                      f"maximized={maximized} already_wide={already_wide} "
-                      f"computed_lineage_w={lineage_w} total_w={total_w}")
-
-                if not maximized and not already_wide:
-                    # Don't call geometry() when maximized — that un-
-                    # maximizes the window on most platforms. When not
-                    # maximized, explicitly size the window wide enough to
-                    # actually fit the generous lineage_w computed above.
-                    cur_h = self.winfo_height()
-                    if _TIE_DEBUG: print(f"[TIE _fix_sash] calling geometry() -> {total_w}x...")
-                    self.geometry(f"{total_w}x{max(600, cur_h if cur_h > 1 else 700)}")
-
-                pw.sashpos(0, left_w)
-                self._set_right_split_sash(lineage_w)
-                if _TIE_DEBUG: print(f"[TIE _fix_sash] sash right after set: "
-                      f"{self._get_right_split_sash()} (requested {lineage_w})")
-                # Retry a few times shortly after — the Panedwindow may
-                # still be catching up with the maximized window's actual
-                # size right after open, same race _auto_resize_window
-                # already guards against via _repin_sashes.
-                self.after(60, lambda: self._repin_sashes(left_w, lineage_w))
-                if _TIE_DEBUG: self.after(400, lambda: print(
-                    f"[TIE _fix_sash] sash 400ms later: {self._get_right_split_sash()} "
-                    f"(requested {lineage_w}), window size now: "
-                    f"{self.winfo_width()}x{self.winfo_height()}, state now: {self.state()!r}"))
-            except Exception as e:
-                print(f"[TIE _fix_sash] EXCEPTION: {e!r}")
         def _fix_sash_once():
             try:
                 self._left_panel_w = self._desired_left_panel_w()
@@ -3181,16 +3148,9 @@ class TraitInheritanceExplorer(_TIEBase):
         return changes
 
     def _export_selected_traits(self):
-        """Export detailed information about the currently selected plant
-        in the Trait Inheritance Explorer to a CSV file (TRAITS_CSV).
-
-        Includes:
-        - plant id, generation, parents
-        - phenotypic traits
-        - genotype (flattened string, if present)
-        - ancestry (if present)
-        - sibling trait distributions + reduced ratios and sample sizes
-        """
+        """»Export Plant«: the selected plant as an interactive HTML page
+        (plant_export.py), saved where the player chooses and opened in
+        the browser. The page also carries the plant for »Import Plant«."""
 
         # Determine selection (fallback to currently rendered plant)
         pid = None
@@ -3235,660 +3195,52 @@ class TraitInheritanceExplorer(_TIEBase):
                 pass
             return
 
-        def _g(s, key, default=None):
-            if isinstance(s, dict):
-                return s.get(key, default)
+        # The plant as an interactive HTML page (plant_export.py): tabs for
+        # the traits, family tree, pods, offspring, genotype, chromosome map
+        # and life story — and the plant itself, to import as a seed.
+        try:
+            import plant_export as _pe
+            page, fname = _pe.build(self.app, pid)
+        except Exception as e:
+            import logging
+            logging.error("Plant export failed", exc_info=True)
             try:
-                return getattr(s, key, default)
+                messagebox.showerror("Export Plant", f"The plant could not be exported:\n{e}")
             except Exception:
-                return default
-
-        # Basic metadata
-        gen = _g(snap, "generation", "")
+                pass
+            return
         try:
-            mid, fid = self._parents_from_snapshot(snap)
-        except Exception:
-            mid, fid = (_g(snap, "mother_id", ""), _g(snap, "father_id", ""))
-
-        # Traits dict
-        try:
-            if isinstance(snap, dict):
-                traits = dict(snap.get("traits", {}) or {})
-            else:
-                traits = dict(getattr(snap, "traits", {}) or {})
-        except Exception:
-            traits = {}
-
-        # Genotype, if present
-        try:
-            if isinstance(snap, dict):
-                genotype_obj = snap.get("genotype")
-            else:
-                genotype_obj = getattr(snap, "genotype", None)
-        except Exception:
-            genotype_obj = None
-        
-        geno_str = ""
-        if isinstance(genotype_obj, dict):
-            # New export format: just A/a, I/I, a/a… (no leading "A:" etc.)
-            parts = []
-            # Optional: stable ordering of loci
-            loci = [loc for loc in genotype_obj.keys() if not str(loc).startswith("_")]
-            loci = sorted(loci, key=str)
-            for loc in loci:
-                try:
-                    pair = genotype_obj.get(loc, ("?", "?")) or ("?", "?")
-                    a1 = pair[0] if len(pair) > 0 else "?"
-                    a2 = pair[1] if len(pair) > 1 else "?"
-                    parts.append(f"{a1}/{a2}")
-                except Exception:
-                    continue
-            geno_str = "; ".join(parts)
-
-        # Ancestry fields (if present)
-        def _list_to_str(v):
-            try:
-                if isinstance(v, (list, tuple)):
-                    return ";".join(str(x) for x in v)
-                return str(v)
-            except Exception:
-                return ""
-
-        ancestry = ""
-        paternal_ancestry = ""
-        try:
-            ancestry = _list_to_str(_g(snap, "ancestry", "")) or ""
+            os.makedirs(EXPORT_DIR, exist_ok=True)
         except Exception:
             pass
         try:
-            paternal_ancestry = _list_to_str(_g(snap, "paternal_ancestry", "")) or ""
+            from tkinter import filedialog as _fd
+            out_path = _fd.asksaveasfilename(
+                parent=self.winfo_toplevel(), title="Export Plant", initialdir=EXPORT_DIR,
+                initialfile=fname, defaultextension=".html",
+                filetypes=[("Plant page", "*.html")])
         except Exception:
-            pass
-
-        # Helper to read trait from any snapshot structure
-        def _trait_from_snap(s, key):
-            # not discovered yet → "?"
-            try:
-                if self._trait_hidden(s, key):
-                    return "?"
-            except Exception:
-                pass
-            # direct dict-style traits
-            if isinstance(s, dict):
-                try:
-                    t = s.get("traits")
-                    if isinstance(t, dict) and key in t and t[key] is not None:
-                        return t[key]
-                except Exception:
-                    pass
-                if key in s and s[key] is not None:
-                    return s[key]
-            # object with .traits
-            try:
-                t = getattr(s, "traits", None)
-                if isinstance(t, dict) and key in t and t[key] is not None:
-                    return t[key]
-            except Exception:
-                pass
-            # simple attribute
-            try:
-                v = getattr(s, key, None)
-                if v is not None:
-                    return v
-            except Exception:
-                pass
-            return None
-
-
-
-        trait_keys = ["flower_color", "pod_color", "seed_color", "seed_shape", "plant_height"]
-        sib_counters = {k: Counter() for k in trait_keys}
-
-        # Iterate over archived plants to collect siblings (same parents)
-        try:
-            arch = getattr(self.app, "archive", {}) or {}
-            arch_plants = arch.get("plants", {}) if isinstance(arch, dict) else {}
-        except Exception:
-            arch_plants = {}
-        # --- helpers for ancestry / lineage tree -------------------------
-        EMPTY_PID = (None, "", -1)
-
-        def _get_arch_snap(pid_val):
-            """Return archive snapshot for a plant id (string/int), or None."""
-            if pid_val in EMPTY_PID:
-                return None
-            key = str(pid_val)
-            try:
-                if key in arch_plants:
-                    return arch_plants[key]
-            except Exception:
-                pass
-            try:
-                ikey = int(key)
-                if ikey in arch_plants:
-                    return arch_plants[ikey]
-            except Exception:
-                pass
-            for k, v in arch_plants.items():
-                try:
-                    if str(k) == key:
-                        return v
-                except Exception:
-                    continue
-            return None
-        
-        def _genotype_string_from_snap(snap_obj):
-            """
-            Flatten genotype dict of a snapshot to 'R/r; I/I; A/a; ...'
-            (no leading 'R:' etc., just the allele pairs, same style as Genotype).
-            """
-            if snap_obj is None:
-                return ""
-            try:
-                if isinstance(snap_obj, dict):
-                    g = snap_obj.get("genotype")
-                else:
-                    g = getattr(snap_obj, "genotype", None)
-            except Exception:
-                g = None
-            if not isinstance(g, dict):
-                return ""
-
-            # Optional: sort loci so the order is stable
-            loci = [loc for loc in g.keys() if not str(loc).startswith("_")]
-            loci = sorted(loci, key=str)
-
-            parts = []
-            for loc in loci:
-                try:
-                    pair = g.get(loc, ("?", "?")) or ("?", "?")
-                    a1 = pair[0] if len(pair) > 0 else "?"
-                    a2 = pair[1] if len(pair) > 1 else "?"
-                    parts.append(f"{a1}/{a2}")
-                except Exception:
-                    continue
-            return "; ".join(parts)
-
-        def _generation_from_snap(snap_obj):
-            """Get generation string like 'F3' from snapshot."""
-            if snap_obj is None:
-                return ""
-            if isinstance(snap_obj, dict):
-                return snap_obj.get("generation", "")
-            try:
-                return getattr(snap_obj, "generation", "")
-            except Exception:
-                return ""
-
-        def _build_lineage_chain(root_pid, max_depth=6):
-            """
-            Walk up ancestors starting from root_pid (current plant),
-            following mother (if present) else father, up to max_depth.
-            Returns a list of dicts; oldest ancestor first.
-            """
-            chain = []
-            cur = root_pid
-            depth = 0
-            seen = set()
-            while cur not in EMPTY_PID and depth < max_depth:
-                if cur in seen:
-                    break
-                seen.add(cur)
-                snap_obj = _get_arch_snap(cur)
-                if not snap_obj:
-                    break
-                try:
-                    m_id, f_id = self._parents_from_snapshot(snap_obj)
-                except Exception:
-                    m_id, f_id = (None, None)
-
-                mother_snap = _get_arch_snap(m_id) if m_id not in EMPTY_PID else None
-                father_snap = _get_arch_snap(f_id) if f_id not in EMPTY_PID else None
-
-                node = {
-                    "pid": cur,
-                    "gen": _generation_from_snap(snap_obj),
-                    "mother": m_id,
-                    "father": f_id,
-                    "geno": _genotype_string_from_snap(snap_obj),
-                    "geno_m": _genotype_string_from_snap(mother_snap) if mother_snap else "",
-                    "geno_f": _genotype_string_from_snap(father_snap) if father_snap else "",
-                }
-                chain.append(node)
-
-                nxt = m_id if m_id not in EMPTY_PID else f_id
-                if nxt in EMPTY_PID or nxt == cur:
-                    break
-                cur = nxt
-                depth += 1
-
-            chain.reverse()
-            return chain
-
-        def _lineage_tree_lines(root_pid):
-            """
-            Produce a visually nicer ASCII mini-tree with alleles and cross info,
-            ending at root_pid (this plant). If a node is a cross (♀ != ♂),
-            show parental alleles directly under that node.
-            """
-            chain = _build_lineage_chain(root_pid)
-            if not chain:
-                return []
-
-            lines_local = []
-            indent = ""
-            root_str = str(root_pid)
-
-            for idx, node in enumerate(chain):
-                pid_str = str(node["pid"])
-                gen_str = node["gen"] or ""
-                is_leaf = (pid_str == root_str)
-                m_id = node["mother"]
-                f_id = node["father"]
-
-                cross_info = ""
-                if m_id not in EMPTY_PID or f_id not in EMPTY_PID:
-                    if m_id == f_id and m_id not in EMPTY_PID:
-                        if is_leaf:
-                            cross_info = f"(this plant, selfed from #{m_id})"
-                        else:
-                            cross_info = f"(selfed from #{m_id})"
-                    else:
-                        cross_info = f"(♀#{m_id} × ♂#{f_id})"
-                elif is_leaf:
-                    cross_info = "(this plant)"
-
-                if idx == 0:
-                    base = f"{indent}# {pid_str}"
-                else:
-                    base = f"{indent}└─ # {pid_str}"
-
-                if gen_str:
-                    base += f" [{gen_str}]"
-                if cross_info:
-                    base += f" {cross_info}"
-
-                lines_local.append(base.rstrip())
-
-                if node["geno"]:
-                    lines_local.append(f"{indent}   alleles: {node['geno']}")
-
-                have_cross = (
-                    m_id not in EMPTY_PID
-                    and f_id not in EMPTY_PID
-                    and m_id != f_id
-                )
-                if have_cross:
-                    if node["geno_m"]:
-                        lines_local.append(
-                            f"{indent}   ♀#{m_id} alleles: {node['geno_m']}"
-                        )
-                    if node["geno_f"]:
-                        lines_local.append(
-                            f"{indent}   ♂#{f_id} alleles: {node['geno_f']}"
-                        )
-
-                if idx < len(chain) - 1:
-                    lines_local.append(f"{indent}   │")
-                    indent += "   "
-
-            return lines_local
-
-        for cid, csnap in arch_plants.items():
-            try:
-                m2, f2 = self._parents_from_snapshot(csnap)
-            except Exception:
-                m2, f2 = (None, None)
-
-            same = False
-            try:
-                if mid not in (None, "", -1) or fid not in (None, "", -1):
-                    if mid not in (None, "", -1) and fid not in (None, "", -1):
-                        same = (m2 == mid and f2 == fid)
-                    elif mid not in (None, "", -1):
-                        same = (m2 == mid)
-                    elif fid not in (None, "", -1):
-                        same = (f2 == fid)
-            except Exception:
-                same = False
-            if not same:
-                continue
-
-            for tk in trait_keys:
-                v = _trait_from_snap(csnap, tk)
-                if v:
-                    val = str(v).lower()
-                    sib_counters[tk][val] += 1
-
-        def _reduced_ratio(counter):
-            """
-            Convert counts to a decimal ratio of the form X:1
-            Example: {a:13, b:4} → "3,25:1"
-            """
-            vals = [int(c) for c in counter.values() if c > 0]
-
-            if len(vals) < 2:
-                return ""
-
-            a = max(vals)
-            b = min(vals)
-            if b == 0:
-                return ""
-
-            ratio = a / b
-            # two decimal places
-            formatted = f"{ratio:.2f}"
-            # comma instead of dot
-            formatted = formatted.replace(".", ",")
-
-            return f"{formatted}:1"
-
-
-        def _fmt_counts(counter):
-            return "; ".join(f"{k}={v}" for k, v in sorted(counter.items()))
-
-        sib_counts = {}
-        sib_ratios = {}
-        sib_ns = {}
-        for tk in trait_keys:
-            c = sib_counters[tk]
-            sib_counts[tk] = _fmt_counts(c)
-            sib_ratios[tk] = _reduced_ratio(c)
-            sib_ns[tk] = sum(c.values())
-
-        
-        
-        # Prepare a human-readable text export for this plant.
-        # Each export creates a separate .txt file for the selected plant.
-        label = ""
-        try:
-            if isinstance(snap, dict):
-                label = snap.get("label") or ""
-            else:
-                label = getattr(snap, "label", "") or ""
-        except Exception:
-            label = ""
-        if not label:
-            try:
-                label = f"Plant {gen or ''} #{pid}"
-            except Exception:
-                label = str(pid)
-
-        lines = []
-
-        def _add_line(text=""):
-            try:
-                lines.append(str(text))
-            except Exception:
-                lines.append("")
-
-        # Header
-        _add_line(f"Plant ID     : {pid}")
-        _add_line(f"Generation   : {gen or ''}")
-        _add_line(f"Mother ID    : {'' if mid in (None, '', -1) else mid}")
-        _add_line(f"Father ID    : {'' if fid in (None, '', -1) else fid}")
-        _add_line(f"Ancestry     : {ancestry}")
-        _add_line(f"Paternal anc.: {paternal_ancestry}")
-
-        # --- Mendelian law detection: delegate to the shared function --------
-        # This used to be an ~800-line copy-pasted reimplementation of the wizard's
-        # detection logic (sibling counting, family-signature matching, Law 2/3
-        # ratio tests, and now the Pod Shape two-gene epistasis handling). It had
-        # drifted from the wizard's version in several ways in the past. Calling
-        # test_mendelian_laws() directly guarantees the export reports exactly
-        # what the wizard would detect for the same plant.
-        app = getattr(self, "app", None)
-        revealed = bool(getattr(app, "_genotype_revealed", False)) if app is not None else False
-
-        law_res = {}
-        if app is not None:
-            try:
-                from traitinheritanceexplorer import test_mendelian_laws
-                # allow_credit=False: export is informational only and must not
-                # unlock a law behind the wizard's back.
-                law_res = test_mendelian_laws(
-                    app,
-                    archive=getattr(app, "archive", None),
-                    pid=pid,
-                    allow_credit=False,
-                    toast=False,
-                ) or {}
-            except Exception:
-                law_res = {}
-
-        law1_discovered = bool(law_res.get("law1"))
-        law1_reason     = law_res.get("law1_reason") or ""
-
-        law2_discovered = bool(law_res.get("law2"))
-        law2_reason     = law_res.get("law2_reason") or ""
-        law2_trait_name = law_res.get("law2_trait") or ""
-        law2_ratio_str  = (law_res.get("law2_all_valid_ratios") or {}).get(law2_trait_name, "") if law2_discovered else ""
-
-        law3_discovered = bool(law_res.get("law3"))
-        law3_reason     = law_res.get("law3_reason") or ""
-        law3_trait_pair = law_res.get("law3_traits") or ()   # human-readable labels, e.g. ("flower color", "pod color")
-        law3_ratio_str  = ""
-        if law3_discovered:
-            _pairs = law_res.get("law3_all_valid_pairs") or []
-            _ratios = law_res.get("law3_all_valid_pairs_ratios") or {}
-            if _pairs:
-                law3_ratio_str = _ratios.get(frozenset(_pairs[0]), "")
-
-        # --- Write genotype & Mendelian-law blocks to text ------------------
-        _add_line("")
-        _add_line("Genotype view status")
-        _add_line("---------------------")
-        if revealed:
-            _add_line("[X] Genotype has been revealed in this session")
-            _add_line("    (Player could see allele-level information not available to Mendel.)")
-        else:
-            _add_line("[X] Genotype has NOT been revealed in this session <3")
-            _add_line("    (Player used only phenotype information, like Mendel.)")
-        _add_line("")
-
-        # ---------------- Mendelian law achievements (auto-synced with code thresholds) ----------------
-        _add_line("Mendelian laws (based on this plant and its family)")
-        _add_line("---------------------------------------------------")
-
-        # Concise requirement strings (single source of truth)
-        law1_req = (f"Unlock: N ≥ {LAW1_MIN_F1} F1 hybrids showing the same dominant phenotype, "
-                    f"from parents that each proved they breed true "
-                    f"({LAW1_PROOF_MIN} of their own offspring, all alike).")
-
-        law2_req = (
-            f"Unlock: N ≥ {LAW2_MIN_N} F2 offspring, dominant-to-recessive ratio "
-            f"between 2.1:1 and 3.9:1 (≈3:1); grandparents proven true-breeding "
-            f"({LAW1_PROOF_MIN} own offspring each, all alike)."
-        )
-
-        law3_req = (
-            f"Unlock: N ≥ {LAW3_MIN_N} dihybrid F2 offspring, "
-            f"all 4 phenotype classes present, χ² ≤ {LAW3_CHI2_MAX:g} vs 9:3:3:1; "
-            f"grandparents proven true-breeding for both traits."
-        )
-
-        # ---------------- Law 1 — Dominance ----------------
-        if revealed:
-            _add_line("[ ] Law 1 — Law of Dominance")
-            _add_line("    Not credited: genotype view (alleles) was revealed in this session.")
-            _add_line("    ----------------")
-            _add_line(f"    {law1_req}")
-        else:
-            if law1_discovered:
-                _add_line("[X] Law 1 — Law of Dominance")
-                if law1_reason:
-                    _add_line(f"    {law1_reason}")
-                _add_line("    ----------------")
-                _add_line(f"    {law1_req}")
-            else:
-                _add_line("[ ] Law 1 — Law of Dominance")
-                _add_line("    Not yet detected from your phenotype-only crosses.")
-                _add_line("    ----------------")
-                _add_line(f"    {law1_req}")
-
-        _add_line("")
-     
-        # ---------------- Law 2 — Segregation ----------------
-        if revealed:
-            _add_line("[ ] Law 2 — Law of Segregation")
-            _add_line("    Not credited: genotype view (alleles) was revealed in this session.")
-            _add_line("    ----------------")
-            _add_line(f"    {law2_req}")
-        else:
-            if law2_discovered:
-                label = "[X] Law 2 — Law of Segregation"
-                if law2_ratio_str:
-                    label += f" ({law2_ratio_str})"
-                _add_line(label)
-                if law2_reason:
-                    _add_line(f"    {law2_reason}")
-                _add_line("    ----------------")
-                _add_line(f"    {law2_req}")
-            else:
-                _add_line("[ ] Law 2 — Law of Segregation")
-                _add_line("    Not yet detected from your F2 families.")
-                _add_line("    ----------------")
-                _add_line(f"    {law2_req}")
-
-        _add_line("")
-
-        # ---------------- Law 3 — Independent Assortment ----------------
-        if revealed:
-            _add_line("[ ] Law 3 — Law of Independent Assortment")
-            _add_line("    Not credited: genotype view (alleles) was revealed in this session.")
-            _add_line("    ----------------")
-            _add_line(f"    {law3_req}")
-        else:
-            if law3_discovered:
-                label = "[X] Law 3 — Law of Independent Assortment"
-                if law3_ratio_str:
-                    label += f" ({law3_ratio_str})"
-                _add_line(label)
-                if law3_reason:
-                    _add_line(f"    {law3_reason}")
-                _add_line("    ----------------")
-                _add_line(f"    {law3_req}")
-            else:
-                _add_line("[ ] Law 3 — Law of Independent Assortment")
-                _add_line("    Not yet detected from your dihybrid F2 families.")
-                _add_line("    ----------------")
-                _add_line(f"    {law3_req}")
-
-        # -----------------------------------------------------------------------------------------------
-
-        # Lineage mini-tree (ancestors + alleles, with parental alleles for crosses)
-        lineage_lines = _lineage_tree_lines(pid)
-        if lineage_lines:
-            _add_line("Lineage (ancestors + alleles)")
-            _add_line("-------------------------------")
-            for ln in lineage_lines:
-                _add_line(ln)
-            _add_line("")
-
-        _add_line("Genotype")
-        _add_line("---------")
-        _add_line(geno_str or "(none)")
-        _add_line("")
-
-        # === NEW TRAIT BLOCK WITH GENOTYPES NEXT TO PHENOTYPES ===
-
-        def _geno_for_trait(geno, loci):
-            """Return allele string for given locus or list of loci, e.g. 'A/a' or 'P/p; V/V'."""
-            if not isinstance(geno, dict):
-                return ""
-            if isinstance(loci, (str, bytes)):
-                loci = [loci]
-            parts = []
-            for loc in loci:
-                pair = geno.get(loc, None)
-                if not pair or len(pair) < 2:
-                    continue
-                a1, a2 = pair[0], pair[1]
-                parts.append(f"{a1}/{a2}")
-            return "; ".join(parts)
-
-        _add_line("Traits")
-        _add_line("------")
-
-        fc = traits.get('flower_color', '')
-        fc_g = _geno_for_trait(genotype_obj, 'A')
-        _add_line(f"Flower color    : {fc}{f' ({fc_g})' if fc_g else ''}")
-
-        pheno_height = traits.get('plant_height', '')
-        ph_g = _geno_for_trait(genotype_obj, 'Le')
-        _add_line(f"Plant height    : {pheno_height}{f' ({ph_g})' if ph_g else ''}")
-
-        pc = traits.get('pod_color', '')
-        pc_g = _geno_for_trait(genotype_obj, 'Gp')
-        _add_line(f"Pod color       : {pc}{f' ({pc_g})' if pc_g else ''}")
-
-        ps = traits.get('pod_shape', '')
-        ps_g = _geno_for_trait(genotype_obj, ['P', 'V'])
-        _add_line(f"Pod shape       : {ps}{f' ({ps_g})' if ps_g else ''}")
-        
-        ss = traits.get('seed_shape', '')
-        ss_g = _geno_for_trait(genotype_obj, 'R')
-        _add_line(f"Seed shape      : {ss}{f' ({ss_g})' if ss_g else ''}")
-
-        sc = traits.get('seed_color', '')
-        sc_g = _geno_for_trait(genotype_obj, 'I')
-        _add_line(f"Seed color      : {sc}{f' ({sc_g})' if sc_g else ''}")
-
-        # Flower position has no genotype locus
-        fp = traits.get('flower_position', '')
-        fp_g = _geno_for_trait(genotype_obj, ['Fa', 'Mfa'])
-        _add_line(f"Flower position : {fp}{f' ({fp_g})' if fp_g else ''}")
-
-        _add_line("")
-
-        # Sibling distributions section
-        _add_line("Sibling distributions (same parents)")
-        _add_line("------------------------------------")
-        for tk, pretty in [
-            ("flower_color", "Flower color"),
-            ("pod_color", "Pod color"),
-            ("seed_color", "Seed color"),
-            ("seed_shape", "Seed shape"),
-            ("plant_height", "Plant height"),
-        ]:
-            counts = sib_counts.get(tk, "")
-            ratio  = sib_ratios.get(tk, "")
-            n      = sib_ns.get(tk, 0)
-            if not (counts or ratio or n):
-                continue
-            _add_line(f"{pretty}:")
-            _add_line(f"  counts : {counts}")
-            _add_line(f"  ratio  : {ratio}")
-            _add_line(f"  N      : {n}")
-            _add_line("")
-
-        text = "\n".join(lines)
-
-        # One text file per plant export → saved into export/ folder
-        try:
-            fname = f"traits_plant_{pid}.txt"
-        except Exception:
-            fname = "traits_plant_export.txt"
-
-        out_path = os.path.join(EXPORT_DIR, fname)
-
-        # Ensure export directory exists
-        try:
-            os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        except Exception:
-            pass
-
+            out_path = os.path.join(EXPORT_DIR, fname)
+        if not out_path:
+            return
         try:
             with open(out_path, "w", encoding="utf-8") as f:
-                f.write(text)
+                f.write(page)
         except Exception as e:
             try:
-                messagebox.showerror(
-                    "Export traits",
-                    f"Failed to write text file:\n{e}"
-                )
+                messagebox.showerror("Export Plant", f"Failed to write the file:\n{e}")
             except Exception:
                 pass
+            return
+        try:
+            self.app._toast(f"Plant #{pid} exported: {os.path.basename(out_path)}", level="info")
+        except Exception:
+            pass
+        try:
+            import webbrowser
+            webbrowser.open("file://" + os.path.abspath(out_path))
+        except Exception:
+            pass
 
     def _build_layers_archive(self, root):
 
@@ -4195,8 +3547,6 @@ class TraitInheritanceExplorer(_TIEBase):
                 out.append((str(pair[0]), str(pair[1])))
         return out
 
-    def _alleles_text(self, snap, key):
-        return "  ".join(f"{a}/{b}" for a, b in self._alleles_for(snap, key))
 
     def _icon_for_snap(self, trait_key, snap, sx=3, sy=3, target_px=None):
         """Trait picture — a "?" while the trait is still undiscovered."""
@@ -4441,6 +3791,8 @@ class TraitInheritanceExplorer(_TIEBase):
             self._render_cross_tab(g('id', pid))
         elif tab_idx == 2:  # Trait Ratio
             self._render_ratio_tab(g('id', pid))
+        elif tab_idx == 3:  # Inheritance
+            self._render_diagram_tab(g('id', pid))
 
     # ── Smooth (anti-aliased) tree on Windows/Linux ─────────────────────────
     # Tk's canvas draws lines and circles without anti-aliasing there (macOS
@@ -4553,8 +3905,8 @@ class TraitInheritanceExplorer(_TIEBase):
             return None
 
     def _make_export_button(self, parent):
-        """»Export Plant« as a small picture (a sheet with an arrow leaving
-        it); its name shows when the mouse rests on it."""
+        """»Export Plant«: its name and a small picture (a sheet with an arrow
+        leaving it), one button."""
         img = None
         try:
             from PIL import Image as _I, ImageDraw as _D
@@ -4581,50 +3933,41 @@ class TraitInheritanceExplorer(_TIEBase):
             img = _PILImageTk.PhotoImage(im)
         except Exception:
             img = None
+        # »Export Plant«, then the picture: one button (both clickable)
+        box = tk.Frame(parent, bg=self.BG, cursor="hand2", padx=4, pady=2)
+        words = tk.Label(box, text="Export Plant", bg=self.BG, fg=self.FG, cursor="hand2",
+                         font=("Segoe UI", 11, "bold"))
+        words.pack(side="left", padx=(0, 4))
         if img is not None:
-            b = tk.Label(parent, image=img, bg=self.BG, cursor="hand2", padx=4, pady=2)
-            b.image = img
+            pic = tk.Label(box, image=img, bg=self.BG, cursor="hand2")
+            pic.image = img
         else:
-            b = tk.Label(parent, text="\u2b08", bg=self.BG, fg=self.FG, cursor="hand2",
-                         font=("Segoe UI", 14))
-        b.bind("<Button-1>", lambda e: self._export_selected_traits())
-        b.bind("<Enter>", lambda e: b.configure(bg=self.CARD), add="+")
-        b.bind("<Leave>", lambda e: b.configure(bg=self.BG), add="+")
-        tip = {"win": None, "job": None}
+            pic = tk.Label(box, text="\u2b08", bg=self.BG, fg=self.FG, cursor="hand2",
+                           font=("Segoe UI", 14))
+        pic.pack(side="left")
 
-        def _show():
-            tip["job"] = None
-            try:
-                w = tk.Toplevel(b)
-                w.wm_overrideredirect(True)
-                w.attributes("-topmost", True)
-                tk.Label(w, text="Export Plant", bg="#ffffe0", fg="#333333", relief="solid",
-                         borderwidth=1, font=("Segoe UI", 11), padx=6, pady=2).pack()
-                w.update_idletasks()
-                x = b.winfo_rootx() + b.winfo_width() // 2 - w.winfo_reqwidth() // 2
-                w.geometry(f"+{x}+{b.winfo_rooty() + b.winfo_height() + 4}")
-                tip["win"] = w
-            except Exception:
-                pass
-
-        def _enter(e):
-            if tip["job"] is None and tip["win"] is None:
-                tip["job"] = b.after(400, _show)
-
-        def _leave(e=None):
-            if tip["job"] is not None:
-                b.after_cancel(tip["job"])
-                tip["job"] = None
-            if tip["win"] is not None:
+        def _hover(on):
+            for w_ in (box, words, pic):
                 try:
-                    tip["win"].destroy()
+                    w_.configure(bg=self.CARD if on else self.BG)
                 except Exception:
                     pass
-                tip["win"] = None
-        b.bind("<Enter>", _enter, add="+")
-        b.bind("<Leave>", _leave, add="+")
-        b.bind("<Button-1>", _leave, add="+")
-        return b
+
+        def _inside(e):
+            try:
+                w_ = box.winfo_containing(e.x_root, e.y_root)
+                while w_ is not None:
+                    if w_ is box:
+                        return True
+                    w_ = w_.master
+            except Exception:
+                pass
+            return False
+        for w_ in (box, words, pic):
+            w_.bind("<Button-1>", lambda e: self._export_selected_traits())
+            w_.bind("<Enter>", lambda e: _hover(True), add="+")
+            w_.bind("<Leave>", lambda e: (None if _inside(e) else _hover(False)), add="+")
+        return box
 
     def _sync_allele_toggle(self):
         """Show the "Show alleles" switch once the genotype is revealed."""
@@ -4633,14 +3976,16 @@ class TraitInheritanceExplorer(_TIEBase):
             if cb is None:
                 return
             revealed = bool(getattr(self.app, "_genotype_revealed", False))
-            if revealed and not cb.winfo_manager():
-                after = getattr(self, "_reveal_btn", None)
-                if after is not None and after.winfo_manager():
-                    cb.pack(side="right", padx=(0, 4), after=after)
-                else:
-                    cb.pack(side="right", padx=(0, 4), before=getattr(self, "_export_btn", None))
-            elif not revealed and cb.winfo_manager():
-                cb.pack_forget()
+            box = getattr(self, "_title_box", None)
+            if self._family_only():                 # (Plant Roulette: no switch)
+                if cb.winfo_manager():
+                    cb.pack_forget()
+            elif not cb.winfo_manager():
+                cb.pack(side="left", padx=(16, 0), after=box)
+            # the switch as the game has it (also set in the Genotype Viewer)
+            want = bool(revealed and getattr(self.app, "_show_alleles", False))
+            if bool(self._show_alleles_var.get()) != want:
+                self._show_alleles_var.set(want)
             # revealed elsewhere (Genotype Viewer) while this window is open:
             # the trait list loses its "?" too
             if revealed != getattr(self, "_reveal_seen", revealed):
@@ -4679,6 +4024,31 @@ class TraitInheritanceExplorer(_TIEBase):
                               fill=self.FG, tags=tags)       # dark: easy to read
                 x += w
 
+    def _sib_alleles(self, c, csnap, key, w, h):
+        """A pea or plant in the Pod Seeds: its allele letters instead of
+        its picture, like the family tree (when »Show alleles« is on and
+        its genotype is known)."""
+        try:
+            c.delete("sib_allele")
+            pairs = []
+            if self._alleles_on_tree():
+                pairs = self._alleles_for(csnap, key)
+            for it in c.find_withtag("icon") + c.find_withtag("fallback"):
+                c.itemconfig(it, state="hidden" if pairs else "normal")
+            if not pairs:
+                return
+            r = max(10, min(w, h) // 2 - 3)
+            cx, cy = w / 2.0, h / 2.0
+            c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#f3ecdf",
+                          outline="#8B4226", width=2, tags=("sib_allele",))
+            self._draw_allele_pairs(c, cx, cy, pairs, tags=("sib_allele",))
+            try:
+                c.tag_raise("hl")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     def _apply_tree_alleles(self, c, nodes, icon_key):
         """Swap node pictures for allele letters (when switched on) and
         set up the allele hover label."""
@@ -4711,45 +4081,100 @@ class TraitInheritanceExplorer(_TIEBase):
                 pass
         # (no allele overlay on hover any more: »Show alleles« shows them)
 
-    def _tree_hover(self, c, enter):
-        """Hovering a node shows its alleles for the chosen trait — only
-        after the genotype was revealed."""
+
+    def _answer_cyril(self):
         try:
-            c.delete("tip")
+            import missions as _ms
+            _ms.open_prediction(self.app)
         except Exception:
             pass
-        if not enter or not getattr(self.app, "_genotype_revealed", False):
+
+    def _poll_cyril_btn(self):
+        """Show »Answer Abbot Cyril's questions« while they are due."""
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
             return
         try:
-            cur = c.find_withtag("current")
-            if not cur:
-                return
-            pid_str = next((t[5:] for t in c.gettags(cur[0]) if t.startswith("node_")), None)
-            state = getattr(c, "_tree_state", None) or {}
-            items = (state.get("nodes") or {}).get(pid_str)
-            if pid_str is None or not items:
-                return
-            key = state.get("icon_key") or "flower_color"
-            pairs = self._alleles_for(self._get_snap(pid_str), key)
-            if not pairs:
-                return
-            # only the alleles, inside the circle, over the picture: a
-            # plain disc first so the letters read well ("disabled": the
-            # overlay never takes the mouse, so the hover can't flicker)
-            cx, cy = items["center"]
-            rr = _tsc(23)
-            self.app._tie_alleles_hovered = True       # (the tutorial waits for it)
-            c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill="#fbf7ee",
-                          outline="", tags=("tip",), state="disabled")
-            self._draw_allele_pairs(c, cx, cy, pairs, tags=("tip",))
-            for it in c.find_withtag("tip"):
-                c.itemconfig(it, state="disabled")
+            import missions as _ms
+            due = bool(_ms.roulette_questions_due(self.app))
+        except Exception:
+            due = False
+        try:
+            bar = self._cyril_bar
+            if due and not bar.winfo_manager():
+                bar.pack(side="bottom", fill="x", before=self._tree_canvas_frame)
+            elif not due and bar.winfo_manager():
+                bar.pack_forget()
+            if due:
+                # centred under the family tree as drawn (not the pane)
+                c = self.canvas
+                bb = c.bbox("node") or c.bbox("all")     # (the plants, not the band)
+                if bb:
+                    cx = (bb[0] + bb[2]) / 2.0 - c.canvasx(0)
+                    cx += c.winfo_rootx() - bar.winfo_rootx()
+                    bw = self._cyril_btn.winfo_reqwidth()
+                    left = int(max(0, min(cx - bw / 2.0, bar.winfo_width() - bw)))
+                    if self._cyril_btn.pack_info().get("padx") != left:
+                        self._cyril_btn.pack_configure(anchor="w", padx=(left, 0))
+        except Exception:
+            pass
+        try:
+            self.after(1000, self._poll_cyril_btn)
+        except Exception:
+            pass
+
+    _MODE_KEY = {"Seed shape": "seed_shape", "Seed color": "seed_color",
+                 "Flowers": "flower_color", "Height": "plant_height",
+                 "Pod shape": "pod_shape", "Pod color": "pod_color",
+                 "Flower position": "flower_position"}
+
+    def _style_trait_rbs(self):
+        """Plant Roulette: the three traits drawn by the wheel stand out in
+        »Trait shown« (orange) — checked at every redraw, so a TIE opened
+        before the wheel was spun (or before a save was loaded) shows them
+        too; »Flower position« is offered there as well."""
+        rbs = getattr(self, "__dict__", {}).get("_trait_rbs") or {}
+        bar = getattr(self, "_trait_bar", None)
+        if not rbs or bar is None:
+            return
+        fam = self._family_only()
+        drawn = []
+        if fam:
+            try:
+                drawn = list((getattr(self.app, "_active_mission_params", None) or {})
+                             .get("traits") or [])
+            except Exception:
+                drawn = []
+        try:
+            if fam and "Flower position" not in rbs:
+                rb = tk.Radiobutton(bar, text="Flower position", variable=self.trait_mode,
+                                    value="Flower position", bg=self.BG, fg=self.FG,
+                                    selectcolor=self.CARD, activebackground=self.BG,
+                                    indicatoron=True, font=("Segoe UI", 10),
+                                    command=lambda: self._refresh_views())
+                rb.pack(side="left", padx=(0, 6))
+                rbs["Flower position"] = rb
+            fp = rbs.get("Flower position")
+            if fp is not None:
+                if fam and not fp.winfo_manager():
+                    fp.pack(side="left", padx=(0, 6))
+                elif not fam and fp.winfo_manager():
+                    fp.pack_forget()
+            for label, rb in rbs.items():
+                hi = self._MODE_KEY.get(label) in drawn
+                bg_ = "#f3c98b" if hi else self.BG
+                if rb.cget("bg") != bg_:
+                    rb.configure(bg=bg_, activebackground=bg_, padx=(4 if hi else 1),
+                                 font=("Segoe UI", 10, "bold" if hi else "normal"))
         except Exception:
             pass
 
     def _refresh_views(self):
         """Re-render tree and sibling pods on trait-mode change or other triggers."""
         self._sync_allele_toggle()
+        self._style_trait_rbs()
         try:
             self._img_refs = []
             root_id = getattr(self, "current_pid", None)
@@ -4786,6 +4211,8 @@ class TraitInheritanceExplorer(_TIEBase):
                 self._render_siblings(pid)
             elif tab_idx == 2 and root_id is not None:  # Trait Ratio
                 self._render_ratio_tab(root_id)
+            elif tab_idx == 3 and pid is not None:  # Inheritance
+                self._render_diagram_tab(pid)
         except Exception:
             pass
 
@@ -4883,7 +4310,6 @@ class TraitInheritanceExplorer(_TIEBase):
                 NODE_STEP   = _tsc(120)   # pixels per column unit
 
                 n_max = max(len(row) for _, row in layers)
-                content_w = GEN_LABEL_W + x_pad + n_max * NODE_STEP + x_pad
 
                 def _cx(col_f):
                     """Float column index → pixel x, centred within its slot."""
@@ -5433,14 +4859,12 @@ class TraitInheritanceExplorer(_TIEBase):
             return
 
         # Allele suffix next to each value (e.g. "purple (A/a)") — only
-        # once genotype reveal has happened this session, either via the
-        # Genotype Viewer's own Reveal button (self._genotype_revealed on
-        # the app) or this window's own "Reveal Genotype" button (see
-        # _toolbar build, which sets the same flag). trait_name -> locus
-        # mapping matches infer_genotype_from_traits/_on_genetics in
-        # Garden-of-Inheritance.py — pod_shape and flower_position are
-        # each controlled by two loci, not one.
-        _show_alleles = bool(getattr(self.app, "_genotype_revealed", False))
+        # while the alleles are shown (»Show alleles«, here or in the
+        # Genotype Viewer). trait_name -> locus mapping matches
+        # infer_genotype_from_traits/_on_genetics in Garden-of-Inheritance.py
+        # — pod_shape and flower_position are each controlled by two loci.
+        _show_alleles = bool(getattr(self.app, "_genotype_revealed", False)
+                             and getattr(self.app, "_show_alleles", False))
         _geno = {}
         if _show_alleles:
             try:
@@ -5526,7 +4950,7 @@ class TraitInheritanceExplorer(_TIEBase):
         #      depends on geometry propagation having already finished —
         #      and it stays correct even if the user drags the sash to
         #      resize the panel later, not just at initial open.
-        #   2. self._left_panel_w — the known constant _fix_sash requests
+        #   2. self._left_panel_w — the known width _fix_sash_once sets
         #      the sash to sit at, if the live query above isn't
         #      available yet for some reason.
         #   3. A live winfo_width() measurement of traits_container
@@ -5798,6 +5222,7 @@ class TraitInheritanceExplorer(_TIEBase):
                     c.tag_lower(rect_id, sib["img_id"])
             except Exception:
                 pass
+            self._sib_alleles(c, csnap, sib_trait_key, sib["canvas_w"], sib["canvas_h"])
         try:
             _unk = local_counter.pop("?", 0)
             if local_counter:
@@ -6105,6 +5530,7 @@ class TraitInheritanceExplorer(_TIEBase):
                 except Exception:
                     pass
 
+            self._sib_alleles(c, csnap, sib_trait_key, canvas_w, canvas_h)
             siblings_state.append({
                 "canvas": c, "icon_img": im, "img_id": img_id,
                 "canvas_w": canvas_w, "canvas_h": canvas_h,
@@ -6136,8 +5562,6 @@ class TraitInheritanceExplorer(_TIEBase):
                 "card_canvas": card_canvas}
 
     def _render_siblings(self, pid, target_sibs=None, target_ratio=None):
-        _sibs_frame  = target_sibs  if target_sibs  is not None else self.sibs_inner
-        _ratio_frame = target_ratio if target_ratio is not None else self.pods_ratio_frame
         # The Pod Seeds of `pid`'s family are on screen with this trait (a
         # mission asks: "pods:<trait>", see missions._wrinkled_state)
         try:
@@ -7161,6 +6585,12 @@ class TraitInheritanceExplorer(_TIEBase):
 
         plants = (getattr(self.app, "archive", {}).get("plants", {})
                   if hasattr(self, "app") else {})
+        # (imported plants and their offspring don't count: plant_export.py)
+        try:
+            import plant_export as _pe
+            plants = _pe.without_imported(plants, _pe.app_imported_ids(self.app))
+        except Exception:
+            pass
 
         # ---- local helpers (mirrors module-level test_mendelian_laws) ----
         def _geno(s):
@@ -7296,6 +6726,87 @@ class TraitInheritanceExplorer(_TIEBase):
         if pid_:
             self._render_ratio_tab(pid_)
 
+    def _diagram_seen(self, pid, key):
+        """What the plant's own (self-pollinated) offspring showed in the
+        garden: {form: n} (seed traits: its own harvested peas)."""
+        out = {}
+        try:
+            import missions as _ms
+            plants = _ms._all_plants(self.app, include_imported=True)
+            if key in SEED_TRAITS:
+                for r in (_ms._pod_seeds(self.app).get(str(pid)) or []):
+                    d = r.get("donor")
+                    if d not in (None, "") and str(d) != str(pid):
+                        continue
+                    v = r.get(key)
+                    if v:
+                        out[v] = out.get(v, 0) + 1
+            else:
+                for s_ in plants.values():
+                    if s_.get("mom") == str(pid) and s_.get("dad") in (None, str(pid)):
+                        v = _ms._known(s_, key)
+                        if v:
+                            v = "dwarf" if v == "short" else v
+                            out[v] = out.get(v, 0) + 1
+        except Exception:
+            pass
+        return out
+
+    def _render_diagram_tab(self, pid):
+        """The Inheritance view: how the plant got its alleles for one trait
+        and what its own seeds will carry — only once the genotype was
+        revealed (it shows what the game otherwise keeps hidden)."""
+        frame = self.diagram_tab_frame
+        for w in frame.winfo_children():
+            w.destroy()
+        self._style_section_btns()
+        if not getattr(self.app, "_genotype_revealed", False):
+            box = tk.Frame(frame, bg=self.PANEL)
+            box.pack(fill="both", expand=True, padx=self.PAD, pady=30)
+            tk.Label(box, text="\U0001F512  Inheritance", bg=self.PANEL, fg=self.FG,
+                     font=("Segoe UI", 15, "bold")).pack(anchor="w")
+            tk.Label(box, text=("A diagram of how this plant got its alleles from its parents, and "
+                                "what its own seeds will carry: genotype and phenotype, as Mendel "
+                                "worked them out.\n\nIt shows the plants' genotypes, so it opens "
+                                "only once the genotype has been revealed (»Reveal genotype«). "
+                                "After that, no mission can be completed in this garden."),
+                     bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 11), wraplength=520,
+                     justify="left").pack(anchor="w", pady=(6, 0))
+            return
+        if not pid:
+            tk.Label(frame, text="Select a plant to see its inheritance.", bg=self.PANEL,
+                     fg=self.MUTED, font=("Segoe UI", 11)).pack(pady=40)
+            return
+        try:
+            import inheritance_diagram as _idg
+        except Exception:
+            return
+        live = None
+        try:
+            live = next((t.plant for t in getattr(self.app, "tiles", []) or []
+                         if getattr(t, "plant", None) is not None
+                         and str(getattr(t.plant, "id", "")) == str(pid)), None)
+        except Exception:
+            live = None
+        live_geno = (getattr(live, "genotype", None) or {}) if live is not None else None
+        # the trait: the one chosen in »Trait shown« (as the tree, pods and ratios)
+        _mk = {"seed shape": "seed_shape", "seed color": "seed_color", "flowers": "flower_color",
+               "height": "plant_height", "pod shape": "pod_shape", "pod color": "pod_color",
+               "flower position": "flower_position"}
+        try:
+            key = _mk.get((self.trait_mode.get() or "Flowers").lower(), "flower_color")
+        except Exception:
+            key = "flower_color"
+        spec = _idg.build_spec(self._get_snap, pid, key, live_geno=live_geno,
+                               seen=self._diagram_seen(pid, key))
+        if spec is None:
+            tk.Label(frame, text="No genotype recorded for this plant.", bg=self.PANEL,
+                     fg=self.MUTED, font=("Segoe UI", 11)).pack(pady=30)
+            return
+        holder = tk.Frame(frame, bg=self.CARD, highlightthickness=1, highlightbackground="#d9cdb4")
+        holder.pack(padx=self.PAD, pady=(8, self.PAD), anchor="nw")
+        _idg.draw_tk(holder, spec, self.CARD).pack(padx=8, pady=8)
+
     def _render_ratio_tab(self, pid):
         """Populate the Trait Ratio tab: direct siblings → contributing families (with totals) → pooled ratio."""
         frame = self.ratio_tab_frame
@@ -7395,7 +6906,6 @@ class TraitInheritanceExplorer(_TIEBase):
         SEP_BG     = "#e0dccf"
         HDR_FONT   = ("Segoe UI", _fs(11), "bold")
         NOTE_FONT  = ("Segoe UI", _fs(10))
-        MONO_FONT  = ("Consolas", _fs(10))
         GREEN_NOTE = "#4f7a2a"
 
         def _sep():
@@ -7509,7 +7019,6 @@ class TraitInheritanceExplorer(_TIEBase):
             HDR_ROW_FONT  = ("Segoe UI",  _fs(10), "bold")
             DATA_ROW_FONT = ("Consolas",  _fs(11))
             TOT_ROW_FONT  = ("Segoe UI",  _fs(11), "bold")
-            PAD_X = (6, 6)
 
             # configure column weights so the last column fills available space
             for ci, (_, _, minw, stretch) in enumerate(COLS):
@@ -7656,7 +7165,7 @@ class TraitInheritanceExplorer(_TIEBase):
                                    sci_law_parts, compact=True, title="Pooled Ratio",
                                    font_scale=_rfs,
                                    plants=list(plants.values()) if isinstance(plants, dict) else None)
-            # a pooled ratio of exactly 3,00 : 1 over more than 300 plants is
+            # a pooled ratio of exactly 3.00 : 1 over more than 100 plants is
             # an achievement (see GardenApp._on_pooled_ratio)
             try:
                 _hook = getattr(self.app, "_on_pooled_ratio", None)
@@ -7716,7 +7225,7 @@ class TraitInheritanceExplorer(_TIEBase):
         self._switch_tab_frame(tab_idx)
         # Hide the shared trait toolbar on Punnett Square (it has its own title selectors)
         try:
-            if tab_idx in (0, 1):  # Pod Seeds has its own line, Punnett Square its title
+            if tab_idx in (0, 1, 3):  # Pod Seeds has its own line, Punnett Square its title
                 self._shared_toolbar.pack_forget()
             else:
                 self._shared_toolbar.pack(side="top", fill="x",
@@ -7741,6 +7250,8 @@ class TraitInheritanceExplorer(_TIEBase):
             self._render_cross_tab(getattr(self, "_cross_pid", None) or pods_pid)
         elif tab_idx == 2:  # Trait Ratio
             self._render_ratio_tab(pods_pid)
+        elif tab_idx == 3:  # Inheritance
+            self._render_diagram_tab(pods_pid)
         self._tab_drawn = self._tab_state()
         self._schedule_settle_resize()
 
@@ -7930,6 +7441,16 @@ class TraitInheritanceExplorer(_TIEBase):
                     notebook_h = max(600, getattr(self, "_pods_content_h", 0) + TAB_BAR
                                      + TOGGLES + RATIO_H + CHROME_V)
 
+            elif tab_idx == 3:
+                # Inheritance: as large as its diagram and the trait line
+                try:
+                    self.diagram_tab_frame.update_idletasks()
+                    rw = self.diagram_tab_frame.winfo_reqwidth()
+                    rh = self.diagram_tab_frame.winfo_reqheight()
+                except Exception:
+                    rw, rh = 700, 600
+                notebook_w = max(_tsc(520), rw + PAD + 20)
+                notebook_h = max(_tsc(420), rh + HEADER_H + 40)
             else:
                 notebook_w = notebook_h = 0          # none of the three views is open
             # what the other open sections need in height
@@ -8074,7 +7595,6 @@ class TraitInheritanceExplorer(_TIEBase):
                 if isinstance(w, ttk.Panedwindow):
                     outer = w
                     break
-            st = getattr(self, "_sections", None) or {}
             if (outer is not None and len(outer.panes()) > 1 and left_w):
                 outer.sashpos(0, left_w)
             if not (self._pane_in(self._right_split, self._lineage_pane)
@@ -8127,6 +7647,8 @@ class TraitInheritanceExplorer(_TIEBase):
             self._render_cross_tab(g('id', pid))
         elif tab_idx == 2:  # Trait Ratio
             self._render_ratio_tab(g('id', pid))
+        elif tab_idx == 3:  # Inheritance
+            self._render_diagram_tab(g('id', pid))
         self._tab_drawn = self._tab_state()
     # =========================================================================
     # Cross Diagrams tab — Punnett square renderer
@@ -8759,8 +8281,6 @@ class TraitInheritanceExplorer(_TIEBase):
                 # Genotype strings per trait
                 t1_alleles = sorted([ra1, ca1], key=lambda x: (x.islower(), x.lower()))
                 t2_alleles = sorted([ra2, ca2], key=lambda x: (x.islower(), x.lower()))
-                geno1 = "".join(t1_alleles)
-                geno2 = "".join(t2_alleles)
 
                 is_dom_t1 = d1 in [ra1, ca1]
                 is_dom_t2 = d2 in [ra2, ca2]

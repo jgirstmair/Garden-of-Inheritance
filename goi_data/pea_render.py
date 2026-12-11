@@ -33,8 +33,15 @@ PAINT_WARM = (1.02, 2, 0.97)   # a hint of golden light: red x1.02 +2, blue x0.9
 PAINT_SAT = 1.12     # a little more colour, so the painted plants stay lush green
 PAINTERLY = True     # soft, hand-painted polish (set per call by plant_image)
 STAKED = False       # "staked" style: support stake, smaller pods, soft outline
-TENDRIL_FRAME = 0    # 0 = tendrils at rest; 1, 2 = tips bent a little (see render)
-TENDRIL_FRAMES = 3
+TENDRIL_FRAME = 0    # 0 = at rest; 1..4 = the plant swaying (see SWAY)
+TENDRIL_FRAMES = 5
+# The slow nodding of a growing pea (as in time-lapse films): in frame f the
+# stem leans by SWAY[f] (right +, left -) — the top most, the foot not at
+# all — and the tendril tips curl a little further, each its own way. The
+# game steps through 0, 1, 2, 1, 0 (or 0, 3, 4, 3, 0) on a few plants at a
+# time; each frame is drawn once per picture and then only swapped.
+SWAY = (0.0, 0.5, 1.0, -0.5, -1.0)
+SWAY_PX = 2.2        # how far the top of a full-grown plant moves (tile pixels)
 # Dead plant: the plant as it was, but dried out — every part brown and
 # shrivelled, leaves hanging limp against the stem, the top bowed over.
 DEAD = False
@@ -48,7 +55,7 @@ CAPTURE = False
 TENDRIL_AMP = 0.55   # how far a tendril tip may bend (radians, roughly)
 
 # ---------------------------------------------------------------- colours
-OUT = (16, 20, 14, 255)          # thin, nearly black outline (~1 px in the tile)
+OUT = (22, 38, 20, 255)          # thin outline (~1 px in the tile): a deep green, not black
 HEIGHT = 0.9                     # overall plant height factor
 DEPTH_ALPHA = 1.0                # leaves on the far side are drawn this opaque (depth cue)
 DEPTH_BRIGHT = 0.15              # ...and this much brighter, as if further away in the light
@@ -69,7 +76,8 @@ POD_DRY_OUT = (40, 30, 16, 255)
 SEED = (122, 200, 70, 255)
 SEED_COL = {"yellow": ((232, 204, 78, 255), (120, 96, 30, 255)),
             "green": ((128, 186, 76, 255), (44, 80, 30, 255))}
-TENDRIL = (70, 112, 58, 255)        # thin stalks and tendrils
+TENDRIL = (70, 112, 58, 255)        # thin stalks
+TENDRIL_CURL = (128, 160, 92, 255)  # the tendrils themselves: pale, fine (as in the time-lapse)
 
 # ---------------------------------------------------------------- timing (days)
 GERMINATE = 3          # seed leaves appear
@@ -82,6 +90,7 @@ OPEN_AFTER = 3         # bud -> open flower
 FLOWER_DAYS = 4        # open flower lasts
 POD_GROW = 8           # pod grows to full size
 POD_DRY_DAYS = 22      # then dries / ripens
+WITHER_DAYS = 5.0      # the dry flower stays on the young pod this long
 SENESCE = 70           # leaves start yellowing
 
 
@@ -292,6 +301,14 @@ def leaf(d, x, y, ang, length, width, col, back=False):
     x1, y1 = x + math.cos(ang) * length * 0.2, y + math.sin(ang) * length * 0.2
     x2, y2 = x + math.cos(ang) * length * 0.75, y + math.sin(ang) * length * 0.75
     d.line((x1, y1, x2, y2), fill=mix(col, (255, 255, 255, 255), 0.25), width=SS)
+    # a few fine side veins, curving out toward the tip (painted style)
+    if PAINTERLY and dmg != "dry" and length > 6 * SS:
+        vc = mix(col, (255, 255, 255, 255), 0.14)
+        for t in (0.34, 0.52, 0.68):
+            for side in (-1, 1):
+                bx_, by_ = _rot(length * t, 0.0, ang)
+                ex_, ey_ = _rot(length * (t + 0.16), side * width * 0.26, ang)
+                d.line((x + bx_, y + by_, x + ex_, y + ey_), fill=vc, width=max(1, SS // 2))
     if dmg == "spots":
         for _ in range(1 + int(_sick["level"] * 1.6 + rng.random() * 0.8)):
             t, o = rng.uniform(0.3, 0.8), rng.uniform(-0.28, 0.28)
@@ -386,7 +403,7 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
     _layers["img"] = back_img
     ground = HS - 6 * SS
     cx = S // 2
-    _layers["crumbs"] = (plant, cx, ground)      # drawn in _finish, in front of the stem foot
+    _layers["crumbs"] = (plant, cx, ground, age)  # drawn in _finish, in front of the stem foot
     _layers.pop("cap_mask", None)
     _layers["parts_out"] = None
     if CAPTURE:
@@ -465,6 +482,20 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
         k = (y_base - room) / max(1.0, (y_base - nodes[-1][1]))
         nodes = nodes[:2] + [(nx_, y_base - (y_base - ny_) * k) for nx_, ny_ in nodes[2:]]
 
+    # swaying (frames 1..4): the stem bends, more towards the top; young
+    # plants and plants tied to a stake move less
+    lean = 0.0 if DEAD else SWAY[TENDRIL_FRAME % len(SWAY)]
+    if lean:
+        h0 = max(1.0, ground - nodes[-1][1])
+        amp = lean * SWAY_PX * SS * min(1.0, h0 / (34.0 * SS))
+        if STAKED and age >= STAKE_FROM:
+            amp *= 0.55
+        sway_dx = [amp * max(0.0, (ground - ny_) / h0) ** 1.6 for _, ny_ in nodes]
+        nodes = [(nx_ + dx_, ny_) for (nx_, ny_), dx_ in zip(nodes, sway_dx)]
+    else:
+        sway_dx = [0.0] * len(nodes)
+    h_all = max(1.0, ground - nodes[-1][1])
+
     # Support stake from the leafy stage on, as Mendel kept his peas
     # upright "mit Stäben, Baumzweigen und gespannten Schnüren" — behind
     # the plant, with a couple of string ties to the stem.
@@ -474,8 +505,11 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
         if sl is not None:
             _draw_stake(ImageDraw.Draw(sl), plant, cx, ground, [], max(old, 0.7))
 
-    # Stem (thicker at the base)
+    # Stem (thicker at the base), round: a light stripe on its sunlit side
     thick_line(d, nodes, stem_col, int((2.2 if DEAD else 3) * SS))
+    if PAINTERLY and not DEAD:
+        d.line([(x_ - 0.7 * SS, y_) for x_, y_ in nodes], fill=mix(stem_col, LEAF_HI, 0.45),
+               width=max(1, int(0.8 * SS)), joint="curve")
 
     seed_leaves(*nodes[1])
 
@@ -492,8 +526,9 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
         spread = (0.95 + plant.spread_var + 0.45 * droop) * (0.15 + 0.85 * unfold)
         if not plant.tall:
             spread += 0.25                                # dwarfs grow bushier
+        sway_rot = lean * 0.07 * (ground - ny) / h_all          # leaves follow the nod
         for s in (-1, 1):
-            ang = -math.pi / 2 + s * spread + plant.tilt[i]
+            ang = -math.pi / 2 + s * spread + plant.tilt[i] + sway_rot
             leaf(d, nx, ny, ang, 11 * SS * g * size * plant.size_var, 7 * SS * g * size * plant.size_var,
                  leaf_col if s < 0 else mix(leaf_col, OUT, 0.08),
                  back=(unfold > 0.5 and (s > 0) == (i % 2 == 1)))    # alternating sides behind
@@ -504,7 +539,7 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
                 and (plant.tall or i % 2 == 0)):      # dwarfs: side leaves only now and then
             side = 1 if i % 2 else -1
             reach = min(1.0, (node_age - 2.5) / 6.0) * size
-            pang = -math.pi / 2 + side * (0.8 + 0.25 * droop) + wiggle() * 0.6
+            pang = -math.pi / 2 + side * (0.8 + 0.25 * droop) + wiggle() * 0.6 + sway_rot * 1.4
             L = 24 * SS * reach * plant.side_reach
             if DEAD:                           # limp: shorter, hanging down
                 L *= 0.55
@@ -519,13 +554,14 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
                      mix(leaf_col, LEAF_HI, 0.15), back=(s2 > 0))
             # tendril: three thin branches with curled ends
             for b in (-0.5, 0.05):
-                # tendrils are mobile: in frames 1 / 2 each tip bends a
-                # little up or down (its own amount, fixed per plant)
+                # tendrils search on their own: while the plant sways each
+                # tip curls a little tighter or opens (its own way, fixed
+                # per plant, growing with the sway — so the steps are smooth)
                 o = 0.0
-                if TENDRIL_FRAME:
+                if lean:
                     tr_ = random.Random(int(getattr(plant, "rseed", 0) or 0) * 131 + i * 17
-                                        + int(b * 100) + TENDRIL_FRAME * 7919)
-                    o = tr_.uniform(-1.0, 1.0) * TENDRIL_AMP
+                                        + int(b * 100) + (7919 if lean > 0 else 3301))
+                    o = (tr_.uniform(-1.0, 1.0) * 0.85 + 0.35 * lean) * abs(lean) * TENDRIL_AMP
                 ba = pang + b + o * 0.35
                 bl = 9 * SS * reach * (0.5 if DEAD else 1.0)
                 bx, by = ex + math.cos(ba) * bl, ey + math.sin(ba) * bl
@@ -534,14 +570,15 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
                     a = ba + side * (k + 1) * (0.9 + o * 0.45)
                     rr = 2.2 * SS * reach
                     pts.append((pts[-1][0] + math.cos(a) * rr, pts[-1][1] + math.sin(a) * rr))
-                d.line(pts, fill=thin, width=SS - 1, joint="curve")
+                d.line(pts, fill=(thin if DEAD else TENDRIL_CURL), width=max(1, SS - 2),
+                       joint="curve")
 
     # Growing tip: a folded bud of young leaves, as in the video
     if not (plant.terminal and n >= plant.max_nodes - 1) and n < plant.max_nodes:
         tx, ty = nodes[-1]
         k = 0.6 + 0.4 * grow
         for s2 in (-1, 1):
-            leaf(d, tx, ty, -math.pi / 2 + s2 * 0.16 + plant.tilt[n] * 0.5, 9 * SS * k,
+            leaf(d, tx, ty, -math.pi / 2 + s2 * 0.16 + plant.tilt[n] * 0.5 + lean * 0.2, 9 * SS * k,
                  6 * SS * k, mix(leaf_col, LEAF_HI, 0.1 if s2 < 0 else 0.0))
 
     # Flowers / pods — same size on tall and dwarf plants. Only as many
@@ -577,7 +614,7 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
             ln *= 0.8
             fx, fy = nx + math.cos(ang) * ln, ny + math.sin(ang) * ln
         d.line((nx, ny, fx, fy), fill=POD_DRY_OUT if DEAD else OUT, width=SS + 1)  # flower stalk
-        _flower_or_pod(d, plant, fx, fy, age - start, ang)
+        _flower_or_pod(d, plant, fx, fy, age - start, ang, rest_x=fx - sway_dx[node + 1])
 
     # Re-flowering: new buds where ripe pods were — on the upper nodes,
     # on the other side of the stem (at most 4 drawn).
@@ -598,7 +635,7 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
         nx, ny = nodes[node + 1]
         fx, fy = nx + math.cos(ang) * ln, ny + math.sin(ang) * ln
         d.line((nx, ny, fx, fy), fill=OUT, width=SS + 1)
-        _flower_or_pod(d, plant, fx, fy, float(tm), ang)
+        _flower_or_pod(d, plant, fx, fy, float(tm), ang, rest_x=fx - sway_dx[node + 1])
 
     if CAPTURE:
         # the flowers and pods back onto the picture (on top, as drawn last),
@@ -663,7 +700,7 @@ def _oval(P, cx, cy, rx, ry, rot=0.0, n=20):
     return pts
 
 
-def _draw_flower(d, plant, fx, fy, ang, k, wilt):
+def _draw_flower(d, plant, fx, fy, ang, k, wilt, rest_x=None):
     """Pea flower seen from the side, as in the garden: the large rounded
     standard petal (banner) stands up behind with fine dark veins and a
     deeper-coloured base, two rounded wing petals point forward over the
@@ -673,14 +710,21 @@ def _draw_flower(d, plant, fx, fy, ang, k, wilt):
     brown = (176, 156, 120, 255)
     # every flower a little different: size, how it is turned, how far the
     # banner is open — and now and then one seen from the front
-    rng = random.Random(int(fx) * 7919 + int(fy) * 104729 + int(getattr(plant, "rseed", 0) or 0))
+    # (seeded by where the flower sits at rest, so a swaying plant keeps it)
+    rx = fx if rest_x is None else rest_x + 1e-6
+    rng = random.Random(int(rx) * 7919 + int(fy) * 104729 + int(getattr(plant, "rseed", 0) or 0))
     k *= rng.uniform(0.88, 1.10)
     ang += rng.uniform(-0.35, 0.35)
     open_ = rng.uniform(0.85, 1.15)
     wing_turn = rng.uniform(-0.25, 0.25)
-    if rng.random() < 0.22:
+    if rng.random() < 0.22 and wilt < 0.35:
         _draw_flower_front(d, plant, fx, fy, k, wilt, rng)
         return
+    # fading: the flower nods down on its stalk and the banner closes
+    # over the wings (it then sits on the young pod as a dry cap)
+    if wilt > 0:
+        hang = math.pi / 2 if math.cos(ang) >= 0 else math.pi / 2 - 2 * math.pi
+        ang += (hang - ang) * 0.6 * wilt
     std = mix(pal["std"], brown, wilt * 0.6)
     std_base = mix(pal["std_base"], brown, wilt * 0.6)
     wing = mix(pal["wing"], brown, wilt * 0.6)
@@ -696,7 +740,9 @@ def _draw_flower(d, plant, fx, fy, ang, k, wilt):
         t = math.radians(a)
         r = (6.6 + 0.8 * math.cos(2 * t)) * u * shrink * open_
         notch = 0.8 if abs(math.sin(t) * up + 1) < 0.2 else 1.0
-        sp.append(P(3.2 * u + math.cos(t) * r * 0.78, up * 5.4 * u + math.sin(t) * r * notch))
+        fold = 1.0 - 0.45 * wilt                       # the banner closes as it fades
+        sp.append(P(3.2 * u + math.cos(t) * r * 0.78 * (1 + 0.2 * wilt),
+                    up * 5.4 * u * fold + math.sin(t) * r * notch * fold))
     poly(d, sp, std, out=pal["out"])
     # deeper colour towards its base, and the fine radiating veins
     d.polygon(_oval(P, 3.2 * u, up * 2.2 * u, 3.0 * u * shrink, 2.2 * u * shrink), fill=std_base)
@@ -765,7 +811,7 @@ def _draw_bud(d, plant, fx, fy, ang, g):
     _calyx(d, P, 0.9)
 
 
-def _draw_pod(d, plant, fx, fy, side, g, dry):
+def _draw_pod(d, plant, fx, fy, side, g, dry, gw=None, withered=0.0):
     """Pea pod hanging from the flower stalk: slightly sickle-shaped with a
     slender curved beak, the star-shaped green calyx at the top, a light
     band along the back with the seam, a shaded belly and — once the peas
@@ -777,7 +823,9 @@ def _draw_pod(d, plant, fx, fy, side, g, dry):
     light = mix(col, (255, 255, 225, 255), 0.38)
     shade = mix(col, (30, 50, 20, 255), 0.22)
     seam = mix(mix(base, (255, 255, 230, 255), 0.55), POD_DRY_OUT, dry * 0.7)
-    L, W = 20.5 * SS * g, 5.5 * SS * g             # (~15 % smaller than the first pods)
+    # (young pods grow long and flat first, then the peas fill them out)
+    gw = g if gw is None else gw
+    L, W = 20.5 * SS * g, 5.5 * SS * max(0.3, gw)    # (~15 % smaller than the first pods)
     hang = math.pi / 2 - side * 0.28                  # down, a little outward
     P = _local(fx, fy, hang)
     n_seeds = 6
@@ -789,7 +837,7 @@ def _draw_pod(d, plant, fx, fy, side, g, dry):
         bump = 0.5 - 0.5 * math.cos(2 * math.pi * n_seeds * u)        # smooth: 0 between peas, 1 on a pea
         if plant.constricted:
             w *= 0.74 + 0.26 * bump                   # waists between the peas (a little gentler)
-        elif g > 0.6:
+        elif gw > 0.6:
             w *= 0.95 + 0.05 * bump                                      # peas showing a little
         top = curve - W * 0.28
         back.append(P(u * L, top))
@@ -803,7 +851,7 @@ def _draw_pod(d, plant, fx, fy, side, g, dry):
     if g > 0.25:
         d.polygon(back[1:-1] + hl[-2:0:-1], fill=light)           # sunlit back
         d.polygon(sh[1:-1] + belly[-2:0:-1], fill=shade)          # shaded belly
-        if g > 0.6 and dry < 0.6:
+        if gw > 0.6 and dry < 0.6:
             # the peas inside: soft rounded highlights along the middle
             for j in range(n_seeds):
                 uu = (j + 0.5) / n_seeds * 0.92 + 0.03
@@ -820,29 +868,44 @@ def _draw_pod(d, plant, fx, fy, side, g, dry):
             a_ = P(u * L, -W * 0.1)
             b_ = P(u * L + 1.5 * SS, W * 0.45)
             d.line([a_, b_], fill=mix(col, POD_DRY_OUT, 0.5 * dry), width=max(1, SS - 1))
+    if withered > 0.12:
+        _draw_withered(d, plant, P, L - 1.2 * SS * g, -W * 0.18, withered)
     _calyx(d, _local(fx, fy, hang), 0.95, col=mix(CALYX, POD_DRY, dry))
+
+
+def _draw_withered(d, plant, P, x0, y0, left):
+    """The dried flower still sitting on the tip of a young pod (as in the
+    flower-to-pod films: the pod grows out of the calyx and pushes the
+    faded flower ahead of it): a crumpled papery cap, pale with the keel's
+    darker end, shrinking as it falls off. `left` 1 -> 0. P maps the pod's
+    own coordinates (x along the pod)."""
+    pal = PURPLE if plant.purple else WHITE
+    paper = mix(pal["std"], (236, 230, 214, 255), 0.55) if plant.purple else (232, 228, 206, 255)
+    paper = mix(paper, (176, 150, 116, 255), 0.35 * (1 - left))
+    dark = (78, 34, 74, 255) if plant.purple else (150, 124, 88, 255)
+    rim = mix(paper, pal["out"], 0.5)
+    k = SS * (0.6 + 0.4 * left)
+    rng = random.Random(int(getattr(plant, "rseed", 0) or 0) * 53 + int(x0) % 97)
+    pts = []
+    for j in range(12):
+        t = 2 * math.pi * j / 12
+        rr = rng.uniform(0.75, 1.12)
+        pts.append(P(x0 + (1.6 + math.cos(t) * 3.4 * rr) * k, y0 + math.sin(t) * 2.5 * rr * k))
+    d.polygon(pts, fill=paper)
+    # the keel's dark, shrivelled end
+    d.polygon(_oval(P, x0 + 3.9 * k, y0 + 0.4 * k, 1.7 * k, 1.5 * k, rot=0.3), fill=dark)
+    d.line(pts + [pts[0]], fill=rim, width=1)
+    for j in range(3):                                   # crumpled creases
+        yy = y0 + (j - 1) * 1.0 * k
+        d.line([P(x0 - 1.0 * k, yy * 0.9), P(x0 + (1.2 + rng.uniform(-0.5, 0.5)) * k, yy)],
+               fill=rim, width=1)
 
 
 THREAD = (200, 40, 40, 255)        # red thread: emasculated flower
 TAG = (250, 248, 236, 255)          # small paper tag: pollinated (crossed) flower
 
 
-def _draw_marks(d, nx, ny, fx, fy, mk):
-    """The gardener's marks on a flower stalk, which stay on the pod: a red
-    thread for an emasculated flower, a little white tag for a pollinated
-    one."""
-    mx, my = nx + (fx - nx) * 0.45, ny + (fy - ny) * 0.45
-    if mk.get("e"):
-        r = 1.6 * SS
-        d.ellipse((mx - r, my - r, mx + r, my + r), outline=THREAD, width=SS)
-    if mk.get("p"):
-        tx, ty = mx + 1.5 * SS, my + 1.0 * SS
-        d.line((mx, my, tx, ty), fill=OUT, width=1)
-        w, h = 3.2 * SS, 4.2 * SS
-        d.rectangle((tx - w / 2, ty, tx + w / 2, ty + h), fill=TAG, outline=OUT, width=max(1, SS - 1))
-
-
-def _flower_or_pod(d, plant, fx, fy, t, ang):
+def _flower_or_pod(d, plant, fx, fy, t, ang, rest_x=None):
     if CAPTURE:
         d = _layers["cap_fl"] if t < OPEN_AFTER + FLOWER_DAYS else _layers["cap_pod"]
     if DEAD and t < OPEN_AFTER + FLOWER_DAYS:
@@ -864,15 +927,19 @@ def _flower_or_pod(d, plant, fx, fy, t, ang):
     t -= OPEN_AFTER
     if t < FLOWER_DAYS:                                  # open flower
         wilt = max(0.0, (t - FLOWER_DAYS * 0.6) / (FLOWER_DAYS * 0.4))
-        _draw_flower(d, plant, fx, fy, ang, 1.0, wilt)
+        _draw_flower(d, plant, fx, fy, ang, 1.0, wilt, rest_x=rest_x)
         return
     t -= FLOWER_DAYS
-    g = min(1.0, 0.3 + 0.7 * t / POD_GROW)
+    # the young pod comes out of the faded flower: first long and flat
+    # (the dry flower still on it for a few days), then it fills out
+    g = min(1.0, 0.22 + 0.78 * t / (POD_GROW * 0.7))
+    gw = min(1.0, 0.3 + 0.7 * (t / POD_GROW) ** 1.3)
     dry = max(0.0, min(1.0, (t - POD_GROW) / POD_DRY_DAYS))
+    withered = max(0.0, 1.0 - t / WITHER_DAYS)
     side = 1 if math.cos(ang) >= 0 else -1
     if DEAD:
-        g, dry = g * 0.85, max(dry, 0.9)      # shrunk and dried
-    _draw_pod(d, plant, fx, fy, side, g, dry)
+        g, gw, dry, withered = g * 0.85, g * 0.85, max(dry, 0.9), 0.0     # shrunk and dried
+    _draw_pod(d, plant, fx, fy, side, g, dry, gw=gw, withered=withered)
 
 
 HS = int(S * 1.5)        # drawing canvas height (headroom above the tile picture)
@@ -888,6 +955,13 @@ _LUT_BACK = [min(255, int(v * (1.0 + DEPTH_BRIGHT))) for v in range(256)]
 _LUT_BACK_A = [int(v * DEPTH_ALPHA) for v in range(256)]
 _LUT_WARM_R = [min(255, int(v * PAINT_WARM[0] + PAINT_WARM[1])) for v in range(256)]
 _LUT_WARM_B = [int(v * PAINT_WARM[2]) for v in range(256)]
+# sky light (see _sky_light): deeper and cooler below, sunlit and warmer above
+_LUT_DEEP = ([int(v * 0.80) for v in range(256)], [int(v * 0.84) for v in range(256)],
+             [min(255, int(v * 0.92)) for v in range(256)])
+_LUT_SUNLIT = ([min(255, int(v * 1.10 + 6)) for v in range(256)],
+               [min(255, int(v * 1.08 + 4)) for v in range(256)],
+               [min(255, int(v * 1.0)) for v in range(256)])
+_LUT_RIM = [int(min(255, v) * 0.42) for v in range(256)]
 
 
 def _fit(img, companion=None):
@@ -920,9 +994,10 @@ def _fit(img, companion=None):
 
 SOIL = ((150, 112, 72, 255), (176, 136, 92, 255), (120, 86, 54, 255), (196, 160, 112, 255),
         (96, 68, 42, 255))
+CRUMB_OUT = (16, 20, 14, 255)     # the crumbs keep their dark rim
 
 
-def _draw_crumbs(d, plant, cx, ground):
+def _draw_crumbs(d, plant, cx, ground, age=99.0):
     """A few tiny crumbs of earth where the stem meets the soil (fixed per
     plant, so they don't jump around between redraws)."""
     r = random.Random(int(getattr(plant, "rseed", 0) or 0) * 31 + 7)
@@ -933,7 +1008,7 @@ def _draw_crumbs(d, plant, cx, ground):
         w = r.uniform(0.8, 1.9) * SS
         h = w * r.uniform(0.6, 0.9)
         col = r.choice(SOIL)
-        d.ellipse((x - w, y - h, x + w, y + h), fill=col, outline=mix(col, OUT, 0.55), width=1)
+        d.ellipse((x - w, y - h, x + w, y + h), fill=col, outline=mix(col, CRUMB_OUT, 0.55), width=1)
         # a tiny light speck on top
         d.ellipse((x - w * 0.45, y - h * 0.75, x, y - h * 0.2), fill=mix(col, (255, 240, 210, 255), 0.35))
 
@@ -993,7 +1068,7 @@ def _finish(img):
         solid = ImageChops.multiply(solid.filter(ImageFilter.MaxFilter(3)),
                                     m.filter(ImageFilter.MaxFilter(3)))
         edge = ImageChops.subtract(solid, m)
-    line = Image.new("RGBA", (out_px, out_px), (14, 16, 12, 0))
+    line = Image.new("RGBA", (out_px, out_px), (20, 36, 18, 0))
     line.putalpha(edge.point(_LUT_EDGE_SOFT))
     return Image.alpha_composite(small, line)
 
@@ -1017,8 +1092,37 @@ def _paint_polish(img):
     rgb = Image.blend(rgb, ImageChops.screen(rgb, glow), PAINT_GLOW)
     if PAINT_SAT != 1.0:
         rgb = ImageEnhance.Color(rgb).enhance(PAINT_SAT)
+    # light from above: the top of the plant a touch brighter and warmer,
+    # its lower part a little deeper and cooler (like sky light in a
+    # painted film), and a soft warm rim where edges face the light
+    rgb = _sky_light(rgb, a)
     out = Image.merge("RGBA", (*rgb.split(), a))
     return _ground_shadow(out, a, k)
+
+
+_SKY = {}
+
+
+def _sky_light(rgb, a):
+    W, H = rgb.size
+    g = _SKY.get((W, H))
+    if g is None:
+        lin = Image.linear_gradient("L").resize((W, H))          # 0 top .. 255 bottom
+        g = (lin.point(lambda v: int(max(0.0, v - 110) * 0.55)),   # shade below
+             lin.point(lambda v: int(max(0.0, 150 - v) * 0.30)))   # light above
+        _SKY[(W, H)] = g
+    shade_m, light_m = g
+    deep = Image.merge("RGB", [c.point(lut) for c, lut in zip(rgb.split(), _LUT_DEEP)])
+    rgb = Image.composite(deep, rgb, shade_m)
+    warm = Image.merge("RGB", [c.point(lut) for c, lut in zip(rgb.split(), _LUT_SUNLIT)])
+    rgb = Image.composite(warm, rgb, light_m)
+    # rim: inside pixels whose upper-left neighbour is outside the plant
+    px = max(1, int(round(W / 64.0)))
+    sh = ImageChops.offset(a, px, px)
+    rim = ImageChops.subtract(a, sh).filter(ImageFilter.GaussianBlur(0.5 * px))
+    rim = rim.point(_LUT_RIM)
+    rgb = Image.composite(Image.new("RGB", (W, H), (255, 242, 196)), rgb, rim)
+    return rgb
 
 
 def _ground_shadow(out, a=None, k=None):

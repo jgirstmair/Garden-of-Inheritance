@@ -287,49 +287,6 @@ def trait_icon_path(trait: str, value: str) -> str:
     return path if cached_path_exists(path) else ""
 
 
-def pod_icon_path(shape: str) -> str:
-    """
-    Resolve icon path for pod shape.
-    
-    Args:
-        shape: Pod shape (e.g., "inflated", "constricted")
-        
-    Returns:
-        Path to icon file, or empty string if not found
-    """
-    shape_normalized = (shape or "").strip().lower().replace(" ", "_")
-    if not shape_normalized:
-        return ""
-    
-    candidates = [
-        os.path.join(ICONS_DIR, f"pod_shape_{shape_normalized}.png"),
-        os.path.join(ICONS_DIR, f"pod_{shape_normalized}.png"),
-        os.path.join(ICONS_DIR, f"pods_{shape_normalized}.png"),
-        os.path.join(ICONS_DIR, "pod_shape", f"{shape_normalized}.png"),
-        os.path.join(ICONS_DIR, "pod", f"{shape_normalized}.png"),
-        os.path.join(ICONS_DIR, "pods", f"{shape_normalized}.png"),
-        os.path.join(ICONS_DIR, "traits", f"pod_shape_{shape_normalized}.png"),
-        os.path.join(ICONS_DIR, "traits", "pod", f"{shape_normalized}.png"),
-    ]
-    
-    for path in candidates:
-        try:
-            if cached_path_exists(path):
-                return path
-        except Exception:
-            pass
-    
-    # Try using generic trait icon resolver
-    try:
-        path = trait_icon_path("pod_shape", shape_normalized)
-        if path:
-            return path
-    except Exception:
-        pass
-    
-    return ""
-
-
 def flower_icon_path(position: str, color: str) -> str:
     """
     Resolve combined flower (position + color) icon without pods.

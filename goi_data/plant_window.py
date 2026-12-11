@@ -79,11 +79,6 @@ def host(create=True):
     return _HOST
 
 
-def active_key():
-    h = host(create=False)
-    return h.active if h is not None else None
-
-
 class PlantWindow(tk.Toplevel):
     def __init__(self, app):
         tk.Toplevel.__init__(self, app.root)
@@ -370,12 +365,56 @@ class PlantWindow(tk.Toplevel):
             self.title(p._title or "Plant")
         except Exception:
             pass
+        # Plant Roulette only: the window appears calmly right of plant X: it
+        # stays invisible until its content has settled its
+        # size, then is placed there and shown — no appearing elsewhere
+        # first, no jump. (Once open, it stays where the player puts it.)
+        try:
+            import missions as _ms
+            if (self.state() == "withdrawn"
+                    and _ms.roulette_window_spot(self, placed=False) is not None):
+                self._placed = True
+                try:
+                    self.attributes("-alpha", 0.0)
+                except Exception:
+                    pass
+                self.deiconify()
+                self._roulette_reveal_job = getattr(self, "_roulette_reveal_job", 0) + 1
+                job = self._roulette_reveal_job
+
+                def _reveal():
+                    if job != getattr(self, "_roulette_reveal_job", 0):
+                        return
+                    try:
+                        spot = _ms.roulette_window_spot(self, placed=False)
+                        if spot is not None:
+                            self.geometry(f"+{spot[0]}+{spot[1]}")
+                        self.update_idletasks()
+                    except Exception:
+                        pass
+                    try:
+                        self.attributes("-alpha", 1.0)
+                        self.lift()
+                    except Exception:
+                        pass
+                self.after(600, _reveal)
+                return
+        except Exception:
+            pass
         if not self._placed:
             self._place_first(p)
         if self.state() == "withdrawn":
             self.deiconify()
         try:
             self.lift()
+        except Exception:
+            pass
+        # Plant Roulette: the window opens to the right of plant X, never
+        # over it (see missions.roulette_window_spot)
+        try:
+            import missions as _ms
+            for ms_ in (80, 500, 1500):             # (the TIE settles its size late)
+                self.after(ms_, lambda: _ms.keep_roulette_plant_visible(self))
         except Exception:
             pass
 
@@ -597,7 +636,6 @@ class PlantPane(tk.Frame):
                 return self._host.attributes(*args)
             except Exception:
                 return ""
-        out = []
         it = iter(args)
         for name, val in zip(it, it):
             if str(name) in ("-topmost",):

@@ -245,18 +245,6 @@ class Inventory:
         else:
             self._items_misc = [x for x in self._items_misc if x is not item]
 
-    def remove_by_id(self, item_id: int):
-        """
-        Remove an item from inventory by its ID field.
-
-        Fallback for cases where the original object reference is unavailable.
-
-        Args:
-            item_id: The id field of the item to remove
-        """
-        self._items_seeds   = [x for x in self._items_seeds   if getattr(x, "id", None) != item_id]
-        self._items_pollen  = [x for x in self._items_pollen  if getattr(x, "id", None) != item_id]
-        self._items_misc    = [x for x in self._items_misc    if getattr(x, "id", None) != item_id]
 
     def get_all(self, item_type: Literal['misc', 'seeds', 'pollen']) -> List[InventoryItem]:
         """

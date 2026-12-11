@@ -470,30 +470,6 @@ class GardenEnvironment:
         self._sky = candidate
         self.weather = self._night_icon_adjust(candidate, sim_date, time_slot)
 
-    def _compute_temperature_bias(self, state, time_slot):
-        """
-        Compute temperature bias for weather selection.
-        
-        Warmer than average → bias toward sun
-        Cooler than average → bias toward clouds
-        
-        Args:
-            state: Climate state dictionary
-            time_slot: Hour of day (0-23)
-            
-        Returns:
-            Bias value (-1.0 to 1.0)
-        """
-        try:
-            hours = state.get('hours') or []
-            if isinstance(hours, (list, tuple)) and len(hours) == 24:
-                temp_hour = float(hours[time_slot])
-                temp_mean = sum(hours) / 24.0
-                bias = max(-1.0, min(1.0, (temp_hour - temp_mean) / 6.0))
-                return bias
-        except Exception:
-            pass
-        return 0.0
     
     def _init_climate_singleton(self):
         """Initialize the MendelClimate singleton."""

@@ -150,7 +150,11 @@ class MendelClimate:
         return a if x < a else b if x > b else x
 
     def _key(self):
-        return (self.mode, self.play_seed if self.mode != "historical" else 0)
+        # Both modes: each garden its own days. »historical« keeps Mendel's
+        # recorded months (temperatures, rain, snow, thunder days), but
+        # which days of a month it rains or snows on was never recorded:
+        # those are drawn per garden (they were the same in every garden).
+        return (self.mode, self.play_seed)
 
     # ---------------------------------------------- which record a month uses
     def _source_year(self, year, month):
@@ -242,16 +246,6 @@ class MendelClimate:
         cache[key] = out
         return out
 
-    def _month_anomalies(self, year, month, dim):
-        """The month's part of the year's spells, shifted so that they
-        average out to zero over the month (the record stays exact)."""
-        series = self._year_series(year)
-        start = dt.date(year, month, 1).timetuple().tm_yday - 1
-        part = series[start:start + dim]
-        if len(part) < dim:
-            part = part + [part[-1] if part else 0.0] * (dim - len(part))
-        mean = sum(part) / dim
-        return [x - mean for x in part]
 
     def _piecewise_cosine(self, t0, T0, t1, T1, hours):
         span = t1 - t0
@@ -450,12 +444,6 @@ class MendelClimate:
     def hourly_targets(self, date):
         return self.daily_state(date)["hours"]
 
-    def _daily_mean_from_5day(self, date):
-        doy = date.timetuple().tm_yday
-        for s, e, t in self.five:
-            if s <= doy <= e and t is not None:
-                return t
-        return 10.0
 
     def _frost_window(self, year):
         """(last spring frost, first autumn frost) as days of the year: the

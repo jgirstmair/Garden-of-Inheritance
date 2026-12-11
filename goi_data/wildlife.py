@@ -100,6 +100,10 @@ CREATURE_DEFS = [
     ("bruchus",   "bruchus_pisi", 1, False, (5,6,7,8)),   # on plants in flower
 ]
 
+# Who also visits the little flowers in the grass of empty plots (tile.py's
+# grass decoration, spring and summer) — not the pea weevil.
+GRASS_FLOWER_VISITORS = ("bee", "butterfly")
+
 # The mission »Weevil Patrol« (missions.weevil_patrol): mostly weevils, on
 # any flowering plant (not only where pods grow), several at once.
 PATROL_DEFS = [
@@ -212,11 +216,50 @@ def _is_top_view(variant):
 # ---------------------------------------------------------------------------
 # Variant (one numbered icon set, e.g. butterfly3 with frame1 + frame2)
 # ---------------------------------------------------------------------------
+def _mirror_pair(a, b):
+    """(is b just a mirrored a?, index of the frame facing right). Compared
+    allowing a shift of a few pixels; the side the yellow (the abdomen) lies
+    on tells which way an insect faces — the head is the other end."""
+    if _np is None:
+        return False, 0
+    from PIL import ImageOps
+    if a.size != b.size:
+        b = b.resize(a.size)
+    A = _np.asarray(a.convert("RGBA")).astype(_np.float32)
+    B = _np.asarray(b.convert("RGBA")).astype(_np.float32)
+    M = _np.asarray(ImageOps.mirror(a.convert("RGBA"))).astype(_np.float32)
+
+    def best(X, Y):
+        m = 1e9
+        for dx in range(-3, 4):
+            for dy in range(-3, 4):
+                m = min(m, float(_np.abs(X - _np.roll(_np.roll(Y, dy, 0), dx, 1)).mean()))
+        return m
+    same, mir = best(A, B), best(M, B)
+    if not (same > 1.0 and mir < 0.6 * same):
+        return False, 0
+
+    def lean(X):
+        op = X[..., 3] > 128
+        yel = op & (X[..., 0] > 150) & (X[..., 1] > 110) & (X[..., 2] < 110)
+        if not op.any() or not yel.any():
+            return 0.0
+        return float(_np.nonzero(yel)[1].mean() - _np.nonzero(op)[1].mean())
+    # abdomen further left than in the other frame: this one faces right
+    return True, (0 if lean(A) <= lean(B) else 1)
+
+
 class _Variant:
     def __init__(self, label: str):
         self.label  = label
         self.frames = []
         self._refs  = []
+        # Some icon sets are not a wing beat but the same insect facing
+        # the other way (frame2 = frame1 mirrored): those turn around on a
+        # flower, but in flight they keep facing where they fly — swapping
+        # the two in flight flipped the bee left-right several times a second.
+        self.turn_pair = False
+        self.right_idx = 0          # (turn pairs) the frame that faces right
 
     def load_from(self, icon_dir: str):
         self.frames = []
@@ -236,6 +279,11 @@ class _Variant:
             except Exception as exc:
                 log.error("Wildlife: failed loading %s — %s", path, exc)
                 break
+        try:
+            if len(self._refs) == 2:
+                self.turn_pair, self.right_idx = _mirror_pair(*self._refs)
+        except Exception:
+            self.turn_pair = False
 
     def ready(self):
         return len(self.frames) > 0
@@ -510,6 +558,13 @@ class _Creature:
         wob = 1.6 if butterfly else 0.7
         nx, ny = -dy / dist, dx / dist           # perpendicular
         state = {"i": 0, "f": 0}
+        turn = bool(getattr(self.variant, "turn_pair", False))
+        if turn:
+            # face the way it flies (a nearly vertical flight keeps its side)
+            ri = int(getattr(self.variant, "right_idx", 0))
+            cur = int(getattr(self, "_fi", 0)) % 2
+            state["f"] = (ri if dx > 0 else 1 - ri) if abs(dx) > 0.25 * abs(dy) else cur
+            self._fi = state["f"]
 
         # Plots the path may cross (screen rectangles), measured once.
         rects = []
@@ -547,7 +602,8 @@ class _Creature:
             if state["i"] >= steps:
                 X, Y = X1, Y1
             try:
-                if state["i"] % FLAP_STEPS == 0 and len(self.variant.frames) > 1:
+                if (not turn and state["i"] % FLAP_STEPS == 0
+                        and len(self.variant.frames) > 1):
                     state["f"] ^= 1
                 img = self.variant.frame(state["f"])
                 if rects:
@@ -656,7 +712,7 @@ class _Creature:
         dest, res = self.tile, None
         try:
             if random.random() < HOP_OTHER_PLANT:
-                other = self.mgr._pick_nearby_tile(self.tile, self.pods_only)
+                other = self.mgr._pick_nearby_tile(self.tile, self.pods_only, self.type_name)
                 if other is not None:
                     r = self.mgr._pick_pixel(other, self.pods_only)
                     if r is not None:
@@ -1063,7 +1119,7 @@ class WildlifeManager:
 
     def _spawn(self, type_name: str, pods_only: bool, variant: _Variant):
         try:
-            tile = self._pick_tile(pods_only)
+            tile = self._pick_tile(pods_only, type_name)
             if tile is None:
                 return
             result = self._pick_pixel(tile, pods_only)
@@ -1214,8 +1270,28 @@ class WildlifeManager:
             pass
         return out
 
-    def _pick_nearby_tile(self, tile, pods_only: bool):
-        """Another visible flowering plant near `tile` (nearer = likelier)."""
+    @staticmethod
+    def _grass_flowers(tile):
+        """The little flowers in the grass of an empty plot (canvas points;
+        tile.py draws them in spring and summer): bees and butterflies
+        visit them too — the pea weevil keeps to the peas."""
+        if getattr(tile, "plant", None) is not None:
+            return []
+        if getattr(tile, "special_object", None) is not None:
+            return []
+        try:
+            import tile as _tm
+            return _tm.decor_flower_spots(tile)
+        except Exception:
+            return []
+
+    @staticmethod
+    def _visits_grass(type_name):
+        return type_name in GRASS_FLOWER_VISITORS
+
+    def _pick_nearby_tile(self, tile, pods_only: bool, type_name=None):
+        """Another visible flowering plant near `tile` (nearer = likelier);
+        for bees and butterflies also a plot with flowers in its grass."""
         try:
             x0, y0 = tile.winfo_rootx(), tile.winfo_rooty()
             ts = max(1, tile.winfo_width())
@@ -1226,10 +1302,11 @@ class WildlifeManager:
             if t is tile:
                 continue
             plant = getattr(t, "plant", None)
-            if not plant or not getattr(plant, "alive", False):
-                continue
-            if int(getattr(plant, "stage", 0)) < 5:
-                continue
+            if not (plant and getattr(plant, "alive", False)
+                    and int(getattr(plant, "stage", 0)) >= 5):
+                if not (self._visits_grass(type_name) and not pods_only
+                        and self._grass_flowers(t)):
+                    continue
             try:
                 d = math.hypot(t.winfo_rootx() - x0, t.winfo_rooty() - y0) / ts
             except Exception:
@@ -1241,16 +1318,19 @@ class WildlifeManager:
             return None
         return random.choices(cands, weights=weights, k=1)[0]
 
-    def _pick_tile(self, pods_only: bool):
+    def _pick_tile(self, pods_only: bool, type_name=None):
         try:
             tiles = list(self.app.tiles)
         except Exception:
             return None
 
+        grass = self._visits_grass(type_name) and not pods_only
         eligible = []
         for t in tiles:
             plant = getattr(t, "plant", None)
             if not plant or not getattr(plant, "alive", False):
+                if grass and self._grass_flowers(t):
+                    eligible.append(t)            # a flower in the grass
                 continue
             if int(getattr(plant, "stage", 0)) >= 5:
                 eligible.append(t)
@@ -1298,6 +1378,18 @@ class WildlifeManager:
         safe_y0 = max(4, img_hh)
         safe_y1 = min(int(hb_y_start) - getattr(tile, "label_h", 14) - 2,
                       ts - img_hh)
+
+        if getattr(tile, "plant", None) is None:
+            # an empty plot: one of the little flowers in its grass
+            tile_id = id(tile)
+            free = [(x, y) for x, y in self._grass_flowers(tile)
+                    if (tile_id, x, y) not in self._occupied]
+            if not free:
+                return None
+            fx, fy = random.choice(free)
+            sx = max(img_hw, min(ts - img_hw, fx + random.randint(-1, 1)))
+            sy = max(img_hh, min(ts - img_hh, fy + random.randint(-1, 1)))
+            return sx, sy, (tile_id, fx, fy)
 
         try:
             pil = self._pil_for_tile(tile)
@@ -1439,12 +1531,14 @@ class WildlifeManager:
             return False
 
     def _count_eligible_tiles(self) -> int:
+        """Plants in flower, and plots with flowers in their grass."""
         try:
             return sum(
                 1 for t in self.app.tiles
-                if getattr(t, "plant", None)
-                   and getattr(t.plant, "alive", False)
-                   and int(getattr(t.plant, "stage", 0)) >= 5
+                if (getattr(t, "plant", None)
+                    and getattr(t.plant, "alive", False)
+                    and int(getattr(t.plant, "stage", 0)) >= 5)
+                or self._grass_flowers(t)
             )
         except Exception:
             return 0

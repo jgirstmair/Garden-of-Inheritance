@@ -173,7 +173,7 @@ class MendelianLawWizard(tk.Toplevel):
         # page-swap machinery in _show_page, so it's never pack_forget()'d)
         # — stays visible across both Page 1 and Page 2 rather than only
         # surfacing as a result message after the player has already
-        # picked a law, picked traits, and hit submit. _check_selection's
+        # picked a law, picked traits, and hit submit. _on_unlock's
         # own genotype-revealed guard still runs at submit time too (see
         # its own comment) — that's the actual gate; this is just making
         # the same fact visible from the moment the wizard opens, instead
@@ -855,7 +855,6 @@ class MendelianLawWizard(tk.Toplevel):
     def _update_instruction(self):
         law_num  = self._law_var.get()
         pairs_n  = self.LAWS[law_num - 1]["pairs_needed"]
-        pair_lbl = self.LAWS[law_num - 1]["pair_label"]
 
         if pairs_n == 1:
             if self._mode == "dominant":
@@ -1152,6 +1151,136 @@ class MendelianLawWizard(tk.Toplevel):
     # Unlock action
     # =========================================================================
 
+    def _sel_traits(self, law_num):
+        try:
+            if law_num == 3:
+                return frozenset((self._sels[0]["dominant"][0], self._sels[1]["dominant"][0]))
+            return self._sels[0]["dominant"][0]
+        except Exception:
+            return None
+
+    def _law1_other_trait_msg(self, res, sel_trait, valid_pairs):
+        """Why the chosen trait doesn't prove the Law of Dominance here, and
+        which traits of the same evidence do (the hybrids may show several
+        traits at once; only some had parents that proved they breed true)."""
+        name = lambda t: str(t or "").replace("_", " ").replace("color", "colour")
+        try:
+            from traitinheritanceexplorer import LAW1_PROOF_MIN as _PM, LAW1_MIN_F1 as _MN
+        except Exception:
+            _PM, _MN = 15, 16
+        why = ""
+        unp = (res.get("law1_unproven") or {}).get(sel_trait) or []
+        imp = (res.get("law1_impure") or {}).get(sel_trait) or []
+        if unp:
+            parts = []
+            for pid_, form_, seen_, mixed_ in unp:
+                if mixed_:
+                    parts.append(f"#{pid_} ({form_}) has shown the other form among its own "
+                                 "offspring: it does not breed true")
+                else:
+                    parts.append(f"#{pid_} ({form_}) has not yet shown that it breeds true: "
+                                 f"{seen_} of its own offspring seen, {_PM} needed, all {form_}")
+            why = ("For " + name(sel_trait) + ", a parent isn't proven yet:\n\u2022 "
+                   + "\n\u2022 ".join(parts) + "\n\n")
+        elif imp:
+            why = (f"For {name(sel_trait)}, the hybrids of this cross show both forms: its "
+                   "parents weren't both true-breeding.\n\n")
+        else:
+            why = (f"For {name(sel_trait)}, this garden has no cross of two proven true "
+                   f"breeders of contrasting forms with {_MN} hybrids yet.\n\n")
+        ok = sorted({name(t) for t, _d in valid_pairs})
+        tail = ""
+        if ok:
+            tail = ("The same hybrids do prove it for: " + ", ".join(ok)
+                    + ". Choose one of those, or prove the parent first and try again.")
+        return why + tail
+
+    def _sel_matches(self, law_num, res):
+        """Does this test result prove the law for the trait(s) chosen?"""
+        if not isinstance(res, dict) or not res.get(f"law{law_num}"):
+            return False
+        sel = self._sel_traits(law_num)
+        if sel is None:
+            return False
+        if law_num == 3:
+            pairs = res.get("law3_all_valid_pairs") or []
+            if not pairs and res.get("law3_traits"):
+                pairs = [res.get("law3_traits")]
+            return any(frozenset(p) == sel for p in pairs if p)
+        valid = res.get(f"law{law_num}_all_valid") or []
+        if not valid and res.get(f"law{law_num}_trait"):
+            valid = [(res.get(f"law{law_num}_trait"), None)]
+        return any(v[0] == sel for v in valid)
+
+    def _find_evidence(self, app, law_num, skip=None):
+        """(plant id, test result) of the first family in the garden whose
+        plants prove the law for the chosen trait(s); (None, None) if none.
+        One plant per family (the one that has shown the most traits)."""
+        try:
+            from traitinheritanceexplorer import test_mendelian_laws
+        except Exception:
+            return None, None
+        plants = ((getattr(app, "archive", {}) or {}).get("plants") or {})
+        sel = self._sel_traits(law_num)
+        sel_keys = set(sel) if isinstance(sel, frozenset) else {sel}
+
+        def parents(s):
+            m = s.get("seed_parent_id")
+            f = s.get("pollen_parent_id")
+            if m in (None, "", -1):
+                m, f = s.get("mother_id"), s.get("father_id")
+            return m, f
+
+        def snap(i):
+            return plants.get(str(i)) if i not in (None, "", -1) else None
+
+        def differ(a, b):
+            """The two plants differ in every chosen trait."""
+            ta = (a or {}).get("traits") or {}
+            tb = (b or {}).get("traits") or {}
+            return all(ta.get(k) and tb.get(k) and ta.get(k) != tb.get(k) for k in sel_keys)
+        fams = {}
+        for k, s in plants.items():
+            if not isinstance(s, dict):
+                continue
+            m, f = parents(s)
+            if m in (None, "", -1):
+                continue
+            # only families that could prove this law at all (each test runs
+            # through the whole garden):
+            if law_num == 1:
+                # dominance: hybrids of two parents differing in the trait
+                if f in (None, "", -1) or str(f) == str(m) or not differ(snap(m), snap(f)):
+                    continue
+            else:
+                # segregation / assortment: the selfed offspring (F2) of a
+                # hybrid whose parents differed in the trait(s)
+                if f not in (None, "", -1) and str(f) != str(m):
+                    continue
+                gm, gf = parents(snap(m) or {})
+                if gm in (None, "", -1) or gf in (None, "", -1) or str(gm) == str(gf):
+                    continue
+                if not differ(snap(gm), snap(gf)):
+                    continue
+            key = tuple(sorted((str(m), str(f))))
+            n_seen = len(s.get("revealed_traits") or {})
+            if key not in fams or n_seen > fams[key][0]:
+                fams[key] = (n_seen, k)
+        for _n, k in sorted(fams.values(), key=lambda v: -v[0]):
+            if skip is not None and str(k) == str(skip):
+                continue
+            try:
+                r = test_mendelian_laws(app, archive=getattr(app, "archive", None), pid=k,
+                                        allow_credit=False, toast=False, target_law=law_num)
+            except Exception:
+                continue
+            if self._sel_matches(law_num, r):
+                try:
+                    return int(k), r
+                except Exception:
+                    return k, r
+        return None, None
+
     def _on_unlock(self):
         app     = self.app
         law_num = self._law_var.get()
@@ -1180,6 +1309,9 @@ class MendelianLawWizard(tk.Toplevel):
                 "No plant selected.\n\nSelect a plant in the garden first.")
             return
 
+        # (the selected plant is tried first; when it hasn't shown the chosen
+        # trait yet, its relatives and the other families of the garden are
+        # tried, see _find_evidence below)
         pid = getattr(plant, "id", None)
         if pid is None:
             self._show_result(False, "Selected plant has no ID. Try selecting a different plant.")
@@ -1222,6 +1354,14 @@ class MendelianLawWizard(tk.Toplevel):
             self._show_result(False, f"Test failed with an error:\n{e}")
             return
 
+        # The evidence doesn't depend on which plant happens to be selected
+        # (e.g. one of the hybrids whose flowers haven't opened yet): when
+        # this one doesn't show the chosen trait(s), every other family of
+        # the garden is tried, and the first that does counts.
+        if not self._sel_matches(law_num, res):
+            alt_pid, alt_res = self._find_evidence(app, law_num, skip=pid)
+            if alt_res is not None:
+                pid, res = alt_pid, alt_res
         law_key = f"law{law_num}"
         discovered = bool(res.get(law_key, False))
 
@@ -1477,7 +1617,6 @@ class MendelianLawWizard(tk.Toplevel):
             sel_dom_trait = self._sels[0]["dominant"][0]    # trait key e.g. "flower_color"
             sel_dom_value = self._sels[0]["dominant"][1]    # value    e.g. "purple"
             sel_rec_trait = self._sels[0]["recessive"][0]
-            sel_rec_value = self._sels[0]["recessive"][1]
 
             # Both slots must belong to the same trait
             if sel_dom_trait != sel_rec_trait:
@@ -1508,12 +1647,8 @@ class MendelianLawWizard(tk.Toplevel):
                         trait_match = any(sel_dom_trait == vt for vt, _ in valid_pairs)
                         if not trait_match:
                             trait_mismatch = True
-                            mismatch_msg = (
-                                "Evidence points to a different trait.\n\n"
-                                "Hint: look for homozygous parents with contrasting "
-                                "traits and all offspring showed only one phenotype (trait).\n\n"
-                                "Try again!"
-                            )
+                            mismatch_msg = self._law1_other_trait_msg(res, sel_dom_trait,
+                                                                      valid_pairs)
                         else:
                             trait_mismatch = True
                             mismatch_msg = (
@@ -1611,6 +1746,22 @@ class MendelianLawWizard(tk.Toplevel):
         if not getattr(app, attr, False):
             setattr(app, attr, True)
             setattr(app, f"law{law_num}_first_plant", pid)
+        # which trait(s) it was unlocked with (the mission card shows them as
+        # icons; a law may be unlocked again with other traits)
+        try:
+            n_sel = 2 if law_num == 3 else 1
+            keys = [self._sels[i]["dominant"][0] for i in range(n_sel)
+                    if self._sels[i].get("dominant")]
+            if keys:
+                rec = getattr(app, "law_unlock_traits", None)
+                if not isinstance(rec, dict):
+                    rec = {}
+                lst = [k for k in rec.get(str(law_num), []) if list(k) != keys]
+                lst.append(keys)                    # (the latest last)
+                rec[str(law_num)] = lst[-7:]
+                app.law_unlock_traits = rec
+        except Exception:
+            pass
 
         try:
             app._toast(f"{law_name} unlocked!", level="info")

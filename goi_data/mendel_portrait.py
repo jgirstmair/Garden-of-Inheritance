@@ -190,7 +190,7 @@ def _night_image(path, step):
 # ---- Rain: dimmed picture with slanted streaks falling ---------------------
 _RAIN_FRAMES = 20              # one loop = 1 s (20 frames of 50 ms)
 _WINTER_HOURS = (6, 14, 22)    # winter: Mendel only appears at the weather measurements
-_RAIN_LEAVE_DELAY_S = 5.0       # real seconds of rain before Gregor goes indoors
+_RAIN_LEAVE_DELAY_S = 1.0       # real seconds of rain before Gregor goes indoors
                                 # (real time, so it works at every speed)
 _RAIN_FRAME_MS = 50
 _SNOW_FRAME_MS = 67             # (snow: 72 frames, a 4.8 s loop)
@@ -472,15 +472,6 @@ class MendelPortrait:
         # Garden hours 6:00-19:00.
         return hour >= 19 or hour < 6 or rain_away
 
-    def _sim_hours(self):
-        """The simulated time as a running hour count (None if unknown)."""
-        try:
-            import datetime as dt
-            g = self.app.garden
-            d = dt.date(int(g.year), int(g.month), int(g.day_of_month))
-            return d.toordinal() * 24 + int(g.clock_hour)
-        except Exception:
-            return None
 
     def _rain_away(self):
         """True once it has been raining for _RAIN_LEAVE_DELAY_S seconds —
@@ -773,7 +764,7 @@ class MendelPortrait:
             self.label.image = img
             self._tut_action = True
             # Nothing (Cyril, Mendel's tutorial image...) may overwrite it
-            # until it is over (see tutorial._portrait_locked).
+            # until it is over (see tutorial._portrait_lock_left).
             self.app._portrait_locked_until = time.monotonic() + secs
             self.app.root.after(int(secs * 1000), self._end_tutorial_action)
         except Exception:
