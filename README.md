@@ -2,7 +2,7 @@
 
 <img src="readme_images/garden.png" alt="Garden of Inheritance: Mendel in front of pea plants climbing their stakes in a sunny monastery garden, with an apple tree, a greenhouse and the monastery behind" width="100%">
 
-Sow peas, cross them by hand and count their children: discover Mendel's laws of heredity yourself, in the monastery garden of Staré Brno, 1856.
+Sow peas, cross them by hand and count their children: discover Mendel's laws of heredity yourself, in the monastery garden of Staré Brno, where Gregor Mendel grew and counted his peas for eight years, from 1856 to 1863.
 
 <p align="center">
   <a href="https://jgirstmair.github.io/Garden-of-Inheritance/Garden_of_Inheritance_Guide.html"><img src="readme_images/see_the_guide.png" alt="See the Guide" width="300"></a>
