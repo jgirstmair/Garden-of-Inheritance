@@ -3213,8 +3213,12 @@ class _FlyIn:
     REPEAT_MS = 5000
     GONE_MS = 250            # (how long it is away before it flies in again)
 
-    def __init__(self, root, place, fade, vec, alive):
+    def __init__(self, root, place, fade, vec, alive, begin=None, end=None):
         self.root, self.place, self.fade, self.vec, self.alive = root, place, fade, vec, alive
+        # begin(vec, dist) / end(): told when a flight starts and lands (the
+        # Mac arrow then copies what lies under the whole path once, instead
+        # of at every frame)
+        self.begin, self.end = begin, end
         self._job = None
 
     def _after(self, ms, fn):
@@ -3244,7 +3248,11 @@ class _FlyIn:
         d = self.DIST * (1.0 - e)
         try:
             self.place(int(round(self.vec[0] * d)), int(round(self.vec[1] * d)))
+            if i == 0 and self.begin is not None:
+                self.begin(self.vec, self.DIST)
             self.fade(min(1.0, 0.15 + 0.85 * e) if i else 0.0)
+            if i == self.FRAMES and self.end is not None:
+                self.end()
         except Exception:
             pass
         if i < self.FRAMES:
@@ -3282,6 +3290,7 @@ class _SnapshotArrow:
         self._job = None
         self.cv = tk.Canvas(host, width=w, height=h, highlightthickness=0, bd=0,
                             cursor="arrow", bg=_widget_bg(host) or "#f0f0f0")
+        self._settled = False
         self.cv._goi_arrow = True
         try:
             import __main__ as _m
@@ -3294,14 +3303,54 @@ class _SnapshotArrow:
                                             tags="arrow")
         self._color = color
         self._fade = 1.0
+        self._fly = None          # (x, y, w, h) of the whole flight path, while flying
+        self._fly_req = None
+        self._poff = (0, 0)       # where the arrow is drawn inside the canvas
+
+    # -- flying in (see _FlyIn): the canvas covers the whole path at once,
+    # the copy behind is made once, and only the arrow moves inside it;
+    # copying at every frame made the animation slow
+    def begin_flight(self, vec, dist):
+        if not self._shown or self._x is None:
+            self._fly_req = (vec, dist)          # (begins once it is shown)
+            return
+        self._fly_req = None
+        ex0, ey0 = self._x, self._y
+        ex1, ey1 = self._x - int(vec[0] * dist), self._y - int(vec[1] * dist)
+        x0, y0 = min(ex0, ex1), min(ey0, ey1)
+        w = max(ex0, ex1) - x0 + self._w
+        h = max(ey0, ey1) - y0 + self._h
+        self._fly = (x0, y0, w, h)
+        self._move_poly(self._x - x0, self._y - y0)
+        self._place()
+
+    def end_flight(self):
+        self._fly_req = None
+        if self._fly is None:
+            return
+        self._fly = None
+        self._move_poly(0, 0)
+        if self._shown:
+            self._place()
+
+    def _move_poly(self, ox, oy):
+        try:
+            self.cv.move(self._poly, ox - self._poff[0], oy - self._poff[1])
+            self._poff = (ox, oy)
+        except Exception:
+            pass
+
+    def _rect(self):
+        if self._fly is not None:
+            return self._fly
+        return self._x, self._y, self._w, self._h
 
     # -- the copy of what lies underneath --------------------------------
     def _snapshot(self):
         cv = self.cv
         try:
             cv.delete("under")
-            ax0, ay0 = self._x, self._y
-            w, h = self._w, self._h
+            ax0, ay0, w, h = self._rect()
             ax1, ay1 = ax0 + w, ay0 + h
 
             def visible_part(c):
@@ -3335,8 +3384,9 @@ class _SnapshotArrow:
                             ht = 0
                         if ht > 0:
                             try:
-                                hc = (c.cget("highlightcolor") if c.focus_displayof() is c
-                                      else c.cget("highlightbackground"))
+                                hc = _hex_colour(c, c.cget("highlightcolor")
+                                                 if c.focus_displayof() is c
+                                                 else c.cget("highlightbackground"))
                             except Exception:
                                 hc = None
                             if hc:
@@ -3363,7 +3413,8 @@ class _SnapshotArrow:
         self._job = None
         if not self._shown:
             return
-        self._snapshot()
+        if self._fly is None:
+            self._snapshot()
         try:
             self._job = self.cv.after(1000, self._refresh)
         except Exception:
@@ -3377,18 +3428,32 @@ class _SnapshotArrow:
             self._x, self._y = nums[-2], nums[-1]
         except Exception:
             return
+        if self._fly is not None:
+            # in flight: only the arrow moves, inside the canvas
+            self._move_poly(self._x - self._fly[0], self._y - self._fly[1])
+            return
         if self._shown:
             self._place()
 
     def _place(self):
         try:
             hx, hy = self.host.winfo_rootx(), self.host.winfo_rooty()
-            self.cv.place(x=self._x - hx, y=self._y - hy, width=self._w, height=self._h)
+            x, y, w, h = self._rect()
+            self.cv.place(x=x - hx, y=y - hy, width=w, height=h)
             # (Canvas.lift raises canvas items: the widget itself is raised so)
             self.cv.tk.call("raise", self.cv._w)
         except Exception:
             return
         self._snapshot()
+        if not self._settled:
+            # the first time: the window may still be settling (e.g. the
+            # status bar's new line moves the garden): copied once more
+            self._settled = True
+            try:
+                self.cv.after(60, lambda: self._shown and self._snapshot())
+                self.cv.after(250, lambda: self._shown and self._snapshot())
+            except Exception:
+                pass
         if self._job is None:
             try:
                 self._job = self.cv.after(1000, self._refresh)
@@ -3397,11 +3462,17 @@ class _SnapshotArrow:
 
     def deiconify(self):
         self._shown = True
+        req = getattr(self, "_fly_req", None)
+        if req is not None and self._x is not None and self._fly is None:
+            self.begin_flight(*req)
+            return
         if self._x is not None:
             self._place()
 
     def withdraw(self):
         self._shown = False
+        self._fly = None
+        self._move_poly(0, 0)
         try:
             self.cv.place_forget()
         except Exception:
@@ -3449,9 +3520,16 @@ class _SnapshotArrow:
             return "#f0f0f0"
 
     def set_fade(self, a):
-        """Opacity of the arrow, 0..1 (drawn towards the colour behind it:
-        a placed canvas has no see-through of its own)."""
-        self._fade = max(0.0, min(1.0, float(a)))
+        """Opacity of the arrow, 0..1. A placed canvas has no see-through of
+        its own, and drawing the arrow towards the colour behind it gave it
+        a strange greyish green while it flew in (Mac): so it flies in at
+        its full colour, only the motion shows (see _FlyIn); 0: hidden
+        (the moment it is away before flying in again)."""
+        self._fade = 1.0
+        try:
+            self.cv.itemconfigure(self._poly, state=("hidden" if float(a) <= 0.01 else "normal"))
+        except Exception:
+            pass
         self.set_fill(self._color)
 
     def lift(self, *a):
@@ -3492,10 +3570,24 @@ class _SnapshotArrow:
             pass
 
 
+def _hex_colour(w, col):
+    """`col` as #rrggbb. The Mac's named system colours (e.g.
+    systemWindowBackgroundColor) came out white when the copy behind the
+    arrow was drawn with them: a white line showed above the garden."""
+    if not col or col == "systemTransparent":
+        return None
+    if col.startswith("#") and len(col) == 7:
+        return col
+    try:
+        r, g, b = w.winfo_rgb(col)
+        return "#%02x%02x%02x" % (r // 256, g // 256, b // 256)
+    except Exception:
+        return col
+
+
 def _widget_bg(w):
     try:
-        bg = w.cget("bg")
-        return bg if bg and bg != "systemTransparent" else None
+        return _hex_colour(w, w.cget("bg"))
     except Exception:
         return None
 
@@ -4085,8 +4177,11 @@ class _ArrowHighlight:
             self._build_ring()
         self._keep_above_target_window()
         self._start_cycling()
+        _sa = self.win if isinstance(self.win, _SnapshotArrow) else None
         self._flyer = _FlyIn(app.root, self._fly_place, self._fly_fade, _v,
-                             lambda: bool(self._alive))
+                             lambda: bool(self._alive),
+                             begin=(_sa.begin_flight if _sa else None),
+                             end=(_sa.end_flight if _sa else None))
         self._flyer.start()
         _dt = time.perf_counter() - _t0
         try:
@@ -5079,7 +5174,8 @@ class _PaneArrow:
             self.arrow.set_fade(0.0)
             self._flyer = _FlyIn(self.app.root, self._fly_place, self._fly_fade, vec,
                                  lambda: self.arrow is not None and self._alive()
-                                 and not self.dismissed)
+                                 and not self.dismissed,
+                                 begin=self.arrow.begin_flight, end=self.arrow.end_flight)
             self._flyer.start()
         dx, dy = getattr(self, "_off", (0, 0))
         pos = (ax + dx, ay + dy)
