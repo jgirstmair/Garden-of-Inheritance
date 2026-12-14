@@ -536,8 +536,8 @@ LECTURE_2_DIALOGUE = [
       "highlight_late": True, "glow_targets": ["inspector_traits_toggle"],
       "portrait": "mendel", "pause": True, "no_skip": True,
       "wait_for_condition": "traits_section_open"}),
-    ("Cyril", "Didn’t you say at supper last night that only seven traits interest you now?",
-     {"highlight_words": ["seven traits"], "auto_advance_ms": 4000}),
+    ("Cyril", "Didn’t you say at supper last night that you’ve narrowed your interest to just seven traits?",
+     {"highlight_words": ["seven traits"], "auto_advance_ms": 5000}),
     ("Cyril", "Anyway, we can talk about that later!",
      {"auto_advance_ms": 4000}),
     # Waits until the inspection window has been closed (goes straight on
@@ -4966,6 +4966,8 @@ def _dry_drop_target(app):
 
 
 _POINT_AT = {"dry_drop": _dry_drop_target}
+# their arrows' colours (pulsing between the two): the water drop's is blue
+_POINT_AT_COLORS = {"dry_drop": ("#1E90FF", "#00BFFF")}
 
 
 class _PaneArrow:
@@ -4976,10 +4978,12 @@ class _PaneArrow:
     AW, AH, OUT = 30, 46, 4
     GAP = 4
 
-    def __init__(self, dlg, idx, pick, size=None):
+    def __init__(self, dlg, idx, pick, size=None, colors=None):
         self.dlg, self.app, self.idx, self.pick = dlg, dlg.app, idx, pick
         if size:
             self.AW, self.AH = size
+        # the two colours it pulses between (default: crimson / chestnut)
+        self.col_a, self.col_b = colors or (_ArrowHighlight.COLOR_A, _ArrowHighlight.COLOR_B)
         self.arrow = None
         self.key = None
         self.step, self.dir = 0, 1
@@ -5028,7 +5032,7 @@ class _PaneArrow:
             self.step += self.dir
             if self.step >= 10 or self.step <= 0:
                 self.dir = -self.dir
-            self.arrow.set_fill(_lerp_color(_ArrowHighlight.COLOR_A, _ArrowHighlight.COLOR_B,
+            self.arrow.set_fill(_lerp_color(self.col_a, self.col_b,
                                             max(0, min(10, self.step)) / 10.0))
         try:
             self.app.root.after(120, self._tick)
@@ -5062,7 +5066,7 @@ class _PaneArrow:
             self.destroy()
             pts, aw, ah = _arrow_points(side, self.AW, self.AH, pad)
             try:
-                self.arrow = _SnapshotArrow(host, pts, aw, ah, self.OUT, _ArrowHighlight.COLOR_A)
+                self.arrow = _SnapshotArrow(host, pts, aw, ah, self.OUT, self.col_a)
                 self.arrow.cv.bind("<Button-1>", self._dismiss)
             except Exception:
                 self.arrow = None
@@ -6241,7 +6245,8 @@ class _StatusBarDialogue:
                 if tg is None or not tg.winfo_viewable():
                     tg = _keep["t"] = _fn(self.app)      # (stays on the same plant)
                 return tg
-            _PaneArrow(self, idx, _pick_item, size=(40, 62))
+            _PaneArrow(self, idx, _pick_item, size=(40, 62),
+                       colors=_POINT_AT_COLORS.get(extra.get("point_at")))
         # The window the line is about was closed (or another tab is in
         # front): Cyril says how to get it back, and goes on once it is.
         if _pane:
