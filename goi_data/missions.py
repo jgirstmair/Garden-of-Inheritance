@@ -365,9 +365,73 @@ def pure_line_trait(app):
     return k if k in PURE_TRAITS else None
 
 
+# The seed merchant's peas: three of each form of the chosen seed trait.
+# The first one of the dominant form is a hybrid (it looks the same but its
+# own peas are mixed): the lesson of the mission, found in the first
+# season, while the two others of its form still breed true.
+MERCHANT_LOCUS = {"seed_shape": ("R", "r"), "seed_color": ("I", "i")}
+MERCHANT_EXTRA = 2          # peas Cyril brings when a form has run out
+
+
+def _merchant_pea(key, form, hybrid=False):
+    big, small = MERCHANT_LOCUS[key]
+    if form == _dominant(key):
+        pair = [big, small] if hybrid else [big, big]
+    else:
+        pair = [small, small]
+    return {"form": form, "locus": big, "pair": pair}
+
+
 def setup_pure_line(app):
     k = (getattr(app, "_mission_choice", None) or {}).get(PURE_KEY)
-    return {"trait": k if k in PURE_TRAITS else None}
+    k = k if k in PURE_TRAITS else "seed_shape"
+    dom, rec = _dominant(k), _recessive(k)
+    peas = [_merchant_pea(k, dom, hybrid=True), _merchant_pea(k, rec),
+            _merchant_pea(k, dom), _merchant_pea(k, rec),
+            _merchant_pea(k, dom), _merchant_pea(k, rec)]
+    app.available_seeds = len(peas)
+    try:
+        app._refresh_seed_counter_var()
+    except Exception:
+        pass
+    return {"trait": k, "merchant": peas, "told": [], "recorded": {}}
+
+
+def next_merchant_pea(app):
+    """The next pea from the seed merchant (True Breeders), for a starter
+    seed being sown: {"trait", "form", "locus", "pair"} — or, for »The
+    Magnificent Seven«, a pea of last year's harvest: {"traits", "flag",
+    "toast"} — or None."""
+    bag = _seven_bag(app)
+    if bag:
+        t = bag.pop(0)
+        return {"traits": dict(t), "flag": "last_harvest",
+                "toast": "A pea from last year's harvest planted."}
+    if getattr(app, "_active_mission", None) != PURE_KEY:
+        return None
+    par = _pure_params(app)
+    q = par.get("merchant")
+    key = pure_line_trait(app)
+    if not q or key not in PURE_TRAITS:
+        return None
+    e = q.pop(0)
+    return {"trait": key, "form": e["form"], "locus": e["locus"], "pair": list(e["pair"])}
+
+
+def merchant_label(app):
+    """The seed store's name for the merchant's peas (None: ordinary starters)."""
+    if _seven_bag(app):
+        return "Last year's harvest"
+    if getattr(app, "_active_mission", None) != PURE_KEY:
+        return None
+    q = _pure_params(app).get("merchant") or []
+    if not q:
+        return None
+    from collections import Counter
+    c = Counter(e["form"] for e in q)
+    key = pure_line_trait(app)
+    parts = [f"{c[f]} {f}" for f in (_dominant(key), _recessive(key)) if c.get(f)]
+    return "Seed merchant's peas (" + ", ".join(parts) + ")"
 
 
 def _pure_seed_lines(app, key):
@@ -433,7 +497,7 @@ def check_pure_line(app):
             return (f"{lbl}: no selfed offspring raised yet", False)
         (done, ok, _n), pid, c = got
         tot = sum(c.values())
-        txt = (f"{lbl} (#{pid}): {min(tot, PURE_NEED)}/{PURE_NEED} offspring showing their "
+        txt = (f"{lbl} (plant {pid}): {min(tot, PURE_NEED)}/{PURE_NEED} offspring showing their "
                f"{_TRAIT_NAME[key]}  ({_counts_line(c)})")
         if not ok:
             txt += " \u2014 not a true breeder"
@@ -485,43 +549,194 @@ def check_pure_line(app):
     return Progress(done, items, hint)
 
 
+def _pure_live(app, key):
+    """The living plants of the chosen seed trait: [(plant, its form)]."""
+    out = []
+    imp = _imported(app)
+    try:
+        tiles = app._all_plot_tiles()
+    except Exception:
+        tiles = list(getattr(app, "tiles", []) or [])
+    for t in tiles:
+        p = getattr(t, "plant", None)
+        if p is None or not getattr(p, "alive", True) or str(getattr(p, "id", "")) in imp:
+            continue
+        form = _norm((getattr(p, "traits", None) or {}).get(key))
+        if form:
+            out.append((p, form))
+    return out
+
+
+def _days_to_ripe(p):
+    try:
+        th = p.stage_thresholds()
+        left = th[7] + float(getattr(p, "germination_delay", 0) or 0) \
+            - float(getattr(p, "days_since_planting", 0) or 0)
+        return max(1, int(left + 0.999))
+    except Exception:
+        return None
+
+
+def _stage_words(p):
+    """Where a plant is, in a few words, and what comes next."""
+    st = int(getattr(p, "stage", 0) or 0)
+    try:
+        ripe = p.ripe_pods()
+    except Exception:
+        ripe = 0
+    if ripe:
+        return f"{ripe} ripe pod{'s' if ripe != 1 else ''}: select it and press S", "ripe"
+    words = {1: "sown, not up yet", 2: "a seedling", 3: "a young plant", 4: "in bud",
+             5: "in flower: it pollinates itself", 6: "its pods are growing"}.get(st)
+    if st >= 7:
+        return "all its pods harvested", "done"
+    d = _days_to_ripe(p)
+    if d:
+        words += f" \u00b7 ripe pods in about {d} day{'s' if d != 1 else ''}"
+    return words, "grow"
+
+
+def _pure_verdicts(app, key):
+    """{parent id: (form, Counter of its own peas, "true"/"hybrid")} for
+    every plant of the trait whose own peas already tell."""
+    from collections import Counter
+    plants = _all_plants(app)
+    out = {}
+    for pid, recs in _selfed_seeds(app).items():
+        form = _known(plants.get(str(pid)) or plants.get(pid), key)
+        if not form:
+            continue
+        c = Counter(v for v in (_norm(r.get(key)) for r in recs) if v)
+        if any(f != form for f in c):
+            out[str(pid)] = (form, c, "hybrid")
+        elif sum(c.values()) >= PURE_NEED:
+            out[str(pid)] = (form, c, "true")
+    return out
+
+
 def _check_pure_seeds(app, key):
     dom, rec = _dominant(key), _recessive(key)
     lines = _pure_seed_lines(app, key)
     par = _pure_params(app)
+    verdicts = _pure_verdicts(app, key)
+    live = _pure_live(app, key)
+    hybrids = {pid for pid, v in verdicts.items() if v[2] == "hybrid"}
+    ripe_ids = []
+    to_record = []
+    active_rec = getattr(app, "_active_mission", None) == PURE_KEY
+
+    recorded = par.setdefault("recorded", {}) if active_rec else None
 
     def line_text(form):
         got = lines.get(form)
         lbl = _form_label(key, form).capitalize()
-        if got is None:
-            return (f"{lbl}: a plant of this form, its own peas harvested", False)
-        (done, ok, _n), pid, c = got
-        tot = sum(c.values())
-        txt = f"{lbl} (#{pid}): {min(tot, PURE_NEED)}/{PURE_NEED} of its own peas  ({_counts_line(c)})"
-        if not ok:
-            txt += " \u2014 not a true breeder"
-        return (txt, done)
+        # (a true breeder counts once it is recorded in the notebook)
+        if isinstance(recorded, dict):
+            done_pid = next((pid for pid, v in verdicts.items()
+                             if v[2] == "true" and v[0] == form and recorded.get(pid)), None)
+            if done_pid is not None:
+                c = verdicts[done_pid][1]
+                return (f"{lbl} (plant {done_pid}): a true breeder \u2014 {sum(c.values())} of its "
+                        f"own peas, all {form}", True)
+            wait = next((pid for pid, v in verdicts.items()
+                         if v[2] == "true" and v[0] == form and not recorded.get(pid)), None)
+            if wait is not None:
+                to_record.append(wait)
+                return (f"{lbl} (plant {wait}): {sum(verdicts[wait][1].values())} of its own peas "
+                        "are in: record them in your notebook (the quill on its plot)", False)
+        elif got is not None and got[0][0]:
+            (_d, _ok, _n), pid, c = got
+            return (f"{lbl} (plant {pid}): a true breeder \u2014 {sum(c.values())} of its own "
+                    f"peas, all {form}", True)
+        # a plant still on its way (not a hybrid), furthest first
+        grow = [p for p, f in live if f == form and str(p.id) not in hybrids]
+        grow.sort(key=lambda p: -int(getattr(p, "stage", 0) or 0))
+        if got is not None and got[1][0][1]:
+            # its own peas so far all like it, not yet enough
+            (_d, _ok, _n), pid, c = got
+            tot = sum(c.values())
+            txt = (f"{lbl} (plant {pid}): {tot}/{PURE_NEED} of its own peas, all {form}")
+            gp = next((p for p in grow if str(p.id) == str(pid)), None)
+            if gp is not None:
+                w, kind = _stage_words(gp)
+                if kind == "ripe":
+                    ripe_ids.append(str(pid))
+                    txt += " \u2014 harvest another pod"
+            return (txt, False)
+        if grow:
+            p = grow[0]
+            w, kind = _stage_words(p)
+            if kind == "ripe":
+                ripe_ids.append(str(p.id))
+            return (f"{lbl} (plant {p.id}, from a {form} pea): {w}", False)
+        if got is not None:
+            (_d, _ok, _n), pid, c = got
+            return (f"{lbl} (plant {pid}): a hybrid, its own peas {_counts_line(c)}", False)
+        return (f"{lbl}: sow a {form} pea", False)
+
     a, b = line_text(dom), line_text(rec)
     both = a[1] and b[1]
     answered = bool(par.get("quiz_ok"))
-    items = [a, b, ("Abbot Cyril's questions answered", answered)]
+    items = [(a[0], a[1], [(key, dom, a[1])]), (b[0], b[1], [(key, rec, b[1])]),
+             ("Abbot Cyril's questions answered", answered)]
     done = both and answered
+
+    # a form run out (no pea left, no plant on its way): Cyril brings two more
+    active = getattr(app, "_active_mission", None) == PURE_KEY
+    q = par.get("merchant")
+    if active and isinstance(q, list) and not done:
+        for form, line in ((dom, a), (rec, b)):
+            if line[1]:
+                continue
+            on_way = any(f == form and str(p.id) not in hybrids for p, f in live)
+            if on_way or any(e.get("form") == form for e in q):
+                continue
+            q.extend(_merchant_pea(key, form) for _ in range(MERCHANT_EXTRA))
+            app.available_seeds = int(getattr(app, "available_seeds", 0) or 0) + MERCHANT_EXTRA
+            try:
+                app._refresh_seed_counter_var()
+                app._toast(f"Abbot Cyril brings {MERCHANT_EXTRA} more {form} peas from the "
+                           "seed merchant.", level="info")
+            except Exception:
+                pass
+
     if done:
         hint = ""
     elif both:
         hint = "Abbot Cyril has a few questions for you about your true breeders."
-    else:
-        bad = [f for f in (dom, rec) if f in lines and not lines[f][0][1]]
-        if bad:
-            hint = (f"The plant from a {bad[0]} pea gave peas of both kinds: it is a hybrid. "
-                    f"Try another plant of that form.")
+    elif _pure_recordable_ids(app, key, verdicts, par):
+        pid = _pure_recordable_ids(app, key, verdicts, par)[0]
+        hint = (f"The own peas of plant {pid} are in: click the quill on its plot (or \u00bb"
+                "Record\u00ab under »harvested seeds« in its Inspect window) and say what they are.")
+    elif ripe_ids:
+        hint = (f"The pods of plant {ripe_ids[0]} are ripe: select it and press S (Shift+S "
+                "harvests all its pods). Its own peas show their look at once.")
+    elif not live and par.get("merchant"):
+        hint = ("Sow all six peas from the seed merchant: press Plant, choose »Seed "
+                "merchant's peas« and click six plots.")
+    elif live:
+        ff_water = False
+        try:
+            ff_water = bool(app.auto_water_ff.get())
+        except Exception:
+            pass
+        left = len(par.get("merchant") or [])
+        if left:
+            hint = (f"{left} of the seed merchant's peas are still in your store: sow them too. "
+                    "A pea can look right and still be a hybrid.")
         else:
-            hint = (f"Let a plant from a {dom} and one from a {rec} pea pollinate themselves "
-                    f"(a pea does that on its own) and harvest their pods: {PURE_NEED} of "
-                    "each one's own peas, all like their parent's pea.")
-    # Cyril asks once both lines are there (again a little later if the
-    # window was closed without an answer)
-    if (both and not answered and getattr(app, "_active_mission", None) == PURE_KEY
+            hint = ("Nothing to do now but water: the peas pollinate themselves in their "
+                    "closed flowers. Skip ahead with \u25b6\u25b6 (Fast Forward)"
+                    + ("; auto-water keeps them moist meanwhile." if ff_water else "."))
+    else:
+        hint = (f"Sow a {dom} and a {rec} pea, let them pollinate themselves and harvest "
+                f"their pods: {PURE_NEED} of each one's own peas, all like their parent's pea.")
+
+    # Cyril's word on a plant comes after its notebook entry (see
+    # open_pure_record); his questions wait while one is open
+    note_open = _pure_notes_waiting(app, key)
+    pending = []
+    if (both and not answered and active and not note_open and not pending
             and not getattr(app, "fast_forward", False)):
         import time as _t
         w = getattr(app, "_pure_q_win", None)
@@ -534,7 +749,282 @@ def _check_pure_seeds(app, key):
                 app.root.after(600, lambda: open_pure_quiz(app))
             except Exception:
                 pass
+    if active:
+        update_marks(app)
     return Progress(done, items, hint)
+
+
+def _pure_recordable_ids(app, key, verdicts=None, par=None):
+    """Plants of this garden whose own peas tell (a true breeder or a
+    hybrid) and which are not in the notebook yet."""
+    if getattr(app, "_active_mission", None) != PURE_KEY:
+        return []
+    par = par if par is not None else _pure_params(app)
+    rec = par.setdefault("recorded", {})
+    verdicts = verdicts if verdicts is not None else _pure_verdicts(app, key)
+    # (a form that has its true breeder in the notebook needs no second one;
+    # every hybrid is worth an entry)
+    have = {verdicts[p][0] for p in rec if p in verdicts and verdicts[p][2] == "true"}
+    return [pid for pid in sorted(verdicts, key=lambda x: int(x) if x.isdigit() else 0)
+            if not rec.get(pid)
+            and not (verdicts[pid][2] == "true" and verdicts[pid][0] in have)]
+
+
+def pure_recordable(app, plant):
+    """(form, own peas Counter, "true"/"hybrid") if `plant` can go into the
+    notebook now (True Breeders), else None."""
+    if getattr(app, "_active_mission", None) != PURE_KEY:
+        return None
+    key = pure_line_trait(app)
+    if key not in PURE_TRAITS:
+        return None
+    pid = str(getattr(plant, "id", ""))
+    if pid not in _pure_recordable_ids(app, key):
+        return None
+    return _pure_verdicts(app, key).get(pid)
+
+
+def open_pure_record(app, plant, near=None, on_done=None):
+    """The notebook: what are this plant's own peas? »all round«, »all
+    wrinkled« or »round and wrinkled, mixed«. Right: written down, and Cyril
+    says his word on the plant; wrong: look again."""
+    v = pure_recordable(app, plant)
+    if v is None:
+        return None
+    form, counts, kind = v
+    key = pure_line_trait(app)
+    dom, rec = _dominant(key), _recessive(key)
+    pid = str(plant.id)
+    old = getattr(app, "_pure_rec_win", None)
+    try:
+        if old is not None and old.winfo_exists():
+            old.destroy()
+    except Exception:
+        pass
+    right = ("all", form) if kind == "true" else ("mixed", None)
+    bg = getattr(app, "INSPECTOR_BG", BG)
+    win = tk.Toplevel(app.root)
+    win.withdraw()
+    app._pure_rec_win = win
+    win.title("Your notebook")
+    win.configure(bg=bg)
+    win.resizable(False, False)
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    outer = tk.Frame(win, bg=bg, padx=24, pady=18)
+    outer.pack(fill="both", expand=True)
+    tk.Label(outer, text=f"Plant {pid}: its own peas", font=("Segoe UI", 18, "bold"), bg=bg,
+             fg=INK).pack(anchor="w")
+    tk.Label(outer, text=(f"It grew from a {form} pea and pollinated itself. Look at "
+                          "»harvested seeds« in its Inspect window: what are its own peas?"),
+             font=("Segoe UI", 13, "italic"), bg=bg, fg=MUTED, wraplength=440,
+             justify="left").pack(anchor="w", pady=(4, 12))
+    opts = tk.Frame(outer, bg=bg)
+    opts.pack(fill="x")
+    msg = tk.Label(outer, text="", font=("Segoe UI", 13, "bold"), bg=bg, fg="#a0522d",
+                   wraplength=440, justify="left")
+    msg.pack(anchor="w", pady=(10, 0))
+    choices = [("all", dom), ("all", rec), ("mixed", None)]
+    cards = {}
+
+    def _pick(ch):
+        c = cards[ch]
+        if c.cget("cursor") == "":
+            return
+        if ch != right:
+            for w_ in [c] + list(c.winfo_children()):
+                try:
+                    w_.configure(bg="#eadcd2", cursor="")
+                except Exception:
+                    pass
+            n_f, n_o = counts.get(form, 0), sum(counts.values()) - counts.get(form, 0)
+            msg.configure(text=("Sorry, Gregor, that's not it. Count again: »harvested "
+                                "seeds« in its Inspect window shows each kind of pea it gave."))
+            return
+        par = _pure_params(app)
+        par.setdefault("recorded", {})[pid] = kind
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        try:
+            check_all(app)
+        except Exception:
+            pass
+        update_marks(app)
+        if on_done is not None:
+            try:
+                on_done()
+            except Exception:
+                pass
+        app._pure_v_due = True
+
+        def _show():
+            app._pure_v_due = False
+            open_pure_verdict(app, pid, key, form, counts, kind)
+        app.root.after(150, _show)
+
+    for ch in choices:
+        mode, f = ch
+        card = tk.Frame(opts, bg=CARD, padx=12, pady=7, cursor="hand2",
+                        highlightthickness=2, highlightbackground=EDGE)
+        card.pack(fill="x", pady=(0, 6))
+        icons = [dom, rec] if mode == "mixed" else [f]
+        for ff in icons:
+            try:
+                _photo_label(card, row_icon(key, ff, 30), CARD).pack(side="left", padx=(0, 4))
+            except Exception:
+                pass
+        word = (f"{dom} and {rec}, mixed" if mode == "mixed" else f"all {f}")
+        tk.Label(card, text=word, font=("Segoe UI", 14, "bold"), bg=CARD, fg=INK,
+                 cursor="hand2").pack(side="left", padx=(6, 0))
+        cards[ch] = card
+        for w_ in [card] + list(card.winfo_children()):
+            _click(app, w_, lambda ch=ch: _pick(ch))
+    bar = tk.Frame(outer, bg=bg)
+    bar.pack(fill="x", pady=(10, 0))
+    later = tk.Label(bar, text="Later", font=("Segoe UI", 14), bg="#e8e0cf", fg=INK,
+                     padx=14, pady=5, cursor="hand2")
+    later.pack(side="right")
+    _click(app, later, lambda: win.destroy())
+    win.protocol("WM_DELETE_WINDOW", win.destroy)
+    try:
+        win.update_idletasks()
+        ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        if near is not None:
+            x = near.winfo_rootx() + near.winfo_width() // 2 - ww // 2
+            y = near.winfo_rooty() + near.winfo_height() + 8
+        else:
+            x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
+            y = app.root.winfo_rooty() + (app.root.winfo_height() - wh) // 3
+        x = max(0, min(x, win.winfo_screenwidth() - ww - 10))
+        y = max(0, min(y, win.winfo_screenheight() - wh - 60))
+        win.geometry(f"+{x}+{y}")
+    except Exception:
+        pass
+    win.deiconify()
+    return win
+
+
+def note_needs_mark(app, plant):
+    """The quill on a plot: a notebook entry waits for this plant (The
+    Magnificent Seven, True Breeders)."""
+    m = getattr(app, "_active_mission", None)
+    if m == SEVEN_KEY:
+        return seven_needs_mark(app, plant)
+    if m == PURE_KEY:
+        return pure_recordable(app, plant) is not None
+    return False
+
+
+def update_marks(app):
+    seven_update_marks(app)
+
+
+def open_note_for(app, plant, near=None, on_done=None):
+    """What the quill opens directly (True Breeders: the notebook question)."""
+    if getattr(app, "_active_mission", None) == PURE_KEY and pure_recordable(app, plant):
+        return open_pure_record(app, plant, near=near, on_done=on_done)
+    return None
+
+
+def open_pure_verdict(app, pid, key, form, counts, kind):
+    """Abbot Cyril on one plant whose own peas tell: a true breeder, or a
+    hybrid that looked just like the others."""
+    try:
+        old = getattr(app, "_pure_v_win", None)
+        if old is not None and old.winfo_exists():
+            return old
+    except Exception:
+        pass
+    other = _recessive(key) if form == _dominant(key) else _dominant(key)
+    n_same, n_other = counts.get(form, 0), counts.get(other, 0)
+    bg = getattr(app, "INSPECTOR_BG", BG)
+    win = tk.Toplevel(app.root)
+    win.withdraw()
+    app._pure_v_win = win
+    win.title("Abbot Cyril Napp")
+    win.configure(bg=bg)
+    win.resizable(False, False)
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    outer = tk.Frame(win, bg=bg, padx=24, pady=18)
+    outer.pack(fill="both", expand=True)
+    if kind == "true":
+        head = f"Plant {pid}: a true breeder!"
+        text = (f"Plant {pid} grew from a {form} pea and pollinated itself. Its own peas: "
+                f"{n_same} {form}, not a single {other} one. It breeds true, Gregor.")
+    else:
+        head = f"Plant {pid}: a hybrid in disguise"
+        text = (f"Plant {pid} grew from a {form} pea, just like the others. Yet among its own "
+                f"peas are {n_other} {other} ones: it carried {other} hidden inside. A hybrid, "
+                f"not a true breeder. How a {form} pea can hide {other}, the Law of Dominance "
+                "will show you.")
+    # (it opens only after a right answer in the notebook)
+    tk.Label(outer, text=("\u2714  Correct, Gregor!" if kind == "true" else
+                          "\u2714  Well spotted, Gregor!"),
+             font=("Segoe UI", 14, "bold"), bg=bg, fg="#4f7a28").pack(anchor="w", pady=(0, 4))
+    tk.Label(outer, text=head, font=("Segoe UI", 18, "bold"), bg=bg, fg=INK).pack(anchor="w")
+    # the plant's pea, and its own peas
+    row = tk.Frame(outer, bg=bg)
+    row.pack(anchor="w", pady=(10, 6))
+    try:
+        _photo_label(row, row_icon(key, form, 44), bg).pack(side="left")
+        tk.Label(row, text="  \u2192  ", font=("Segoe UI", 16, "bold"), bg=bg,
+                 fg=MUTED).pack(side="left")
+        for f, n in ((form, n_same), (other, n_other)):
+            if not n:
+                continue
+            tk.Label(row, text=f"{n} \u00d7", font=("Segoe UI", 15, "bold"), bg=bg,
+                     fg=INK).pack(side="left", padx=(6, 2))
+            _photo_label(row, row_icon(key, f, 34), bg).pack(side="left")
+        # (a word, not a red cross: the player's answer was right)
+        tk.Label(row, text=("    true breeder" if kind == "true" else "    hybrid"),
+                 font=("Segoe UI", 14, "bold italic"), bg=bg,
+                 fg=("#4f7a28" if kind == "true" else "#a0522d")).pack(side="left")
+    except Exception:
+        pass
+    tk.Label(outer, text=text, font=("Segoe UI", 13), bg=bg, fg=INK, wraplength=520,
+             justify="left").pack(anchor="w")
+    bar = tk.Frame(outer, bg=bg)
+    bar.pack(fill="x", pady=(14, 0))
+
+    def _close():
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        try:
+            check_all(app)
+        except Exception:
+            pass
+    ok = tk.Label(bar, text="Continue",
+                  font=("Segoe UI", 14, "bold"), bg="#7A9A3C", fg="white", padx=14, pady=5,
+                  cursor="hand2")
+    ok.pack(side="right")
+    _click(app, ok, _close)
+    win.protocol("WM_DELETE_WINDOW", _close)
+    win.bind("<Return>", lambda e: _close())
+    try:
+        win.update_idletasks()
+        ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
+        y = app.root.winfo_rooty() + (app.root.winfo_height() - wh) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    win.deiconify()
+    try:
+        _play = getattr(app, "_play_ui_sound", None)
+        if callable(_play):
+            _play("notify")
+    except Exception:
+        pass
+    return win
 
 
 def _pure_params(app):
@@ -554,10 +1044,59 @@ def pure_quiz_pending(app):
         key = pure_line_trait(app)
         if key not in PURE_TRAITS or _pure_params(app).get("quiz_ok"):
             return False
-        lines = _pure_seed_lines(app, key)
-        return all(f in lines and lines[f][0][0] for f in (_dominant(key), _recessive(key)))
+        # both true breeders found AND written into the notebook
+        if not all(_pure_recorded_form(app, key, f) for f in (_dominant(key), _recessive(key))):
+            return False
+        return not _pure_notes_waiting(app, key)
     except Exception:
         return False
+
+
+def _pure_recorded_form(app, key, form):
+    """A true breeder of `form` is in the notebook (its plant id), or None."""
+    rec = _pure_params(app).setdefault("recorded", {})
+    for pid, v in _pure_verdicts(app, key).items():
+        if v[2] == "true" and v[0] == form and rec.get(pid):
+            return pid
+    return None
+
+
+def _pure_notes_waiting(app, key):
+    """True while one of Cyril's notes about a plant is open, due, or still
+    to come: his questions wait for them."""
+    if getattr(app, "_pure_v_due", False):
+        return True
+    try:
+        w = getattr(app, "_pure_v_win", None)
+        if w is not None and w.winfo_exists():
+            return True
+    except Exception:
+        pass
+    if getattr(app, "_active_mission", None) == PURE_KEY and \
+            isinstance(_pure_params(app).get("recorded"), dict):
+        return False                     # (notes follow notebook entries now)
+    par = _pure_params(app)
+    return bool(_pure_note_queue(_pure_verdicts(app, key), list(par.get("told") or []),
+                                 list(par.get("praised") or []), commit=False))
+
+
+def _pure_note_queue(verdicts, told, praised, commit=False):
+    """The plants Cyril still has a word for, in order: every hybrid, and
+    the first true breeder of each form not yet praised. (commit: the other
+    true breeders are marked as told, silently.)"""
+    out, coming = [], set(praised)
+    for pid in sorted(verdicts, key=lambda x: int(x) if x.isdigit() else 0):
+        if pid in told:
+            continue
+        form, _c, kind = verdicts[pid]
+        if kind == "true":
+            if form in coming:
+                if commit:
+                    told.append(pid)         # (one praise per form is enough)
+                continue
+            coming.add(form)
+        out.append(pid)
+    return out
 
 
 def _pure_questions(app, key):
@@ -566,11 +1105,27 @@ def _pure_questions(app, key):
     dom, rec = _dominant(key), _recessive(key)
     lines = _pure_seed_lines(app, key)
     pd, pr = lines[dom][1], lines[rec][1]
+    # (what its own peas looked like, the notebook asked already: here, how
+    # a hybrid gives itself away — with the player's own one, if found)
+    hyb = sorted((p_ for p_, k_ in (_pure_params(app).get("recorded") or {}).items()
+                  if k_ == "hybrid"), key=lambda x: int(x) if str(x).isdigit() else 0)
+    if hyb:
+        q1 = (f"Plant {hyb[0]} grew from a {dom} pea, just like your true breeder plant {pd}. "
+              f"How could you tell that plant {hyb[0]} was a hybrid?")
+        why1 = (f"The pea that plant {hyb[0]} grew from looked just like the others. Only its own "
+                f"peas told: {rec} ones among them.")
+    else:
+        q1 = (f"A plant grows from a {dom} pea. How can you tell whether it is a true "
+              "breeder or a hybrid?")
+        why1 = (f"A hybrid's pea looks just like a true breeder's. Only its own peas tell: "
+                f"a hybrid gives some {rec} ones.")
     return [
-        (f"Plant #{pd} grew from a {dom} pea and pollinated itself. What did its own "
-         f"peas look like?",
-         [f"All {dom}", f"Some {dom}, some {rec}", f"All {rec}"], 0,
-         f"Look at #{pd} again: every one of its own peas was {dom}, like the pea it came from."),
+        (q1,
+         [(f"Only by its own peas: some of them were {rec}" if hyb else
+           f"Only by its own peas: a hybrid gives some {rec} ones"),
+          f"By the pea it grew from: a hybrid's pea looks a little different",
+          "By its leaves: a hybrid's leaves are paler"], 0,
+         why1),
         (f"Another plant from a {dom} pea pollinates itself and gives 21 {dom} and 7 {rec} "
          "peas. Is it a true breeder?",
          ["Yes: most of its peas are like it",
@@ -805,8 +1360,63 @@ def _seven_today(app):
         return 0
 
 
+SEVEN_BAG_N = 12            # peas of »last year's harvest«
+
+
+def setup_seven(app):
+    """A bag of last year's harvest: twelve peas whose forms are mixed so
+    that every one of the fourteen turns up (each recessive form in four of
+    them, in changing company). They count as Gregor's own harvest."""
+    import random as _r
+    order = list(range(SEVEN_BAG_N))
+    _r.shuffle(order)
+    bag = []
+    for i in order:
+        t = {}
+        for j, (key, _n, dom, rec) in enumerate(TRAITS):
+            t[key] = rec if (i + 2 * j) % 3 == 0 else dom
+        bag.append(t)
+    app.available_seeds = len(bag)
+    try:
+        app._refresh_seed_counter_var()
+    except Exception:
+        pass
+    return {"recorded": {}, "wrong": {}, "bag": bag}
+
+
+def _seven_bag(app):
+    if not seven_active(app):
+        return None
+    b = _sparams(app).get("bag")
+    return b if isinstance(b, list) else None
+
+
+def seven_needs_mark(app, plant):
+    """True if the plant shows a form that can go into the notebook now."""
+    try:
+        return any(seven_status(app, plant, k) == "record" for k, *_ in TRAITS)
+    except Exception:
+        return False
+
+
+def seven_update_marks(app):
+    """The quill on every plot brought up to date."""
+    try:
+        tiles = app._all_plot_tiles()
+    except Exception:
+        tiles = list(getattr(app, "tiles", []) or [])
+    for t in tiles:
+        try:
+            t.update_note_badge()
+        except Exception:
+            pass
+
+
 def _plant_counts(plant):
-    """Grown from a seed harvested in this garden (not a starter)."""
+    """Grown from a seed harvested in this garden (not a starter), or from
+    the bag of last year's harvest."""
+    if getattr(plant, "last_harvest", False):
+        return True
     m = getattr(plant, "seed_parent_id", None)
     if m in (None, "", -1):
         m = getattr(plant, "mother_id", None)
@@ -844,6 +1454,16 @@ def seven_status(app, plant, trait):
     return "record"
 
 
+def _seven_why(trait, form, wrong_word):
+    """What Cyril says after a wrong name: what the plant really shows."""
+    word, desc, _x = SEVEN_FORMS[(trait, form)]
+    what = {"seed_shape": "This pea is", "seed_color": "Inside, this pea is",
+            "flower_color": "Its flowers are", "plant_height": "This plant is",
+            "pod_shape": "Its pods are", "pod_color": "Its pods are",
+            "flower_position": "Its flowers are"}.get(trait, "It is")
+    return f"{what} {word}, not {wrong_word}: {desc}."
+
+
 def open_seven_record(app, plant, trait, on_done=None, near=None):
     """Asks which of the two forms the plant shows. Named correctly, the
     form goes into the notebook; named wrongly, this plant can't record
@@ -872,7 +1492,7 @@ def open_seven_record(app, plant, trait, on_done=None, near=None):
         pass
     outer = tk.Frame(win, bg=bg, padx=22, pady=16)
     outer.pack(fill="both", expand=True)
-    tk.Label(outer, text=f"{_TRAIT_NAME[trait].capitalize()} of plant #{pid}",
+    tk.Label(outer, text=f"{_TRAIT_NAME[trait].capitalize()} of plant {pid}",
              font=("Segoe UI", 18, "bold"), bg=bg, fg=INK).pack(anchor="w")
     tk.Label(outer, text="Look at the plant closely. Which form does it show?",
              font=("Segoe UI", 13, "italic"), bg=bg, fg=MUTED).pack(anchor="w", pady=(2, 10))
@@ -899,8 +1519,6 @@ def open_seven_record(app, plant, trait, on_done=None, near=None):
         ok = (f == form)
         if ok:
             p["recorded"].setdefault(trait, {})[form] = str(pid)
-        else:
-            p["wrong"][f"{pid}:{trait}"] = _seven_today(app)
         for c, cf in cards:
             on = (cf == f)
             colr = (SEL_BG if on else CARD)
@@ -915,17 +1533,20 @@ def open_seven_record(app, plant, trait, on_done=None, near=None):
                      font=("Segoe UI", 13, "italic"), bg=bg, fg=INK, wraplength=520,
                      justify="left").pack(anchor="w", pady=(4, 0))
             try:
-                app._toast(f"Into your notebook: {word} ({_TRAIT_NAME[trait]}, #{pid}).",
+                app._toast(f"Into your notebook: {word} ({_TRAIT_NAME[trait]}, plant {pid}).",
                            level="info")
             except Exception:
                 pass
         else:
-            tk.Label(result, text="Not quite, Gregor. Look again at the picture.",
+            wrong_word = SEVEN_FORMS[(trait, f)][0]
+            tk.Label(result, text="Not quite, Gregor. Look again.",
                      font=("Segoe UI", 15, "bold"), bg=bg, fg="#a0522d").pack(anchor="w")
-            tk.Label(result, text=(f"Plant #{pid} can show you its {_TRAIT_NAME[trait]} again "
-                                   "tomorrow; another plant may show it today."),
-                     font=("Segoe UI", 13, "italic"), bg=bg, fg=MUTED, wraplength=520,
+            tk.Label(result, text=("Abbot Cyril: \u201c" + _seven_why(trait, form, wrong_word)
+                                   + "\u201d"),
+                     font=("Segoe UI", 13, "italic"), bg=bg, fg=INK, wraplength=520,
                      justify="left").pack(anchor="w", pady=(4, 0))
+            tk.Label(result, text="Look at the plant once more, then record it again.",
+                     font=("Segoe UI", 12), bg=bg, fg=MUTED).pack(anchor="w", pady=(4, 0))
         btn = tk.Label(result, text="Close", font=("Segoe UI", 14, "bold"), bg="#e8e0cf",
                        fg=INK, padx=14, pady=4, cursor="hand2")
         btn.pack(anchor="e", pady=(10, 0))
@@ -935,6 +1556,7 @@ def open_seven_record(app, plant, trait, on_done=None, near=None):
         except Exception:
             pass
         _refresh_indicator(app)
+        seven_update_marks(app)
         if on_done is not None:
             try:
                 on_done()
@@ -1004,10 +1626,57 @@ def check_seven(app):
                 f"{name.capitalize()}: still missing {' and '.join(missing)}")
         items.append((text, both,
                       [(key, dom, dom in seen[key]), (key, rec_, rec_ in seen[key])]))
-    hint = "" if n_done == 7 else ("Only plants grown from seeds you harvested count. In the "
-                                   "inspection window, click \u00bb\u270e Record\u00ab under a "
-                                   "form that is new to your notebook and name it.")
+    hint = "" if n_done == 7 else _seven_hint(app, seen)
+    if seven_active(app):
+        seven_update_marks(app)
     return Progress(n_done == 7, items, hint)
+
+
+_SEVEN_WHEN = {"plant_height": "as it grows", "flower_color": "when it buds",
+               "flower_position": "when it buds", "pod_color": "once its pods form",
+               "pod_shape": "once its pods are full"}
+
+
+def _seven_hint(app, seen):
+    """Names what is missing and where it can be found."""
+    missing = [(k, f) for k, _n, d, r in TRAITS for f in (d, r) if f not in seen[k]]
+    if not missing:
+        return ""
+    try:
+        tiles = app._all_plot_tiles()
+    except Exception:
+        tiles = list(getattr(app, "tiles", []) or [])
+    plants = [t.plant for t in tiles
+              if getattr(t, "plant", None) is not None and getattr(t.plant, "alive", True)
+              and _plant_counts(t.plant)]
+    # shown now: record it
+    now = []
+    for p in plants:
+        for k, f in missing:
+            if seven_status(app, p, k) == "record" and _plant_form(p, k) == f:
+                now.append((p, k, f))
+    if now:
+        p, k, f = now[0]
+        more = len({(k_, f_) for _p, k_, f_ in now}) - 1
+        return (f"Plant {p.id} shows {_form_label(k, f)}: click the quill on its plot and record "
+                f"them." + (f" {more} more form{'s' if more != 1 else ''} can be recorded now."
+                            if more > 0 else ""))
+    # still to come on a growing plant
+    for k, f in missing:
+        for p in plants:
+            if _norm((getattr(p, "traits", None) or {}).get(k)) == f and _plant_form(p, k) is None:
+                names = ", ".join(_form_label(k_, f_) for k_, f_ in missing[:4])
+                if len(missing) > 4:
+                    names += " \u2026"
+                return (f"Still missing: {names}. "
+                        f"Plant {p.id} will show {_form_label(k, f)} {_SEVEN_WHEN.get(k, 'soon')}.")
+    bag = _seven_bag(app)
+    if bag:
+        return (f"Sow last year's harvest: press Plant, choose \u00bbLast year's harvest\u00ab "
+                f"and click the plots ({len(bag)} peas left).")
+    k, f = missing[0]
+    return (f"No plant here has {_form_label(k, f)}: harvest the peas of your plants and sow "
+            "them, and their children may show it.")
 
 
 # ---------------------------------------------------------------------------
@@ -1326,6 +1995,23 @@ def _season_win_asking(app, st):
         return False
 
 
+def _season_restore_speed(app):
+    """After a stage is named: the game speed from before Cyril asked
+    (unless the player has changed it meanwhile, or he asks again)."""
+    prev = getattr(app, "_season_prev_speed", None)
+    if prev is None or season_pending(app) is not None:
+        return
+    app._season_prev_speed = None
+    try:
+        import sys
+        mod = sys.modules.get(type(app).__module__)
+        rt = float(getattr(mod, "SPEED_REAL_TIME_SECS", 3600.0))
+        if abs(float(getattr(app, "day_length_s", rt) or rt) - rt) < 1e-6:
+            app._set_day_length(float(prev))
+    except Exception:
+        pass
+
+
 def open_season_question(app):
     """»Which stage are they in?« — all stages to choose from at first, only
     the later ones after each stage named. Time runs at real time while
@@ -1344,11 +2030,16 @@ def open_season_question(app):
             old.destroy()
     except Exception:
         pass
-    # real time: nothing races on while the player looks
+    # real time: nothing races on while the player looks (the speed before
+    # is kept, and comes back once the stage is named)
     try:
         import sys
         mod = sys.modules.get(type(app).__module__)
-        app._set_day_length(float(getattr(mod, "SPEED_REAL_TIME_SECS", 3600.0)))
+        rt = float(getattr(mod, "SPEED_REAL_TIME_SECS", 3600.0))
+        cur = float(getattr(app, "day_length_s", rt) or rt)
+        if cur < rt - 1e-6:
+            app._season_prev_speed = cur
+        app._set_day_length(rt)
     except Exception:
         pass
     try:
@@ -1406,6 +2097,11 @@ def open_season_question(app):
             win.destroy()
         except Exception:
             pass
+        if state["done"]:
+            try:
+                app.root.after(100, lambda: _season_restore_speed(app))
+            except Exception:
+                pass
 
     def _pick(k):
         if state["done"] or btns[k].cget("state") == "disabled":
@@ -1428,12 +2124,29 @@ def open_season_question(app):
             par["named"].append(st)
         btns[k].configure(bg="#7A9A3C", fg="white")
         msg.configure(text=f"✓  {STAGE_NAMES.get(st, st)}, quite right!", fg=GREEN)
-        note.configure(text="Abbot Cyril: “" + SEASON_NOTES.get(st, "") + "”")
-        ok.configure(text="Continue")
+        text = SEASON_NOTES.get(st, "")
+        note.configure(text="Abbot Cyril: “" + text + "”")
         try:
             check_all(app)
         except Exception:
             pass
+        # it closes by itself once Cyril's remark has had time to be read
+        # (a second per ~14 letters, 4 to 10 s), counting down on the button
+        left = {"s": max(4, min(10, round(len(text) / 14)))}
+
+        def _tick():
+            try:
+                if not win.winfo_exists():
+                    return
+            except Exception:
+                return
+            if left["s"] <= 0:
+                _close()
+                return
+            ok.configure(text=f"Continue ({left['s']})")
+            left["s"] -= 1
+            win.after(1000, _tick)
+        _tick()
 
     for i, k in enumerate(choices):
         b = tk.Label(opts, text=STAGE_NAMES.get(k, str(k)), font=("Segoe UI", 14, "bold"),
@@ -1479,7 +2192,7 @@ def open_season_question(app):
 # was seen told to Cyril)
 # ---------------------------------------------------------------------------
 
-WRINKLED_NEED = 4          # own (selfed) pods harvested from each plant (about 25 peas:
+WRINKLED_NEED = 6          # own (selfed) pods harvested from each plant (about 35 peas:
                            # a hidden form shows almost surely)
 WRINKLED_KEY = "mission_wrinkled"
 WRINKLED_TRAITS = ("seed_shape", "seed_color")
@@ -1575,7 +2288,7 @@ def check_wrinkled(app):
             continue
         pid, _n_d, _n_r, _seen, n_pods = b
         ok[form] = n_pods >= WRINKLED_NEED
-        items.append((f"#{pid}, from a {form} pea you harvested: {min(n_pods, WRINKLED_NEED)}/"
+        items.append((f"Plant {pid}, from a {form} pea you harvested: {min(n_pods, WRINKLED_NEED)}/"
                       f"{WRINKLED_NEED} of its own pods harvested", ok[form]))
     both = ok[rec] and ok[dom]
     seen = both
@@ -1586,9 +2299,7 @@ def check_wrinkled(app):
         hint = ""
     elif not both:
         hint = (f"Sort out a {dom} and a {rec} pea from your own harvest (Choose Seeds › "
-                f"Seed look) and sow them. Let both pollinate themselves and harvest at least "
-                f"{WRINKLED_NEED} of their own pods from each. Starting seeds don't count: "
-                "nobody saw their peas.")
+                f"Seed look) and sow them.")
     else:
         hint = ("Cyril has a question for you. Count the peas of both: the inspection "
                 "window shows them under »harvested seeds«.")
@@ -1651,9 +2362,9 @@ def open_wrinkled_question(app):
     tk.Label(outer, text="What did you see, Gregor?", font=("Segoe UI", 18, "bold"),
              bg=bg, fg=INK).pack(anchor="w")
     tk.Label(outer, text=(f"How many {dom} and how many {rec} peas did each plant give? "
-                          "Inspect it: the inspection window counts them under "
-                          "»harvested seeds« (or the TIE, as the Pod Seeds of its "
-                          f"children, under »{_TIE_LABEL[k]}«)."),
+                          "Count each plant's own peas: in its Inspect window under "
+                          "»harvested seeds«, or in the TIE: Pod Seeds, "
+                          f"»Show plant … own pods«, under »{_TIE_LABEL[k]}«."),
              font=("Segoe UI", 13, "italic"), bg=bg, fg=MUTED, wraplength=520,
              justify="left").pack(anchor="w", pady=(4, 12))
     grid = tk.Frame(outer, bg=bg)
@@ -1662,7 +2373,7 @@ def open_wrinkled_question(app):
     entries = {}
     for r, form in enumerate((rec, dom)):
         pid = st[form][0]
-        tk.Label(grid, text=f"#{pid}, from a {form} pea:", font=("Segoe UI", 14, "bold"),
+        tk.Label(grid, text=f"Plant {pid}, from a {form} pea:", font=("Segoe UI", 14, "bold"),
                  bg=bg, fg=INK).grid(row=r, column=0, sticky="w", pady=6, padx=(0, 14))
         for c, f in enumerate((dom, rec)):
             try:
@@ -1714,7 +2425,7 @@ def open_wrinkled_question(app):
                 a_d = a_r = -1
             # its own peas (TIE) or all its harvested peas (inspection window)
             if (a_d, a_r) not in ((n_d, n_r), tuple(tot)):
-                wrong.append(f"#{pid}")
+                wrong.append(f"plant {pid}")
         if wrong:
             msg.configure(text=(f"Not quite: count again for {' and '.join(wrong)}. Select it "
                                 "and inspect it: »harvested seeds« shows how many of each it "
@@ -1829,15 +2540,15 @@ def check_mixed_pod(app):
     done = False
     if best:
         score, (m, k, key, na, nb, a, b), sown = best
-        items.append((f"A mixed pod: #{m}, pod {int(k or 0) + 1}: {na} {a} and {nb} {b} peas",
+        items.append((f"A mixed pod: plant {m}, pod {int(k or 0) + 1}: {na} {a} and {nb} {b} peas",
                       True))
         miss = [f for f in (a, b) if f not in sown]
         done = not miss
-        items.append(((f"A {a} and a {b} pea of #{m} sown again" if not miss else
-                       f"Sow a {a} and a {b} pea of #{m} again (still: {' and '.join(miss)})"),
+        items.append(((f"A {a} and a {b} pea of plant {m} sown again" if not miss else
+                       f"Sow a {a} and a {b} pea of plant {m} again (still: {' and '.join(miss)})"),
                       done))
         hint = "" if done else (
-            f"Plant \u203a seeds of #{m}: with \u00bbSeed look\u00ab under Filter you pick a "
+            f"Plant \u203a seeds of plant {m}: with \u00bbSeed look\u00ab under Filter you pick a "
             f"{a} and a {b} one.")
     else:
         items.append(("A pod with round and wrinkled peas, or with yellow and green ones", False))
@@ -1888,17 +2599,103 @@ def check_just_in_time(app):
                 "is still a closed bud. Take the next one earlier, as a bud.")
     else:
         hint = ("Wait for the first buds, select the plant and click »Emasculate«: "
-                "a flower still marked as a bud. Not a single open one!")
+                "a flower still marked as a bud."
+                + (" Cyril has stopped you once: the next open flower ends the mission."
+                   if par.get("warned") else " Not an open one!"))
     prog = Progress(done, items, hint)
     prog.failed = bool(n_open) and getattr(app, "_active_mission", None) == "mission_just_in_time"
     return prog
+
+
+def before_emasculate(app, plant, k, state):
+    """Just in Time: the first time an open flower is chosen, Abbot Cyril
+    stops Gregor (nothing is done to the flower) and shows him a bud. Only
+    the next open flower ends the mission. False: leave the flower alone.
+    (Other open flowers of the same batch are left alone too.)"""
+    if state != "open" or getattr(app, "_active_mission", None) != "mission_just_in_time":
+        return True
+    par = getattr(app, "_active_mission_params", None)
+    if not isinstance(par, dict):
+        par = app._active_mission_params = {}
+    import time as _t
+    now = _t.time()
+    if not par.get("warned"):
+        par["warned"] = True
+        app._jit_warned_at = now
+        try:
+            app.root.after(50, lambda: _open_jit_warning(app, plant, k))
+        except Exception:
+            pass
+        return False
+    if now - float(getattr(app, "_jit_warned_at", 0) or 0) < 3.0:
+        return False            # (the rest of the batch the warning stopped)
+    return True
+
+
+def _open_jit_warning(app, plant, k):
+    old = getattr(app, "_jit_warn_win", None)
+    try:
+        if old is not None and old.winfo_exists():
+            old.lift()
+            return old
+    except Exception:
+        pass
+    bg = getattr(app, "INSPECTOR_BG", BG)
+    win = tk.Toplevel(app.root)
+    win.withdraw()
+    app._jit_warn_win = win
+    win.title("Abbot Cyril Napp")
+    win.configure(bg=bg)
+    win.resizable(False, False)
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    outer = tk.Frame(win, bg=bg, padx=24, pady=18)
+    outer.pack(fill="both", expand=True)
+    tk.Label(outer, text="Gregor, that flower is already open!",
+             font=("Segoe UI", 18, "bold"), bg=bg, fg=INK).pack(anchor="w")
+    tk.Label(outer, text=(f"Flower {k + 1} of plant {getattr(plant, 'id', '?')} has opened: "
+                          "its anthers burst while it was still a closed bud, and its own "
+                          "pollen may well be on the stigma. A cross from it would be spoiled. "
+                          "Take a bud instead."),
+             font=("Segoe UI", 13), bg=bg, fg=INK, wraplength=520,
+             justify="left").pack(anchor="w", pady=(8, 10))
+    _bud_open_panel(outer, bg, size=56).pack()
+    tk.Label(outer, text="This time I stopped you. The next open flower ends the mission.",
+             font=("Segoe UI", 13, "bold"), bg=bg, fg="#a0522d", wraplength=520,
+             justify="left").pack(anchor="w", pady=(12, 0))
+    bar = tk.Frame(outer, bg=bg)
+    bar.pack(fill="x", pady=(14, 0))
+
+    def _close():
+        try:
+            win.destroy()
+        except Exception:
+            pass
+    ok = tk.Label(bar, text="I'll take a bud", font=("Segoe UI", 14, "bold"), bg="#7A9A3C",
+                  fg="white", padx=14, pady=5, cursor="hand2")
+    ok.pack(side="right")
+    _click(app, ok, _close)
+    win.protocol("WM_DELETE_WINDOW", _close)
+    win.bind("<Return>", lambda e: _close())
+    try:
+        win.update_idletasks()
+        ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
+        y = app.root.winfo_rooty() + (app.root.winfo_height() - wh) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    win.deiconify()
+    return win
 
 
 # ---------------------------------------------------------------------------
 # EASY — Weevil Patrol (a garden in full bloom, and its weevils)
 # ---------------------------------------------------------------------------
 
-WEEVIL_NEED = 5
+WEEVIL_NEED = 10
 WEEVIL_KEY = "mission_weevils"
 
 
@@ -1937,19 +2734,152 @@ def setup_weevils(app):
     return {"caught": 0, "crept": 0}
 
 
+# The first weevil that gets into a flower really spoils it (elsewhere in
+# missions weevils do no harm): Abbot Cyril shows Gregor the flower, and
+# picking it off (or its pod) becomes part of the mission.
+
+def weevil_lesson_due(app):
+    """True while the first weevil of Weevil Patrol has yet to spoil a flower."""
+    return weevil_patrol(app) and not _wparams(app).get("spoiled")
+
+
+def weevil_spoiled(app, plant, k):
+    """A weevil laid its eggs in flower k of plant (Weevil Patrol): Cyril
+    points to it."""
+    if not weevil_patrol(app):
+        return
+    par = _wparams(app)
+    if par.get("spoiled"):
+        return
+    par["spoiled"] = [str(getattr(plant, "id", "")), int(k)]
+    try:
+        app.root.after(300, lambda: _open_weevil_lesson(app))
+    except Exception:
+        pass
+
+
+def _spoiled_flower(app, par):
+    """(plant, k, picked off?) for the flower the first weevil spoiled."""
+    sp = par.get("spoiled")
+    if not sp:
+        return None
+    pid, k = str(sp[0]), int(sp[1])
+    try:
+        tiles = app._all_plot_tiles()
+    except Exception:
+        tiles = list(getattr(app, "tiles", []) or [])
+    for t in tiles:
+        p = getattr(t, "plant", None)
+        if p is not None and str(getattr(p, "id", "")) == pid:
+            try:
+                f = p.ensure_flowers()[k]
+            except Exception:
+                return (p, k, True)
+            return (p, k, bool(f.get("removed")) or not getattr(p, "alive", True))
+    return (None, k, True)            # (the plant is gone: nothing left to spoil)
+
+
+def _open_weevil_lesson(app):
+    old = getattr(app, "_weevil_lesson_win", None)
+    try:
+        if old is not None and old.winfo_exists():
+            old.lift()
+            return old
+    except Exception:
+        pass
+    par = _wparams(app)
+    sf = _spoiled_flower(app, par)
+    if not sf or sf[0] is None:
+        return None
+    plant, k, _gone = sf
+    bg = getattr(app, "INSPECTOR_BG", BG)
+    win = tk.Toplevel(app.root)
+    win.withdraw()
+    app._weevil_lesson_win = win
+    win.title("Abbot Cyril Napp")
+    win.configure(bg=bg)
+    win.resizable(False, False)
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    outer = tk.Frame(win, bg=bg, padx=24, pady=18)
+    outer.pack(fill="both", expand=True)
+    tk.Label(outer, text=f"One got in, Gregor: plant {plant.id}.",
+             font=("Segoe UI", 18, "bold"), bg=bg, fg=INK).pack(anchor="w")
+    tk.Label(outer, text=f"A weevil laid its eggs in flower {k + 1} of plant {plant.id}.",
+             font=("Segoe UI", 13), bg=bg, fg=INK, wraplength=520,
+             justify="left").pack(anchor="w", pady=(8, 6))
+    tk.Label(outer, text=("Open its Inspect window and remove that flower (or its pod): it is "
+                          "marked with a little beetle. Then back to the patrol!"),
+             font=("Segoe UI", 13, "bold"), bg=bg, fg="#a0522d", wraplength=520,
+             justify="left").pack(anchor="w", pady=(4, 0))
+    bar = tk.Frame(outer, bg=bg)
+    bar.pack(fill="x", pady=(14, 0))
+
+    def _close():
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
+    def _show():
+        _close()
+        try:
+            idx = next(i for i, t in enumerate(app.tiles) if getattr(t, "plant", None) is plant)
+            app._apply_drag_selection({idx})
+            app._on_inspect_unified()
+        except Exception:
+            try:
+                app._toast(f"Select plant {plant.id} and press I.", level="info")
+            except Exception:
+                pass
+    show = tk.Label(bar, text="Show me", font=("Segoe UI", 14, "bold"), bg="#7A9A3C",
+                    fg="white", padx=14, pady=5, cursor="hand2")
+    show.pack(side="right")
+    _click(app, show, _show)
+    later = tk.Label(bar, text="Later", font=("Segoe UI", 14), bg="#e8e0cf", fg=INK,
+                     padx=14, pady=5, cursor="hand2")
+    later.pack(side="right", padx=(0, 8))
+    _click(app, later, _close)
+    win.protocol("WM_DELETE_WINDOW", _close)
+    win.bind("<Return>", lambda e: _show())
+    try:
+        win.update_idletasks()
+        ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
+        y = app.root.winfo_rooty() + (app.root.winfo_height() - wh) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    win.deiconify()
+    return win
+
+
 def check_weevils(app):
     par = _wparams(app) if weevil_patrol(app) else (
         getattr(app, "_active_mission_params", None) or {})
     n = int(par.get("caught", 0) or 0)
     crept = int(par.get("crept", 0) or 0)
     items = [(f"Pea weevils caught: {min(n, WEEVIL_NEED)}/{WEEVIL_NEED}", n >= WEEVIL_NEED)]
-    if n >= WEEVIL_NEED:
+    sf = _spoiled_flower(app, par)
+    clean = True
+    if sf is not None:
+        plant, k, gone = sf
+        clean = gone
+        who = f"plant {plant.id}" if plant is not None else "its plant"
+        items.append((f"The flower a weevil spoiled ({who}, flower {k + 1}) removed", gone))
+    done = n >= WEEVIL_NEED and clean
+    if done:
         hint = ""
+    elif not clean:
+        hint = (f"Flower {sf[1] + 1} of plant {sf[0].id} was spoiled by a weevil: select the plant, "
+                "press I and remove the flower (or pod) marked with a little beetle.")
     else:
         hint = ("Click a weevil to catch it, before it creeps into a flower."
                 + (f" {crept} {'has' if crept == 1 else 'have'} slipped in so far."
                    if crept else ""))
-    return Progress(n >= WEEVIL_NEED, items, hint)
+    return Progress(done, items, hint)
 
 
 def _helix_pattern(rows, cols):
@@ -2254,7 +3184,7 @@ def _contrast_questions(app, k):
         nd, nr = c.get(dom, 0), c.get(rec, 0)
         right = ("all_dom" if nr == 0 else "all_rec" if nd == 0 else "same" if nd == nr
                  else "more_dom" if nd > nr else "more_rec")
-        qs.append((f"Your cross: #{m} \u2640 \u00d7 #{d} \u2642. What peas did it give?",
+        qs.append((f"Your cross: plant {m} \u2640 \u00d7 plant {d} \u2642. What peas did it give?",
                    [("all_dom", [("i", dom), ("t", "all")], f"all {dom}"),
                     ("more_dom", [("i", dom), ("t", ">"), ("i", rec)], f"most {dom}"),
                     ("same", [("i", dom), ("t", "="), ("i", rec)], "as many of each"),
@@ -2262,16 +3192,16 @@ def _contrast_questions(app, k):
                     ("all_rec", [("i", rec), ("t", "all")], f"all {rec}")], right))
     else:
         tn = _TRAIT_NAME[k]
-        qs.append((f"Your cross: #{m} \u2640 \u00d7 #{d} \u2642. Can you already see in its "
+        qs.append((f"Your cross: plant {m} \u2640 \u00d7 plant {d} \u2642. Can you already see in its "
                    f"peas which {tn} the children will have?",
                    [("no", [("t", "No")], "it shows only once they have grown"),
                     ("mother", [("t", "Yes")], "all like the mother's"),
                     ("mixed", [("t", "Yes")], "some like the mother's, some like the father's")],
                    "no"))
-    qs.append((f"The mother, #{m}: the plant whose flower you emasculated and pollinated. "
+    qs.append((f"The mother, plant {m}: the plant whose flower you emasculated and pollinated. "
                "Which form did it have?",
                [(dom, [("i", dom)], ld), (rec, [("i", rec)], lr)], fm))
-    qs.append((f"And the father, #{d}, whose pollen you brought: which form did it carry?",
+    qs.append((f"And the father, plant {d}, whose pollen you brought: which form did it carry?",
                [(dom, [("i", dom)], ld), (rec, [("i", rec)], lr)], fd))
     return qs
 
@@ -2707,13 +3637,67 @@ def _gens_chain(plants, pid):
     return list(reversed(chain))
 
 
+GENS_SIBLINGS = 30     # plants that must flower in each generation (2, 3, 4) of a line
+
+
+def _gens_starters(app, plants, memo=None):
+    """Each selfed line by its starting plant: {starter id: {"color": its
+    flower colour as seen (or None), "flowered": {generation: n},
+    "growing": {generation: n} (alive, not flowered yet), "alive":
+    {generation: [ids]}, "done": the last generation complete in a row
+    (1 = the starter has flowered; 2..: GENS_SIBLINGS flowered each)}}."""
+    memo = {} if memo is None else memo
+    out = {}
+    for pid, s in plants.items():
+        g = _self_generation(plants, pid, memo)
+        if not g:
+            continue
+        ch = _gens_chain(plants, pid)
+        if not ch:
+            continue
+        st = out.setdefault(ch[0], {"color": _known(plants.get(ch[0]), "flower_color"),
+                                    "flowered": {}, "growing": {}, "alive": {}, "done": 0})
+        p = s.get("_plant")
+        alive = p is not None and getattr(p, "alive", False)
+        if alive:
+            st["alive"].setdefault(g, []).append(pid)
+        if _known(s, "flower_color"):
+            st["flowered"][g] = st["flowered"].get(g, 0) + 1
+        elif alive:
+            st["growing"][g] = st["growing"].get(g, 0) + 1
+    for st in out.values():
+        d = 0
+        for g in range(1, SELF_GENERATIONS + 1):
+            need = 1 if g == 1 else GENS_SIBLINGS
+            if st["flowered"].get(g, 0) >= need:
+                d = g
+            else:
+                break
+        st["done"] = d
+    return out
+
+
+def _gens_first_short(st):
+    """The first generation (2..4) of a line with too few flowered plants,
+    or None when all have enough."""
+    for g in range(2, SELF_GENERATIONS + 1):
+        if st["flowered"].get(g, 0) < GENS_SIBLINGS:
+            return g
+    return None
+
+
 def _gens_lines(app):
     """The two lines, by the flower colour of their starting plant (as the
     player saw it flower): {colour: {"best": generation reached, "best_pid",
-    "ready": [generation-4 plants that set their own pods]}}, and the plants."""
+    "starter": the starting plant of its most advanced line (or None),
+    "stats": that line's counts (see _gens_starters), "ready": generation-4
+    plants of a complete line (GENS_SIBLINGS flowered in each generation)
+    that set their own pods}}, and the plants."""
     plants = _all_plants(app)
     memo = {}
-    out = {c: {"best": 0, "best_pid": None, "ready": []} for c in GENS_COLORS}
+    starters = _gens_starters(app, plants, memo)
+    out = {c: {"best": 0, "best_pid": None, "ready": [], "starter": None, "stats": None}
+           for c in GENS_COLORS}
     for pid, s in plants.items():
         p = s.get("_plant")
         if p is not None and int(getattr(p, "stage", 0) or 0) < 1:
@@ -2728,13 +3712,24 @@ def _gens_lines(app):
         L = out[col]
         if g > L["best"] or (g == L["best"] and p is not None):
             L["best"], L["best_pid"] = g, pid
-        if g >= SELF_GENERATIONS:
+        if g >= SELF_GENERATIONS and (starters.get(chain[0]) or {}).get("done", 0) >= SELF_GENERATIONS:
             podded = (p is not None and int(getattr(p, "stage", 0) or 0) >= 6) or bool(
                 (_pod_seeds(app)).get(str(pid)))
             if podded:
                 L["ready"].append(pid)
-    for L in out.values():
+    for c, L in out.items():
         L["ready"].sort(key=lambda x: (len(x), x))
+        best, bkey = None, None
+        for sid, st in starters.items():
+            if st["color"] != c:
+                continue
+            nxt = st["done"] + 1
+            k = (st["done"], st["flowered"].get(nxt, 0) + st["growing"].get(nxt, 0),
+                 sum(len(v) for v in st["alive"].values()), -len(sid))
+            if bkey is None or k > bkey:
+                best, bkey = sid, k
+        L["starter"] = best
+        L["stats"] = starters.get(best) if best else None
     return out, plants
 
 
@@ -2768,31 +3763,17 @@ def _gens_families(app, lines, plants):
 
 
 def _gens_still_possible(app, plants, c):
-    """Can a {c} line still be carried on to generation 4? Yes while there
-    are starting seeds left, a living plant of such a line (or a young
-    starting plant that hasn't flowered yet), or a harvested seed of its own
-    from one; no once all of them are used up."""
+    """Can a {c} line still be carried on to generation 4, with
+    GENS_SIBLINGS flowering plants in each generation? Yes while there are
+    starting seeds left, a young starting plant that hasn't flowered yet,
+    or a line whose first short generation can still be filled: a plant of
+    the generation before alive, or enough plants growing and own seeds of
+    that generation in hand."""
     if int(getattr(app, "available_seeds", 0) or 0) > 0:
         return True
     memo = {}
-
-    def _start_ok(pid):
-        """The line of `pid` (a selfed line) is, or still may be, a {c} line."""
-        if not _self_generation(plants, pid, memo):
-            return False
-        ch = _gens_chain(plants, pid)
-        if not ch:
-            return False
-        st = plants.get(ch[0]) or {}
-        col = _known(st, "flower_color")
-        if col is not None:
-            return col == c
-        p0 = st.get("_plant")         # (its starter hasn't flowered: only while it lives)
-        return p0 is not None and getattr(p0, "alive", False)
-    for pid, s_ in plants.items():
-        p = s_.get("_plant")
-        if p is not None and getattr(p, "alive", False) and _start_ok(pid):
-            return True
+    starters = _gens_starters(app, plants, memo)
+    inv = []
     for sd in getattr(app, "harvest_inventory", None) or []:
         try:
             m = sd.get("source_id")
@@ -2801,8 +3782,31 @@ def _gens_still_possible(app, plants, c):
             continue
         if m in (None, "") or (d not in (None, "", -1) and str(d) != str(m)):
             continue                   # (a crossed seed starts no generation)
-        if _start_ok(str(m)):
+        inv.append(str(m))
+
+    def _line_can_finish(sid, st):
+        """Can this line still get GENS_SIBLINGS flowering plants into each
+        generation and a generation-4 plant setting pods?"""
+        N = SELF_GENERATIONS
+        g = _gens_first_short(st)
+        if g is None:                         # only the pods are missing: a plant of
+            if any(st["alive"].get(h) for h in range(N - 1, N + 3)):
+                return True                   # generation 4 (or after) alive, or seeds
+            return any(_gens_chain(plants, m)[:1] == [sid]   # that make one
+                       and (_self_generation(plants, m, memo) or 0) >= N - 1 for m in inv)
+        if st["alive"].get(g - 1):
+            return True                       # (it can still give seeds)
+        seeds = sum(1 for m in inv if _gens_chain(plants, m)[:1] == [sid]
+                    and _self_generation(plants, m, memo) == g - 1)
+        return st["flowered"].get(g, 0) + st["growing"].get(g, 0) + seeds >= GENS_SIBLINGS
+
+    for sid, st in starters.items():
+        if st["color"] == c and _line_can_finish(sid, st):
             return True
+        if st["color"] is None:               # (a starting plant that hasn't flowered)
+            p0 = (plants.get(sid) or {}).get("_plant")
+            if p0 is not None and getattr(p0, "alive", False):
+                return True
     return False
 
 
@@ -2820,14 +3824,29 @@ def gens_quiz_pending(app):
 
 
 def check_self_generations(app):
-    N = SELF_GENERATIONS
+    N, SIB = SELF_GENERATIONS, GENS_SIBLINGS
     par = _gens_params(app)
     lines, _plants = _gens_lines(app)
     items = []
     for c in GENS_COLORS:
         L = lines[c]
-        items.append((f"{c.capitalize()} line: generation {min(L['best'], N)} of {N}"
-                      + (", setting its own pods" if L["ready"] else ""), bool(L["ready"])))
+        st, sid = L["stats"], L["starter"]
+        icons = [("flower_color", c, True)]
+        if not st:
+            items.append((f"{c.capitalize()} line: no {c}-flowered starting plant yet", False,
+                          icons))
+            continue
+        g = _gens_first_short(st)
+        head = f"{c.capitalize()} line (from plant {sid}): "
+        if g is None:
+            txt = head + f"generations 2\u2013{N}, {SIB} plants each" + (
+                ", setting its own pods" if L["ready"] else
+                f"; now a generation-{N} plant must set its pods")
+        else:
+            done = (f"generation{'s 2' + chr(8211) + str(g - 1) if g > 3 else ' 2'} \u2714, "
+                    if g > 2 else "")
+            txt = head + done + f"generation {g}: {st['flowered'].get(g, 0)} of {SIB} flowered"
+        items.append((txt, bool(L["ready"]), icons))
     both = all(lines[c]["ready"] for c in GENS_COLORS)
     answered = bool(par.get("quiz_ok"))
     items.append(("Abbot Cyril's question answered", answered))
@@ -2841,22 +3860,41 @@ def check_self_generations(app):
         todo = [c for c in GENS_COLORS if not lines[c]["ready"]]
         c = todo[0]
         L = lines[c]
-        if L["best"] >= N:
-            hint = f"Let your generation-{N} plant of the {c} line (#{L['best_pid']}) set its pods."
-        elif L["best"]:
-            hint = (f"{c.capitalize()} line: furthest so far generation {L['best']} "
-                    f"(plant #{L['best_pid']}). Harvest its own seeds and sow them. A seed "
-                    "from a cross starts no generation here.")
-        else:
+        st, sid = L["stats"], L["starter"]
+        if not st:
             hint = (f"Sow starting seeds until one grows into a {c}-flowered plant: it starts "
                     f"the {c} line.")
+        else:
+            g = _gens_first_short(st)
+            if g is None:
+                hint = (f"All {N} generations of the {c} line are grown: let a generation-{N} "
+                        "plant set its own pods.")
+            else:
+                n, k = st["flowered"].get(g, 0), st["growing"].get(g, 0)
+                if n + k >= SIB:
+                    hint = (f"{c.capitalize()} line, generation {g}: {n} of {SIB} have "
+                            f"flowered and {k} more are growing. Wait for them to flower.")
+                else:
+                    more = SIB - n - k
+                    par_ids = st["alive"].get(g - 1) or []
+                    src = (f" (from plant {sid})" if g == 2 else
+                           (f", e.g. plant {par_ids[0]}" if par_ids else ""))
+                    grow = f", {k} growing" if k else ""
+                    hint = (f"{c.capitalize()} line, generation {g}: {n} of {SIB} flowered{grow}. "
+                            f"Sow {more}{' more' if n + k else ''} of the own seeds of "
+                            f"generation {g - 1}{src}. "
+                            "A seed from a cross starts no generation here.")
     # a line not yet at generation 4 that can't be carried on any more:
     # no starting seeds left, no plant of it alive, no seeds of its own
     if not par.get("quiz_wrong") and getattr(app, "_active_mission", None) == GENS_KEY:
         for c in GENS_COLORS:
             if not lines[c]["ready"] and not _gens_still_possible(app, _plants, c):
+                st_ = lines[c]["stats"]
+                g_ = _gens_first_short(st_) if st_ else None
                 par["line_lost"] = {"color": c, "best": lines[c]["best"],
-                                    "best_pid": lines[c]["best_pid"]}
+                                    "best_pid": lines[c]["best_pid"],
+                                    "short_gen": g_,
+                                    "short_n": (st_["flowered"].get(g_, 0) if g_ else None)}
                 break
     prog = Progress(done, items, hint)
     prog.failed = bool(par.get("quiz_wrong") or par.get("line_lost"))
@@ -2882,19 +3920,28 @@ def gens_failed_text(app):
     lost = par.get("line_lost")
     if lost:
         c = lost.get("color")
-        far = (f" It got as far as generation {lost.get('best')} (#{lost.get('best_pid')})."
+        far = (f" It got as far as generation {lost.get('best')} (plant {lost.get('best_pid')})."
                if lost.get("best") else "")
+        g = lost.get("short_gen")
+        if g and lost.get("best"):
+            return (f"Your {c} line can't get {GENS_SIBLINGS} flowering plants into generation "
+                    f"{g} any more, Gregor: "
+                    + (f"only {lost.get('short_n')} flowered there" if lost.get("short_n")
+                       else "none has flowered there") + ", no "
+                    f"plant of generation {g - 1} is left to give more seeds, and no starting "
+                    f"seed to begin a new line. Keep enough of each generation's own seeds: "
+                    f"{GENS_SIBLINGS} must flower in every one.")
         return (f"Your {c} line can't go on, Gregor: no plant of it is left, no seed of its "
                 f"own, and no starting seed to begin a new one.{far} A line needs every "
                 "generation's own seeds: harvest them and keep some to sow.")
     w = par.get("quiz_wrong") or {}
     col, odd, starters = w.get("color"), w.get("odd") or [], w.get("starters") or []
     other = "white" if col == "purple" else "purple"
-    frm = " and ".join(f"#{x}" for x in starters) or "?"
+    frm = " and ".join(f"plant {x}" for x in starters) or "?"
     look = ("Next time, open the family trees in the TIE and look at every generation "
             "before you answer.")
     if odd:
-        ids = [f"#{x}" for x in odd[:4]]
+        ids = [f"plant {x}" for x in odd[:4]]
         some = (", ".join(ids[:-1]) + " and " + ids[-1]) if len(ids) > 1 else ids[0]
         if len(odd) > 4:
             some = ", ".join(ids) + " and others"
@@ -2955,9 +4002,10 @@ def open_gens_quiz(app):
     outer.pack(fill="both", expand=True)
     tk.Label(outer, text="Four generations, Gregor! One question.",
              font=("Segoe UI", 18, "bold"), bg=bg, fg=INK).pack(anchor="w")
-    tk.Label(outer, text=("Look at all the plants of each line, in every generation: did any "
-                          "of them flower in the other colour? The family trees in the TIE "
-                          "show them all. A wrong answer, and the mission is lost."),
+    tk.Label(outer, text=("Look at every plant of each line, siblings included, in every "
+                          "generation: did any of them flower in the other colour? The family "
+                          "trees in the TIE show them all. A wrong answer, and the mission is "
+                          "lost."),
              font=("Segoe UI", 13, "italic"), bg=bg, fg=MUTED, wraplength=600,
              justify="left").pack(anchor="w", pady=(2, 8))
     par = _gens_params(app)
@@ -2977,7 +4025,7 @@ def open_gens_quiz(app):
             _photo_label(head, _trait_pil("flower_color", c, 26), bg).pack(side="left", padx=(0, 6))
         except Exception:
             pass
-        frm = " and ".join(f"#{x}" for x in fam[c]["starters"])
+        frm = " and ".join(f"plant {x}" for x in fam[c]["starters"])
         tk.Label(head, text=f"The {c} line" + (f" (from {frm})" if frm else ""),
                  font=("Segoe UI", 14, "bold"), bg=bg, fg=INK).pack(side="left")
         tk.Label(box, text=f"Did any of its plants flower {other}, in any generation?",
@@ -3205,30 +4253,45 @@ def _forms_strip(parent, bg, which, caption):
 def pure_line_example(app, parent, bg):
     """Two true-breeding lines of the chosen seed trait (round and wrinkled
     peas, unless seed colour is chosen), each parent pea with its own peas
-    all like it."""
+    all like it — and a hybrid: a pea that looks the same, its own peas
+    mixed."""
     from PIL import Image, ImageDraw
     big, small, gap, n = 34, 22, 4, 5
-    w = big + 22 + n * (small + gap) + 14
-    h = 2 * (big + 8)
+    w = big + 22 + n * (small + gap) + 40
+    h = 3 * (big + 8)
     im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     dr = ImageDraw.Draw(im)
     key = pure_line_trait(app) or "seed_shape"
     if key not in PURE_TRAITS:
         key = "seed_shape"
-    for row, col in enumerate((_dominant(key), _recessive(key))):
+    dom, rec = _dominant(key), _recessive(key)
+    rows = ((dom, [dom] * n, True), (rec, [rec] * n, True),
+            (dom, [dom, rec, dom, dom, rec], False))
+    for row, (col, kids, ok) in enumerate(rows):
         y = row * (big + 8) + 4
-        par = _trait_pil(key, col, big - 6)
-        dr.rounded_rectangle((0, y, big, y + big), 6, outline=(217, 165, 32, 255), width=2)
+        par = row_icon(key, col, big - 6)
+        edge = (217, 165, 32, 255) if ok else (176, 16, 44, 255)
+        dr.rounded_rectangle((0, y, big, y + big), 6, outline=edge, width=2)
         im.alpha_composite(par, ((big - par.width) // 2, y + (big - par.height) // 2))
         ay = y + big // 2
         dr.line((big + 4, ay, big + 16, ay), fill=(122, 106, 85, 255), width=2)
         dr.polygon([(big + 16, ay - 4), (big + 21, ay), (big + 16, ay + 4)], fill=(122, 106, 85, 255))
-        ch = _trait_pil(key, col, small)
-        for i in range(n):
+        for i, kf in enumerate(kids):
+            ch = row_icon(key, kf, small)
             x = big + 24 + i * (small + gap)
             im.alpha_composite(ch, (x, y + (big - ch.height) // 2))
-        dr.text((w - 12, ay - 6), "\u2026", fill=(122, 106, 85, 255))
-    return _photo_label(parent, im, bg, "two true breeders")
+        xe = big + 24 + n * (small + gap)
+        dr.text((xe, ay - 6), "\u2026", fill=(122, 106, 85, 255))
+        cx, cy, r = xe + 26, ay, 7
+        if ok:
+            dr.line((cx - r, cy, cx - 2, cy + r - 1), fill=(79, 122, 40, 255), width=3)
+            dr.line((cx - 2, cy + r - 1, cx + r, cy - r), fill=(79, 122, 40, 255), width=3)
+        else:
+            dr.line((cx - r, cy - r, cx + r, cy + r), fill=(176, 16, 44, 255), width=3)
+            dr.line((cx - r, cy + r, cx + r, cy - r), fill=(176, 16, 44, 255), width=3)
+    return _photo_label(parent, im, bg,
+                        "two true breeders \u2714, and a hybrid \u2717: it looks the same, "
+                        "but its own peas are mixed")
 
 
 def island_example(app, parent, bg):
@@ -3349,7 +4412,7 @@ def check_reciprocal(app):
     # (mother, father) of those pods
     unclean_pairs = {(m, str(r.get("donor"))) for m in unclean for r in (_store.get(m) or [])
                      if _crossed(m, r.get("donor"))}
-    unclean_note = (f"Not counted: a crossed pod of #{unclean[0]} — its flower was not "
+    unclean_note = (f"Not counted: a crossed pod of plant {unclean[0]} — its flower was not "
                     "emasculated in time, so some of its peas are its own. Emasculate the "
                     "bud while it is still closed. " if unclean else "")
 
@@ -3446,7 +4509,7 @@ def check_reciprocal(app):
         c = d[1]
         tot = sum(c.values())
         ok = tot >= n and len(c) == 1
-        return (f"{title} (♀#{d[0][0]} × ♂#{d[0][1]}): {min(tot, n)}/{n} {unit} {shown}  "
+        return (f"{title} (♀{d[0][0]} × ♂{d[0][1]}): {min(tot, n)}/{n} {unit} {shown}  "
                 f"({_counts_line(c)})", ok)
 
     items = [line(a, b, d1), line(b, a, d2)]
@@ -3519,7 +4582,7 @@ def _recip_questions(app):
         c = (fam.get((str(m), str(f))) or {}).get(k) or {}
         fm, ff = _known(plants.get(str(m)), k), _known(plants.get(str(f)), k)
         opts, right = _ratio_options(k, c.get(_dominant(k), 0), c.get(_recessive(k), 0))
-        qs.append((f"\u2640 #{m} ({fm}) \u00d7 \u2642 #{f} ({ff}): what did the {unit} of "
+        qs.append((f"\u2640 plant {m} ({fm}) \u00d7 \u2642 plant {f} ({ff}): what did the {unit} of "
                    "this cross show?", opts, right))
     qs.append(("So, who has the greater share in the offspring, Gregor?",
                [("mother", [("t", "\u2640")], "the mother"),
@@ -3667,6 +4730,14 @@ def _law_item(app, n, text):
     return (text, law)
 
 
+DOM_KEY = "mission_dominance"
+
+
+def setup_dominance(app):
+    k = (getattr(app, "_mission_choice", None) or {}).get(DOM_KEY)
+    return {"trait": k if k in _TRAIT_NAME else "flower_color"}
+
+
 def check_dominance(app):
     """As the »Unlock Laws« wizard counts it: hybrids of crosses whose two
     parents (contrasting forms of a trait) each PROVED first that they breed
@@ -3733,17 +4804,28 @@ def check_dominance(app):
                 + (f" \u2014 {have}" if 0 < n_ < 2 else ""), n_ >= 2)
 
     keys = set(fams) | set(waiting)
+    chosen = None
+    if getattr(app, "_active_mission", None) == DOM_KEY:
+        chosen = (getattr(app, "_active_mission_params", None) or {}).get("trait")
+        chosen = chosen if chosen in _TRAIT_NAME else None
+    if chosen:
+        keys &= {chosen}
     if not keys:
         # (concise: the count and the law; what is missing, Cyril says below)
-        best = None
-        if proven:
+        best = chosen
+        if best is None and proven:
             order = [k_ for k_, *_ in TRAITS]
             best = max(proven, key=lambda k_: (len(proven[k_]), -order.index(k_)))
         items = [breeders_item(best),
-                 (f"Hybrids of proven true breeders, all in the dominant form: 0/{DOM_NEED}", False),
-                 _law_item(app, 1, "Law of Dominance unlocked with the wizard (\u00bbUnlock Laws\u00ab)")]
+                 (f"Hybrids of proven true breeders, all in the dominant form"
+                  + (f" ({_TRAIT_NAME[chosen]})" if chosen else "") + f": 0/{DOM_NEED}", False)
+                 + ((_pair_icons(chosen),) if chosen else ()),
+                 _law_item(app, 1, "Law of Dominance unlocked with the wizard (\u00bbUnlock\u00ab)")]
         bi = items[0]
-        if best is not None and bi[1]:
+        if chosen and not (proven.get(chosen) or {}):
+            hint = (f"Begin by proving your parents: let a plant of each form of "
+                    f"{_TRAIT_NAME[chosen]} pollinate itself and look at its offspring.")
+        elif best is not None and bi[1]:
             hint = ("You have a true breeder of each form: now cross them, the pollen of the "
                     "one on an emasculated flower of the other.")
         elif best is not None:
@@ -3769,24 +4851,24 @@ def check_dominance(app):
     items = [breeders_item(key),
              (f"Hybrids of proven true breeders, all in the dominant form "
               f"({_TRAIT_NAME[key]}): {min(n, DOM_NEED)}/{DOM_NEED}", done, _pair_icons(key)),
-             _law_item(app, 1, "Law of Dominance unlocked with the wizard (\u00bbUnlock Laws\u00ab)")]
+             _law_item(app, 1, "Law of Dominance unlocked with the wizard (\u00bbUnlock\u00ab)")]
     set_aside = ""
     yng = sorted(f for f in young.get(key, ()) if f not in impure)
     if yng and not done:
         a, b = yng[0]
         bad = next((x for x in (a, b) if _hidden_mixed(plants.get(x), key)), b)
-        set_aside = (f"Fortune's trick: #{bad} passed its test, yet it is impure \u2014 it "
-                     f"carries the other form hidden. The hybrids of #{a} \u00d7 #{b} can't "
+        set_aside = (f"Fortune's trick: plant {bad} passed its test, yet it is impure \u2014 it "
+                     f"carries the other form hidden. The hybrids of plants {a} \u00d7 {b} can't "
                      "count. ")
     if impure and not done:
-        fam_ = ", ".join(f"#{a} \u00d7 #{b}" for a, b in impure[:2])
+        fam_ = ", ".join(f"plants {a} \u00d7 {b}" for a, b in impure[:2])
         set_aside = (f"The hybrids of {fam_} show both forms: a parent was not pure after "
                      "all, so that family is set aside. ")
     if done and law:
         hint = ""
     elif wait and not n:
         p, f = wait[0]
-        hint = (f"Has #{p} shown that it breeds true? Let it pollinate itself: {PROOF_NEED} of its "
+        hint = (f"Has plant {p} shown that it breeds true? Let it pollinate itself: {PROOF_NEED} of its "
                 f"own offspring{' (its own peas)' if key in SEED_TRAITS else ''}, all "
                 f"{_form_label(key, f)}.")
     elif n < DOM_NEED:
@@ -3794,8 +4876,8 @@ def check_dominance(app):
     elif not pure:
         hint = "Some hybrids show the other form: check which parent did not breed true."
     else:
-        hint = ("Now claim it: open \u00bbUnlock Laws\u00ab and unlock the Law of Dominance "
-                "with one of your hybrids.")
+        hint = ("Now claim it: select one of your hybrids, click \u00bbUnlock\u00ab below the garden "
+                "and unlock the Law of Dominance.")
     return Progress(done and law, items, hint)
 
 
@@ -3866,7 +4948,7 @@ def _unclean_hint(app, plants, memo, notes):
         pid, form, key = unp[0]
         c = memo.get((str(pid), key))
         n = sum(c.values()) if c else 0
-        return (f"Has the grandparent #{pid} shown that it breeds true? Let it pollinate itself: "
+        return (f"Has the grandparent {pid} shown that it breeds true? Let it pollinate itself: "
                 f"{PROOF_NEED} of its own offspring, all {_form_label(key, form)} "
                 f"({n} so far). Only then do its grandchildren count.")
     yng = sorted((notes or {}).get("young", ()))
@@ -3874,13 +4956,13 @@ def _unclean_hint(app, plants, memo, notes):
         a, b = yng[0]
         bad = next((x for x in (a, b)
                     if any(_hidden_mixed(plants.get(x), k) for k in _LOCUS)), b)
-        return (f"Fortune's trick: the grandparent #{bad} passed its test, yet it is impure "
-                f"\u2014 it carries the other form hidden. The line of #{a} \u00d7 #{b} can't "
+        return (f"Fortune's trick: the grandparent {bad} passed its test, yet it is impure "
+                f"\u2014 it carries the other form hidden. The line of plants {a} \u00d7 {b} can't "
                 "count.")
     imp = sorted((notes or {}).get("impure", ()))
     if imp:
         a, b = imp[0]
-        return (f"The hybrids of #{a} \u00d7 #{b} show both forms: a parent did not breed "
+        return (f"The hybrids of plants {a} \u00d7 {b} show both forms: a parent did not breed "
                 "true, so that family's grandchildren can't count.")
     return None
 
@@ -3943,7 +5025,7 @@ def check_three_to_one(app):
                    if _is_selfed(s) and _is_cross(plants.get(s["mom"])))
         items = [(f"Grandchildren (F2) of clean lines showing the trait: 0/{F2_NEED}", False),
                  ("Both forms are back, about three to one", False),
-                 _law_item(app, 2, "Law of Segregation unlocked with the wizard (\u00bbUnlock Laws\u00ab)")]
+                 _law_item(app, 2, "Law of Segregation unlocked with the wizard (\u00bbUnlock\u00ab)")]
         hint = (why if why else
                 "Wait until the grandchildren show the trait." if n_f2 else
                 "Harvest the seeds of the young hybrids and sow them." if n_f1 else
@@ -3968,14 +5050,14 @@ def check_three_to_one(app):
     items = [(f"Grandchildren (F2) of clean lines showing their {_TRAIT_NAME[key]}: "
               f"{min(tot, F2_NEED)}/{F2_NEED}", tot >= F2_NEED),
              (f"Both forms are back, about three to one (now {ratio})", done, _pair_icons(key)),
-             _law_item(app, 2, "Law of Segregation unlocked with the wizard (\u00bbUnlock Laws\u00ab)")]
+             _law_item(app, 2, "Law of Segregation unlocked with the wizard (\u00bbUnlock\u00ab)")]
     hint = "" if (done and law) else (
         (why or f"Raise more grandchildren: {F2_NEED} that show the trait.")
         if tot < F2_NEED else
         "The ratio is still far from 3 : 1: raise more plants, the numbers even out."
         if not done else
-        "Now claim it: open \u00bbUnlock Laws\u00ab and unlock the Law of Segregation "
-        "with your grandchildren.")
+        "Now claim it: select one of the hybrids (or a grandchild), click \u00bbUnlock\u00ab below the "
+        "garden and unlock the Law of Segregation.")
     return Progress(done and law, items, hint)
 
 
@@ -4065,7 +5147,7 @@ def check_test_cross(app):
             key_, (h_, o_) = next(iter(pollinated.items()))
         items = [("Raise a hybrid: a plant grown from a cross of two contrasting plants", n_f1 > 0),
                  (("Cross it with a plant of the recessive form"
-                   + (f" (#{h_} \u00d7 #{o_}, {_TRAIT_NAME[key_]})" if crossed else
+                   + (f" (plants {h_} \u00d7 {o_}, {_TRAIT_NAME[key_]})" if crossed else
                       " (e.g. white flowers)")), crossed),
                  (f"Raise {TEST_NEED} offspring until the trait shows", False),
                  ("About half of them show the recessive form", False),
@@ -4094,7 +5176,7 @@ def check_test_cross(app):
         par["quiz_set"] = {"key": key, "hyb": h, "other": o}
     answered = bool(par.get("quiz_ok"))
     h, o = pairs_of[key]
-    items = [(f"Hybrid crossed with a recessive plant (#{h} \u00d7 #{o})", True),
+    items = [(f"Hybrid crossed with a recessive plant (plants {h} \u00d7 {o})", True),
              (f"Offspring showing their {_TRAIT_NAME[key]}: {min(tot, TEST_NEED)}/{TEST_NEED}  "
               f"({_counts_line(c)})", tot >= TEST_NEED),
              (f"About half show the recessive form (now {round(share * 100)} %)", data_ok),
@@ -4146,9 +5228,9 @@ def _testx_questions(app):
     dom, rec = _dominant(k), _recessive(k)
     unit = "peas" if k in SEED_TRAITS else "plants"
     return [
-        (f"Your hybrid #{h}: for which trait was it a hybrid?",
+        (f"Your hybrid plant {h}: for which trait was it a hybrid?",
          [(t, [("ik", (t, d_)), ("ik", (t, r_))], name) for t, name, d_, r_ in TRAITS], k),
-        (f"And #{o}, the plant you crossed it with: which form did it show?",
+        (f"And plant {o}, the plant you crossed it with: which form did it show?",
          [(f"{t}:{r_}", [("ik", (t, r_))], r_) for t, _n, _d, r_ in TRAITS], f"{k}:{rec}"),
         (f"What did the {unit} of this cross show?",
          [("all_dom", [("i", dom), ("t", "all")], f"all {dom}"),
@@ -4285,11 +5367,11 @@ def check_true_to_type(app):
         return Progress(False, items, hint)
     _s, pid, good, bad = best
     done = bad == 0 and good >= TRUE_NEED
-    items += [(f"#{pid}: {min(good + bad, TRUE_NEED)}/{TRUE_NEED} selfed offspring showing all "
+    items += [(f"Plant {pid}: {min(good + bad, TRUE_NEED)}/{TRUE_NEED} selfed offspring showing all "
                f"three traits", good + bad >= TRUE_NEED),
               ("Every one of them like their parent" + (f" ({bad} differ)" if bad else ""), done)]
     hint = "" if done else (
-        f"#{pid} still carries a hidden form: some of its offspring differ. Take the seeds "
+        f"Plant {pid} still carries a hidden form: some of its offspring differ. Take the seeds "
         "of one of its offspring that looks right and test that one." if bad else
         "Raise more of its selfed offspring until all three traits show.")
     return Progress(done, items, hint)
@@ -4437,7 +5519,7 @@ def check_hybrid_alive(app):
         if nh or np_:
             tested = (f"  (tested: {nh} hybrid{'s' if nh != 1 else ''}, "
                       f"{np_} true-breeding)")
-        txt = (f"F{g}: hybrid #{ids[0]}" if ids else f"F{g}: no hybrid proven yet") + tested
+        txt = (f"F{g}: hybrid plant {ids[0]}" if ids else f"F{g}: no hybrid proven yet") + tested
         items.append((txt, bool(ids), [(key, dom, bool(ids))]))
     done = top_g >= HYB_NEED
     if done:
@@ -4448,12 +5530,12 @@ def check_hybrid_alive(app):
         nxt = top_g + 1
         tell = ("its own peas tell at once" if key in SEED_TRAITS
                 else "its offspring, once grown, tell")
-        hint = (f"Sow several {dom} plants from the own seeds of hybrid #{top_id} "
+        hint = (f"Sow several {dom} plants from the own seeds of hybrid plant {top_id} "
                 f"(F{top_g}): only about 2 in 3 of them are hybrids. One whose own offspring "
                 f"show {rec} is the hybrid of the F{nxt}: {tell}.")
         if e["open"]:
             hint += " Waiting for the offspring of " + ", ".join(
-                f"#{x}" for x in sorted(e["open"])[:6]) + "."
+                f"plant {x}" for x in sorted(e["open"])[:6]) + "."
     return Progress(done, items, hint)
 
 
@@ -4537,7 +5619,7 @@ def check_dihybrid(app):
     if best is None:
         items = [(f"Grandchildren (F2) of clean lines showing both traits: 0/{DI_NEED}", False),
                  ("All four combinations, about 9 : 3 : 3 : 1", False),
-                 _law_item(app, 3, "Law of Independent Assortment unlocked with the wizard (\u00bbUnlock Laws\u00ab)")]
+                 _law_item(app, 3, "Law of Independent Assortment unlocked with the wizard (\u00bbUnlock\u00ab)")]
         why = _unclean_hint(app, plants, memo, notes)
         return Progress(False, items, why or (
             "Round yellow × wrinkled green is Mendel's own pair: first let each pollinate "
@@ -4551,12 +5633,12 @@ def check_dihybrid(app):
              (f"{d1}+{d2} : {d1}+{r2} : {r1}+{d2} : {r1}+{r2} = {classes}  "
               f"(close to 9 : 3 : 3 : 1? {'yes' if chi2 <= DI_CHI2_MAX else 'not yet'})", ok,
               _pair_icons(k1, k2)),
-             _law_item(app, 3, "Law of Independent Assortment unlocked with the wizard (\u00bbUnlock Laws\u00ab)")]
+             _law_item(app, 3, "Law of Independent Assortment unlocked with the wizard (\u00bbUnlock\u00ab)")]
     hint = "" if (ok and law) else (
         f"Raise more grandchildren: {DI_NEED} that show both traits." if n < DI_NEED else
         "Not close to 9 : 3 : 3 : 1 yet: raise more plants." if not ok else
-        "Now claim it: open \u00bbUnlock Laws\u00ab and unlock the Law of Independent "
-        "Assortment with your grandchildren.")
+        "Now claim it: select one of the hybrids (or a grandchild), click \u00bbUnlock\u00ab below the "
+        "garden and unlock the Law of Independent Assortment.")
     return Progress(ok and law, items, hint)
 
 
@@ -4670,7 +5752,7 @@ def check_one_two_one(app):
     unit = "peas" if key in SEED_TRAITS else "offspring"
 
     def ids(lst):
-        return ", ".join(f"#{x}" for x in lst[:8]) + (" …" if len(lst) > 8 else "")
+        return ", ".join(f"plant {x}" for x in lst[:8]) + (" …" if len(lst) > 8 else "")
     items = [(f"{dom.capitalize()} F2 plants tested: {min(n, OTO_NEED)}/{OTO_NEED}", n >= OTO_NEED,
               [(key, dom, True)]),
              (f"Breed true (only {dom} {unit}): {len(pure)}" + (f"  ({ids(pure)})" if pure else ""),
@@ -4700,7 +5782,7 @@ def check_one_two_one(app):
                 "show up.")
     elif opn:
         pid, k_ = opn[0]
-        hint = (f"#{pid} has shown {k_} {unit}, all {dom}: not enough to tell yet. A true-breeding one "
+        hint = (f"Plant {pid} has shown {k_} {unit}, all {dom}: not enough to tell yet. A true-breeding one "
                 f"needs {need}, a hybrid needs only one {rec}.")
     else:
         hint = (f"Test more: let {OTO_NEED - n} more {dom} plants of the F2 pollinate "
@@ -5045,7 +6127,7 @@ def check_backcross(app):
     d1, r1, d2, r2 = _dominant(k1), _recessive(k1), _dominant(k2), _recessive(k2)
     classes = " : ".join(str(c.get(cl, 0)) for cl in _BACK_CLASSES)
     unit = "peas" if k1 in SEED_TRAITS and k2 in SEED_TRAITS else "offspring"
-    items = [(f"Double hybrid #{h} crossed with #{o} ({r1}, {r2})", True),
+    items = [(f"Double hybrid plant {h} crossed with plant {o} ({r1}, {r2})", True),
              (f"{unit.capitalize()} counted for {_TRAIT_NAME[k1]} and {_TRAIT_NAME[k2]}: "
               f"{min(n, BACK_NEED)}/{BACK_NEED}", n >= BACK_NEED),
              (f"{d1}+{d2} : {d1}+{r2} : {r1}+{d2} : {r1}+{r2} = {classes}  "
@@ -5089,12 +6171,12 @@ def _backx_questions(app):
     h, o = q.get("hyb"), q.get("other")
     d1, r1, d2, r2 = _dominant(k1), _recessive(k1), _dominant(k2), _recessive(k2)
     unit = "peas" if k1 in SEED_TRAITS and k2 in SEED_TRAITS else "plants"
-    first = [(f"#{h}", [("ik", (k1, d1)), ("ik", (k2, d2))], f"#{h}"),
-             (f"#{o}", [("ik", (k1, r1)), ("ik", (k2, r2))], f"#{o}")]
+    first = [(f"Plant {h}", [("ik", (k1, d1)), ("ik", (k2, d2))], f"Plant {h}"),
+             (f"Plant {o}", [("ik", (k1, r1)), ("ik", (k2, r2))], f"Plant {o}")]
     if str(h) > str(o):
         first.reverse()
     return [
-        (f"You crossed #{h} with #{o}. Which of the two was the hybrid?", first, f"#{h}"),
+        (f"You crossed plant {h} with plant {o}. Which of the two was the hybrid?", first, f"Plant {h}"),
         (f"Which kinds of {unit} did this cross give?",
          [("hyb", [("ik", (k1, d1)), ("ik", (k2, d2))], "only like the hybrid"),
           ("par", [("ik", (k1, d1)), ("ik", (k2, d2)), ("t", "+"), ("ik", (k1, r1)),
@@ -5164,7 +6246,7 @@ def _seven_claim_progress(app, kind, pid, found, forms, shown, items):
     if claimed is not None:
         return Progress(True, items, "")
     if found:
-        hint = (f"#{pid} looks like the one! Open its inspection window and press "
+        hint = (f"Plant {pid} looks like the one! Open its inspection window and press "
                 f"»All seven {word}« to show it to Abbot Cyril.")
     else:
         missing = [_form_label(k, f) for k, f in forms if shown.get(k) != f]
@@ -5263,7 +6345,7 @@ def check_dominant_seven(app):
     (n_dom, _n), pid, shown = best
     icons = [(k, f, shown.get(k) == f) for k, f in dom_forms]
     found = n_dom == 7
-    items = [(f"#{pid}: {n_dom} of the 7 dominant forms", found, icons)]
+    items = [(f"Plant {pid}: {n_dom} of the 7 dominant forms", found, icons)]
     return _seven_claim_progress(app, "dom", pid, found, dom_forms, shown, items)
 
 
@@ -5289,7 +6371,7 @@ def check_hidden_seven(app):
     (n_rec, _n), pid, shown = best
     icons = [(k, f, shown.get(k) == f) for k, f in rec_forms]
     found = n_rec == 7
-    items = [(f"#{pid}: {n_rec} of the 7 recessive forms", found, icons)]
+    items = [(f"Plant {pid}: {n_rec} of the 7 recessive forms", found, icons)]
     return _seven_claim_progress(app, "rec", pid, found, rec_forms, shown, items)
 
 
@@ -5365,7 +6447,7 @@ def check_roulette(app):
                         "The wheel opens when you accept the mission.")
     preds = p.get("predictions") or {}
     plants = _all_plants(app)
-    items = [(f"Study #{xid} and its family tree in the TIE", bool(preds)),
+    items = [(f"Study plant {xid} and its family tree in the TIE", bool(preds)),
              ("Seal your predictions (before the first pod is opened)", bool(preds))]
     all_counted, all_ok = True, True
     for key in traits:
@@ -5399,7 +6481,7 @@ def check_roulette(app):
             except Exception:
                 pass
     if not preds:
-        prog.hint = (f"Open the TIE for #{xid}: its parents and grandparents tell you what "
+        prog.hint = (f"Open the TIE for plant {xid}: its parents and grandparents tell you what "
                      "its seeds will grow into. Your predictions are asked for when you "
                      "harvest its first pod.")
     elif not all_counted:
@@ -5563,7 +6645,7 @@ def open_prediction(app):
     outer.pack(fill="both", expand=True)
     tk.Label(outer, text="Before you open the first pod…", font=("Segoe UI", 18, "bold"),
              bg=bg, fg=INK).pack(anchor="w")
-    tk.Label(outer, text=f"What will the seeds of #{p.get('x')} grow into? Choose for each "
+    tk.Label(outer, text=f"What will the seeds of plant {p.get('x')} grow into? Choose for each "
                          "trait. Once sealed, the predictions can't be changed.",
              font=("Segoe UI", 13, "italic"), bg=bg, fg=MUTED, wraplength=640,
              justify="left").pack(anchor="w", pady=(2, 10))
@@ -6080,7 +7162,7 @@ def roulette_panel(app, parent, bg):
             pass
         _refresh_board(app)
         try:
-            app._toast(f"Plant #{p.get('x')} waits on the left of your garden. Study its "
+            app._toast(f"Plant {p.get('x')} waits on the left of your garden. Study its "
                        "family tree in the TIE.", level="info", duration=6000)
         except Exception:
             pass
@@ -6344,6 +7426,9 @@ def _ex_row(parent, bg, parts, size=EX_ICON):
         elif kind == "p":
             if part[1] is not None:
                 _photo_label(row, part[1], bg).pack(side="left", padx=4, anchor="s")
+        elif kind == "c":                 # a coloured sign: ("c", text, colour)
+            tk.Label(row, text=part[1], font=("Segoe UI", 17, "bold"), bg=bg,
+                     fg=part[2]).pack(side="left", padx=4)
         else:
             big = part[2] if len(part) > 2 else 17
             tk.Label(row, text=part[1], font=("Segoe UI", big, "bold"), bg=bg,
@@ -6356,12 +7441,20 @@ def _caption(parent, bg, text):
 
 
 def ex_pure_line(app, parent, bg):
+    """Two true breeders, each one's own peas all like it, and a hybrid
+    that looks the same but whose own peas are mixed."""
     f = _ex_frame(parent, bg)
-    k = pure_line_trait(app) or "flower_color"
-    for col in (_dominant(k), _recessive(k)):
-        _ex_row(f, bg, [("i", k, col, 54), ("t", "→ selfed →", 14)]
-                + [("i", k, col, 36)] * 6 + [("t", "…")]).pack(anchor="w", pady=2)
-    _caption(f, bg, "two true breeders: every child like its parent")
+    k = pure_line_trait(app) or "seed_shape"
+    dom, rec = _dominant(k), _recessive(k)
+    rows = ((dom, [dom] * 6, True), (rec, [rec] * 6, True),
+            (dom, [dom, rec, dom, dom, rec, dom], False))
+    for col, kids, ok in rows:
+        _ex_row(f, bg, [("i", k, col, 54), ("t", "\u2192 selfed \u2192", 14)]
+                + [("i", k, kf, 36) for kf in kids] + [("t", "\u2026")]
+                + [("c", "\u2714" if ok else "\u2717", "#4f7a28" if ok else "#B0102C")]
+                ).pack(anchor="w", pady=2)
+    _caption(f, bg, "\u2714 two true breeders: every child like its parent")
+    _caption(f, bg, "\u2717 a hybrid: it looks the same, but its own peas are mixed")
     return f
 
 
@@ -6414,9 +7507,11 @@ def ex_reciprocal(app, parent, bg):
 
 def ex_dominance(app, parent, bg):
     f = _ex_frame(parent, bg)
-    _ex_row(f, bg, [("t", "P ", 15), ("i", "flower_color", "purple"), ("t", "\u00d7", 20),
-                    ("i", "flower_color", "white"), ("t", "\u2192 F1", 15)]
-            + [("i", "flower_color", "purple")] * 4).pack(anchor="w", pady=2)
+    k = chosen_trait(app, DOM_KEY) or "flower_color"
+    dom, rec = _dominant(k), _recessive(k)
+    _ex_row(f, bg, [("t", "P ", 15), ("i", k, dom), ("t", "\u00d7", 20),
+                    ("i", k, rec), ("t", "\u2192 F1", 15)]
+            + [("i", k, dom)] * 4).pack(anchor="w", pady=2)
     _caption(f, bg, "every hybrid shows the dominant form")
     return f
 
@@ -6553,9 +7648,12 @@ def ex_self_generations(app, parent, bg):
             if g > 1:
                 parts.append(("t", "\u2192", 15))
             parts += [("t", str(g), 15), ("i", "flower_color", col, 36)]
+            if g > 1:
+                parts.append(("t", f"\u00d7{GENS_SIBLINGS}", 11))
         parts.append(("t", "?", 17))
         _ex_row(f, bg, parts).pack(anchor="w")
-    _caption(f, bg, "two lines, each from its own seeds: did each keep its colour?")
+    _caption(f, bg, f"two lines, each from its own seeds, {GENS_SIBLINGS} plants a generation: "
+                    "did each keep its colour?")
     return f
 
 
@@ -6631,15 +7729,68 @@ def ex_mixed_pod(app, parent, bg):
     return f
 
 
+def _bud_open_pics(size):
+    """The flower row's own pictures: a purple bud and an open purple
+    flower (PIL, size high) — or (None, None)."""
+    from PIL import Image
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = []
+    for nm in ("bud_purple.png", "flower_color_purple.png"):
+        try:
+            im = Image.open(os.path.join(here, "icons", nm)).convert("RGBA")
+            bb = im.getchannel("A").getbbox()
+            if bb:
+                im = im.crop(bb)
+            k = size / max(im.size)
+            out.append(im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))),
+                                 Image.LANCZOS))
+        except Exception:
+            out.append(None)
+    return out[0], out[1]
+
+
+def _bud_open_panel(parent, bg, size=64, tops=None):
+    """Bud ✔ (emasculate now) beside open flower ✗ (too late); tops: a
+    picture above each (the plants they sit on)."""
+    bud, opn = _bud_open_pics(size)
+    row = tk.Frame(parent, bg=bg)
+    tops = list(tops or [None, None])
+    for col, (im, mark, colr, line1, line2) in enumerate((
+            (bud, "\u2714", "#4f7a28", "a bud", "emasculate now"),
+            (opn, "\u2717", "#B0102C", "open", "too late: it has pollinated itself"))):
+        cell = tk.Frame(row, bg=bg)
+        cell.grid(row=0, column=col, padx=22, sticky="n")
+        if tops[col] is not None:
+            _photo_label(cell, tops[col], bg).pack()
+        box = tk.Frame(cell, bg=bg, height=size + 8, width=size + 30)
+        box.pack()
+        box.pack_propagate(False)
+        if im is not None:
+            _photo_label(box, im, bg).place(relx=0.5, rely=0.5, anchor="center")
+        head = tk.Frame(cell, bg=bg)
+        head.pack(pady=(4, 0))
+        tk.Label(head, text=mark, font=("Segoe UI", 17, "bold"), bg=bg, fg=colr).pack(side="left")
+        tk.Label(head, text=line1, font=("Segoe UI", 14, "bold"), bg=bg, fg=INK).pack(side="left",
+                                                                                     padx=(4, 0))
+        tk.Label(cell, text=line2, font=("Segoe UI", 12, "italic"), bg=bg, fg=MUTED,
+                 wraplength=170, justify="center").pack()
+    return row
+
+
 def ex_just_in_time(app, parent, bg):
+    """What the flower row shows: a bud (in time) and an open flower (too
+    late), with the plants they sit on above them."""
     f = _ex_frame(parent, bg)
     tr = dict(_FULL_DOM)
     h = _EX_SIZE * 2 if _EX_SIZE else 100
-    _ex_row(f, bg, [("p", _plant_pil(app, tr, stage=4, frac=0.0, height=h)),
-                    ("t", "✓ as a bud", 15), ("t", "   ", 15),
-                    ("p", _plant_pil(app, tr, stage=5, frac=0.4, height=h)),
-                    ("t", "✗ already open", 15)]).pack()
-    _caption(f, bg, "emasculate before the flower opens")
+    try:
+        tops = [_plant_pil(app, tr, stage=4, frac=0.0, height=h),
+                _plant_pil(app, tr, stage=5, frac=0.4, height=h)]
+    except Exception:
+        tops = None
+    _bud_open_panel(f, bg, tops=tops).pack(pady=(2, 0))
+    _caption(f, bg, "in the flower row of the Inspect window: take only buds")
     return f
 
 
@@ -6811,7 +7962,8 @@ MISSIONS = [
             "much: soaking-wet soil harms them too.",
             f"Whenever all {SEASON_NEED} reach a new stage (sprouting, buds, flowers, pods, "
             "ripe seeds), time stops and Cyril asks which stage it is.",
-            f"Needed: {SEASON_NEED} plants with ripe pods, every stage named.",
+            f"Needed: {SEASON_NEED} plants with ripe pods, every stage named, with at most "
+            f"{SEASON_MISTAKES} names wrong or skipped.",
             "Fast Forward and \u00bbSkip to sunny day\u00ab are off during this mission: "
             "live through the season with your plants. A faster speed is allowed.",
         ],
@@ -6835,29 +7987,36 @@ MISSIONS = [
         "tier": "easy",
         "title": "True Breeders",
         "short": "True Breeders",
-        "aim": ("Choose seed shape or seed colour, then find two true breeders for it, one "
-                "for each form (e.g. round and wrinkled peas): plants whose own peas all "
-                "look like the pea they grew from. Then answer Abbot Cyril's questions."),
-        "aim_active": ("Find two true breeders for {trait}, one for each form: plants whose own "
-                       "peas all look like the pea they grew from. Then answer Abbot Cyril's "
-                       "questions."),
+        "aim": ("Sow the seed merchant's peas and find two true breeders, one for each form "
+                "of seed shape (or seed colour): plants whose own peas all look like the pea "
+                "they grew from. Then answer Abbot Cyril's questions."),
+        "aim_active": ("Sow the seed merchant's peas and find two true breeders for {trait}, "
+                       "one for each form: plants whose own peas all look like the pea they "
+                       "grew from. Then answer Abbot Cyril's questions."),
         "choose_trait": True,
         "choose_from": PURE_TRAITS,
+        "choose_default": "seed_shape",
         "setup": setup_pure_line,
         "background": (
             "Before any crossing, Mendel tested his peas. He obtained 34 varieties from "
             "seed merchants and grew them for two years, keeping only those that bred true "
             "year after year; 22 of them became his experimental plants."),
-        "quote": ("“The experimental plants must necessarily possess constant "
-                  "differentiating characters.”"),
+        "quote": ("\u201cThe experimental plants must necessarily possess constant "
+                  "differentiating characters.\u201d"),
         "quote_src": "Gregor Mendel, Experiments in Plant Hybridisation (1866)",
         "steps": [
-            "Sow a pea of each form, e.g. a round and a wrinkled one. Let the plants pollinate "
-            "themselves (a pea does that on its own) and harvest their pods.",
-            "Seed shape and colour show on the peas themselves: the harvest is the offspring, "
-            "no need to sow it.",
-            f"Needed for each form: {PURE_NEED} of the plant's own peas, all like the pea it "
-            "grew from.",
+            "Sow all six peas from the seed merchant: press Plant, choose »Seed merchant's "
+            "peas« and click six plots. Three are of each form, e.g. round and wrinkled.",
+            "Peas pollinate themselves, inside the closed flower: just water and wait. "
+            "\u25b6\u25b6 (Fast Forward) skips ahead.",
+            "When a plant's pods are ripe, select it and press S (Shift+S for all its pods). "
+            "Its own peas are its offspring, and their look shows at once: no need to sow them.",
+            f"A true breeder: {PURE_NEED} of its own peas (about three pods), all like the pea "
+            "it grew from. Needed: one for each form.",
+            "Once a plant's own peas tell, a quill appears on its plot: click it, and in its "
+            "Inspect window click \u00bbRecord\u00ab under »harvested seeds«. Say what its "
+            "peas are: all of one form, or mixed.",
+            "Watch out: a pea can look right and still be a hybrid. Your notebook will show it.",
             "Then Abbot Cyril asks three questions about true breeders: answer all of them "
             "rightly to complete the mission.",
             "Your two true breeders (and the plants grown from their own peas) count as "
@@ -6883,8 +8042,8 @@ MISSIONS = [
             "Grow plants until the first buds appear.",
             "Select a plant, click \u00bbEmasculate\u00ab and choose a flower that is still "
             "a bud.",
-            f"Needed: {JUST_NEED} flowers emasculated as buds, and not a single open one: "
-            "one open flower and the mission is lost.",
+            f"Needed: {JUST_NEED} flowers emasculated as buds. Choose an open flower and "
+            "Abbot Cyril stops you once; the next open flower ends the mission.",
         ],
         "check": check_just_in_time,
         "failed_text": ("Sorry, Gregor: that flower was already open. Its own pollen was on the "
@@ -6910,7 +8069,10 @@ MISSIONS = [
             "The new garden starts on a sunny June morning, already in flower, purple and "
             "white, at a pace of 1 sec = 1 hour.",
             "Click a weevil to catch it, before it creeps into a flower.",
-            f"Needed: {WEEVIL_NEED} weevils caught.",
+            "If one gets in, Abbot Cyril shows you the spoiled flower: remove it in the "
+            "Inspect window (it is marked with a little beetle).",
+            f"Needed: {WEEVIL_NEED} weevils caught (and a spoiled flower, if one got in, "
+            "removed).",
         ],
         "setup": setup_weevils,
         "after_accept": build_weevil_garden,
@@ -6924,24 +8086,25 @@ MISSIONS = [
         "tier": "easy",
         "title": "The Magnificent Seven",
         "short": "Magnificent Seven",
-        "aim": ("Find both forms of each of Mendel's seven characters in plants grown from "
-                "seeds you harvested yourself, and name each one in your notebook: fourteen "
-                "forms in all."),
+        "aim": ("Sow last year's harvest, find both forms of each of Mendel's seven characters "
+                "among its plants and name each one in your notebook: fourteen forms in all."),
         "background": (
             "Out of the many differences between his pea varieties Mendel chose seven that "
             "come in two clearly distinct forms: the shape and colour of the seed, the "
             "colour of the flower, the shape and colour of the pod, where the flowers sit "
             "and the length of the stem."),
+        "setup": setup_seven,
         "steps": [
-            "Sow many different starter seeds (a good mixture), raise them and harvest their "
-            "seeds. The starters themselves don't count.",
-            "Sow your harvest. Seed shape and colour you see on the pea; flower colour and "
-            "position show when the plants flower, the pods once they form, the height as "
-            "they grow.",
-            "Inspect them. Under a form that is new to your notebook the inspection window "
-            "shows \u00bb\u270e Record\u00ab: click it and name the form the plant shows. Look "
-            "closely: after a wrong answer that plant must wait until tomorrow.",
-            "Needed: both forms of all seven traits, named from the plants of your own harvest.",
+            "Sow last year's harvest: press Plant, choose \u00bbLast year's harvest\u00ab and "
+            "click twelve plots. Every one of the fourteen forms is among them.",
+            "Seed shape and colour you see on the pea at once; the height shows as the plants "
+            "grow, the flowers when they bud, the pods last.",
+            "A quill on a plot means: this plant shows a form that is new to your notebook. "
+            "Click it: the plant's Inspect window opens. There click \u00bbRecord\u00ab and "
+            "name the form.",
+            "A wrong name? Abbot Cyril tells you what the plant really shows: look again and "
+            "record it once more.",
+            "Needed: both forms of all seven traits in your notebook.",
         ],
         "check": check_seven,
         "example": seven_example,
@@ -6955,9 +8118,8 @@ MISSIONS = [
         "title": "Contrasting Characters",
         "short": "Contrasting Characters",
         "aim": ("Choose a trait and cross its two forms (e.g. yellow and green seeds): pollen "
-                "of a plant of the one form on a flower of a plant of the other. Best choose "
-                "seed colour or seed shape: their forms show in the peas of the crossed pod "
-                "itself, so there is no waiting for the children to grow."),
+                "of a plant of the one form on a flower of a plant of the other. Seed colour or "
+                "shape is quickest: it shows in the crossed pod itself."),
         "aim_active": ("Cross the two forms of {trait}: pollen of a plant of the one form on "
                        "a flower of a plant of the other, and harvest the crossed pod."),
         "choose_trait": True,
@@ -6976,7 +8138,7 @@ MISSIONS = [
             "one from a green pea).",
             "Emasculate a flower of the one while it is still a bud. Collect pollen from the "
             "other and pollinate the emasculated flower.",
-            "Harvest the crossed pod once it is ripe.",
+            "Harvest the crossed pod once it is ripe: one crossed pod is all you need.",
             "Then Abbot Cyril asks three questions about your cross: what its peas looked "
             "like, and which form the mother and the father had. Inspect your plants well: "
             "while an answer is wrong, the mission is not done.",
@@ -6992,7 +8154,8 @@ MISSIONS = [
         "short": "Four Generations",
         "aim": (f"Let two lines of peas pollinate themselves for {SELF_GENERATIONS} "
                 "generations, one from a purple-flowered and one from a white-flowered "
-                "plant. Then tell Abbot Cyril whether each line kept its flower colour."),
+                f"plant, with {GENS_SIBLINGS} plants flowering in each generation. Then tell "
+                "Abbot Cyril whether each line kept its flower colour."),
         "background": (
             "A pea pollinates itself before its flower even opens, so a line left to itself "
             "needs no help and no brush. Mendel chose the pea for this: his lines kept "
@@ -7002,18 +8165,26 @@ MISSIONS = [
             "Sow starting seeds until you have a purple-flowered and a white-flowered plant: "
             "generation 1 of each line. Let them pollinate themselves (they do it on their "
             "own) and harvest their seeds.",
-            "Sow those seeds: generation 2. Again harvest their own seeds, and so on.",
-            f"Needed: in each line, a plant of generation {SELF_GENERATIONS} that sets its own "
-            "pods. A seed from a cross (by hand or by a pea weevil) starts no generation here.",
-            "Keep seeds of each generation to sow: once a line has no plant left, no seed of "
-            "its own and no starting seed is left to begin a new one, the mission is lost.",
-            "Then Abbot Cyril asks about each line: did any of its plants, in any generation, "
-            "flower in the other colour? Look at the family trees in the TIE first: a wrong "
-            "answer, and the mission is lost.",
+            "Sow those seeds: generation 2. Then sow the own seeds of generation 2 (from "
+            "one plant or several): generation 3, and so on.",
+            f"Why so many? One plant can hide the other colour and pass it on. Among "
+            f"{GENS_SIBLINGS} of its offspring it shows: a hybrid's own peas flower in the "
+            "hidden colour about one in four. A single plant per generation may never show it.",
+            f"Needed: in each line, {GENS_SIBLINGS} flowering plants in each of generations "
+            f"2 to {SELF_GENERATIONS}, and a plant of generation {SELF_GENERATIONS} that sets "
+            "its own pods. A seed from a cross (by hand or by a pea weevil) starts no "
+            "generation here.",
+            "Keep enough seeds of each generation: once a line can't get "
+            f"{GENS_SIBLINGS} plants into a generation any more, and no starting seed is left "
+            "to begin a new one, the mission is lost.",
+            "Then Abbot Cyril asks about each line: did any of its plants, siblings included, "
+            "in any generation, flower in the other colour? Look at the family trees in the "
+            "TIE first: a wrong answer, and the mission is lost.",
         ],
         "setup": setup_self_generations,
         "check": check_self_generations,
         "failed_text": gens_failed_text,
+        "diagram": "diagram_four_generations",
         "achievement": "Four Generations",
         "congrats": gens_congrats,
     },
@@ -7023,9 +8194,15 @@ MISSIONS = [
         "last_of_tier": True,      # opens once the other easy missions are completed
         "title": "The Law of Dominance",
         "short": "Law of Dominance",
-        "aim": ("Prove that two plants with contrasting forms of a trait breed true, cross "
-                "them, show that all their hybrids look like one parent, and unlock the Law of "
-                "Dominance with it."),
+        "aim": ("Choose a trait. Prove that two plants with its contrasting forms breed true, "
+                "cross them, show that all their hybrids look like one parent, and unlock the "
+                "Law of Dominance with it."),
+        "aim_active": ("Prove that two plants with contrasting forms of {trait} breed true, "
+                       "cross them, show that all their hybrids look like one parent, and "
+                       "unlock the Law of Dominance with it."),
+        "choose_trait": True,
+        "choose_default": "flower_color",
+        "setup": setup_dominance,
         "background": (
             "When Mendel crossed purple- with white-flowering peas, every hybrid flowered "
             "purple: the white form seemed gone. He called the form that shows in the "
@@ -7041,8 +8218,8 @@ MISSIONS = [
         "quote_src": "Gregor Mendel, Experiments in Plant Hybridisation (1866)",
         "steps": [
             "Prove your parents breed true: let a plant of each form pollinate itself (a pea "
-            "does that on its own) and look at its offspring. All like the parent: a true "
-            "breeder. (Seed shape or colour: its own harvested peas.) A plant grown by "
+            f"does that on its own) and look at its offspring: {PROOF_NEED} of them, all like "
+            "the parent, make a true breeder. (Seed shape or colour: its own harvested peas.) A plant grown by "
             "selfing from a proven true breeder is proven too: its line breeds true. Mendel "
             "tested his varieties for two years before he crossed them.",
             "Cross two proven true breeders: remove the stamens of the mother first, then "
@@ -7050,8 +8227,8 @@ MISSIONS = [
             "Sow the cross's bag and raise the hybrids (F1).",
             f"Needed: {DOM_NEED} hybrids from proven parents showing the trait, every one in "
             "the same form. Hybrids of several clean crosses count together.",
-            "Claim the law: open \u00bbUnlock Laws\u00ab (next to the Mendelian laws, below "
-            "the garden) and unlock the Law of Dominance.",
+            "Then claim the law: select one of the hybrids, click \u00bbUnlock\u00ab (next to the "
+            "Mendelian laws, below the garden) and unlock the Law of Dominance.",
         ],
         "diagram": "diagram_dominance",
         "check": check_dominance,
@@ -7084,7 +8261,7 @@ MISSIONS = [
             "From your own harvest, sort out a pea of each form of your trait, e.g. a round "
             "and a wrinkled one (Choose Seeds \u203a Seed look), and sow them. Starting seeds "
             "don't count: nobody saw their peas.",
-            "Tip: inspect the two new plants and use \u00bb\u270e Make note\u00ab (e.g. "
+            "Tip: inspect the two new plants and use \u00bbMake note\u00ab, the quill button (e.g. "
             "\u201cmy wrinkled one\u201d): you'll find them again easily, in the garden and "
             "in Choose Seeds.",
             f"Let both plants pollinate themselves and harvest at least {WRINKLED_NEED} of "
@@ -7207,8 +8384,9 @@ MISSIONS = [
             "terminal flowers, constricted or yellow pods). "
             "It makes no difference which of the two is the mother and which gives the "
             "pollen.",
-            f"Needed: {TEST_NEED} offspring showing the trait, the recessive form in 30 to "
-            "70 of every hundred.",
+            f"Needed: {TEST_NEED} offspring showing the trait (seed shape or colour: "
+            f"{TEST_NEED} peas of the crossed pods), the recessive form in 30 to 70 of every "
+            "hundred.",
             "Then Abbot Cyril asks what you did: for which trait your plant was a hybrid, "
             "which form the other plant showed, and what their offspring showed.",
         ],
@@ -7250,12 +8428,9 @@ MISSIONS = [
         "title": "Hidden Hybrids",
         "short": "Hidden Hybrids",
         "heading": "Looks Can Deceive",
-        "aim": ("First raise an F2 that comes out about 3 : 1, as in the Law of Segregation. "
-                "Its yellow peas look alike, yet each may carry only yellow or hide green as "
-                "well: their looks can't tell you, only their own peas can. Test at least "
-                f"{OTO_NEED} F2 plants of the dominant form, each by at least {OTO_PURE_SEEDS} of "
-                "its own peas (or offspring), and find out which breed true and which are hidden "
-                "hybrids."),
+        "aim": ("Raise an F2 from a hybrid's own seeds and test at least "
+                f"{OTO_NEED} of its plants of the dominant form by their own peas: which breed "
+                "true, and which are hidden hybrids?"),
         "background": (
             "Here Mendel took the first step toward an idea only fully worked out some fifty "
             "years later: the difference between how a plant looks, its phenotype, and what it "
@@ -7268,12 +8443,7 @@ MISSIONS = [
             "kept on for six generations. "
             "Plants whose offspring all looked like them he called constant (today: "
             "true-breeding), the others hybrids. How many of each did he find? Your own F2 "
-            "plants will tell you.\n(After Robin Marantz Henig, The Monk in the Garden, 2000.)\n"
-            "\nIn your garden: first an F2 of about 3 : 1, as in the Law of Segregation (medium "
-            f"missions). Then test at least {OTO_NEED} of its plants of the dominant form: let "
-            f"each pollinate itself and look at at least {OTO_PURE_SEEDS} of its own peas, as "
-            "Mendel took ten (for traits that don't show on the pea: raise ten of its "
-            "offspring)."),
+            "plants will tell you.\n(After Robin Marantz Henig, The Monk in the Garden, 2000.)"),
         "quote": ("\u201cThe average ratio of 2 to 1 appears, therefore, as fixed with "
                   "certainty.\u201d"),
         "quote_src": "Gregor Mendel, Experiments in Plant Hybridisation (1866)",
@@ -7289,7 +8459,7 @@ MISSIONS = [
             "traits, sow its seeds and raise the offspring.",
             f"Even one green (wrinkled, \u2026) among its own peas: a hidden hybrid. Only "
             f"yellow ones, at least {OTO_PURE_SEEDS} of them (for other traits: "
-            f"{OTO_PURE_PLANTS} offspring, as Mendel raised): it breeds true. A single pod may "
+            f"{OTO_PURE_PLANTS} offspring): it breeds true. A single pod may "
             "not be enough to tell.",
             f"Needed: {OTO_NEED} plants tested, both kinds found. Then Abbot Cyril's three "
             "questions.",
@@ -7454,8 +8624,8 @@ MISSIONS = [
             "three traits.",
             "Test them: a plant breeds true when all its selfed offspring look like it. "
             "Recessive forms breed true at once; a dominant form must be tested.",
-            f"Needed: a plant with all three traits and {TRUE_NEED} of its selfed offspring, "
-            "all showing them.",
+            f"Needed: a plant with all three traits and {TRUE_NEED} plants raised from its "
+            "own seeds, all showing them.",
         ],
         "setup": setup_true_to_type,
         "check": check_true_to_type,
@@ -8450,6 +9620,8 @@ def open_board(app, focus=None, tab=None):
             choice = getattr(app, "_mission_choice", None)
             if not isinstance(choice, dict):
                 choice = app._mission_choice = {}
+            if not choice.get(key) and m.get("choose_default"):
+                choice[key] = m["choose_default"]       # a beginner need not choose
             warn = getattr(win, "_pick_warn", None) == key and not choice.get(key)
             head = tk.Label(p, text=("Choose a trait first:" if warn else "Your trait:"),
                             font=F_BOLD, bg=cbg, fg=("#B0102C" if warn else MUTED))
@@ -8667,6 +9839,11 @@ def open_board(app, focus=None, tab=None):
         else:
             def _acc(k=key, m=m):
                 # a mission with a choice (a trait) needs it first
+                if (m.get("choose_trait") and m.get("choose_default")
+                        and not (getattr(app, "_mission_choice", None) or {}).get(k)):
+                    if not isinstance(getattr(app, "_mission_choice", None), dict):
+                        app._mission_choice = {}
+                    app._mission_choice[k] = m["choose_default"]
                 if m.get("choose_trait") and not (
                         getattr(app, "_mission_choice", None) or {}).get(k):
                     tabs[k] = "Aim"

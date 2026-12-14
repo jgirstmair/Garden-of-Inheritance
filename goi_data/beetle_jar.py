@@ -274,12 +274,13 @@ class BeetleJar(tk.Canvas):
 
 def jar_icon(count, sprite_path=None, bg="#f5f0e6", w=34, h=44, seed=3):
     """A small still picture of the jar (PIL, RGB on `bg`) with a few of the
-    caught weevils in it — for a button."""
+    caught weevils in it — for a button. bg=None: RGBA, see-through around
+    the jar (to lay over another picture)."""
     if Image is None:
         return None
     k = 3
-    back, front = jar_images(w * k, h * k, bg)
-    im = Image.new("RGBA", back.size, _hex(bg) + (255,))
+    back, front = jar_images(w * k, h * k, bg or "#f5f0e6")
+    im = Image.new("RGBA", back.size, (0, 0, 0, 0) if bg is None else _hex(bg) + (255,))
     im.alpha_composite(back)
     sprite, face = load_beetle(sprite_path)
     rnd = random.Random(seed)
@@ -295,4 +296,5 @@ def jar_icon(count, sprite_path=None, bg="#f5f0e6", w=34, h=44, seed=3):
         y = int(rnd.uniform(H * 0.40, H * 0.90 - b.height))
         im.alpha_composite(b, (max(0, x), max(0, y)))
     im.alpha_composite(front)
-    return im.resize((w, h), Image.LANCZOS).convert("RGB")
+    im = im.resize((w, h), Image.LANCZOS)
+    return im if bg is None else im.convert("RGB")

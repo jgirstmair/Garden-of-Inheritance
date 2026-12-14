@@ -442,6 +442,30 @@ class InspectorMixin:
             except Exception:
                 pass
 
+    def _paint_inspector_hearts(self, plant):
+        """The hearts under the plant in the Inspect window: as many red as
+        on its plot (tile.health_heart_count: 1-4), the rest pale; none
+        red once it has died."""
+        hearts = [h for h in (getattr(self, "_inspector_hearts", None) or [])]
+        if not hearts:
+            return
+        try:
+            from tile import health_heart_count, HEALTH_HEART_FILLED_COLOR
+        except Exception:
+            health_heart_count, HEALTH_HEART_FILLED_COLOR = (lambda p: 4), "#e53935"
+        try:
+            hp = float(getattr(plant, "health", 0) or 0)
+            n = 0 if not getattr(plant, "alive", True) else health_heart_count(hp)
+        except Exception:
+            n = 0
+        for i, h in enumerate(hearts):
+            try:
+                col = HEALTH_HEART_FILLED_COLOR if i < n else "#cfc6b4"
+                if h.winfo_exists() and h.cget("fg") != col:
+                    h.configure(fg=col)
+            except Exception:
+                pass
+
     def _update_inspector_health_water(self, plant):
         """
         Reconfigures the inspector's Health/Water labels' text and color
@@ -474,6 +498,7 @@ class InspectorMixin:
                 health_lbl.configure(text=f"Health: {int(health)}%", fg=h_color)
         except Exception:
             pass
+        self._paint_inspector_hearts(plant)
 
         try:
             if water_lbl is not None and water is not None:
@@ -534,6 +559,8 @@ class InspectorMixin:
         pvis = self._plant_visits(plant)
 
         def _months(kind):
+            if kind == "crow":
+                return "all year"
             d = defs.get(kind)
             if not d:
                 return ""
@@ -556,7 +583,7 @@ class InspectorMixin:
             return base.title()
 
         ids = self._load_species_ids()
-        _generic = {"butterfly": "Butterfly", "bee": "Bee", "bruchus": "Beetle"}
+        _generic = {"butterfly": "Butterfly", "bee": "Bee", "bruchus": "Beetle", "crow": "Bird"}
 
         def _aspect(v):
             try:
@@ -579,6 +606,16 @@ class InspectorMixin:
                     rows.append((kind, v, sp))
                 elif kind == "butterfly" and _aspect(v) > _aspect(rows[by_species[sp]][1]):
                     rows[by_species[sp]] = (kind, v, sp)
+        # the crow (birds.py): drawn by the game, not a picture file
+        rows.append(("crow", None, "crow"))
+        # Only the species the player has found (clicked in the garden, a
+        # weevil caught, a crow scared off) are listed: collect them all.
+        all_rows = rows
+        found = self._load_species_found()
+        if getattr(self, "_tutorial_active", False):
+            found = set(found) | {"peaweevil"}     # (Cyril shows it to Gregor)
+        rows = [r for r in all_rows
+                if self._wildlife_key(r[0], r[1], r[2]) in found]
         visits_by_species = {}
         for k, n in pvis.items():
             sp = self._visit_key_species(k)
@@ -589,8 +626,10 @@ class InspectorMixin:
         head = tk.Frame(frame, bg=BG)
         head.pack(fill="x")
         tk.Label(head, text=(f"Visitors \u2014 {total} visit{'s' if total != 1 else ''} "
-                             f"to plant #{getattr(plant, 'id', '?')}"),
+                             f"to plant {getattr(plant, 'id', '?')}"),
                  font=("Segoe UI", 14, "bold"), bg=BG, fg=INK).pack(side="left", anchor="w")
+        tk.Label(head, text=f"   Species found: {len(rows)} of {len(all_rows)}",
+                 font=("Segoe UI", 12, "italic"), bg=BG, fg=MUTED).pack(side="left", anchor="w")
         # the weevil jar, always at hand: a small picture, click to open it
         try:
             import beetle_jar as _bj
@@ -661,7 +700,7 @@ class InspectorMixin:
             n = visits_by_species.get(sp if sp else f"{kind}:{getattr(v, 'label', '')}", 0)
             img = None
             try:
-                img = v.frame(0)
+                img = v.frame(0) if v is not None else self._crow_row_photo()
             except Exception:
                 pass
             cells = [
@@ -684,10 +723,25 @@ class InspectorMixin:
                 except Exception:
                     pass
         if not rows:
-            tk.Label(tbl, text="(no pictures found)", font=("Segoe UI", 13, "italic"),
+            tk.Label(tbl, text=("No species found yet. Click a butterfly or a bee in the "
+                                "garden to add it here."),
+                     font=("Segoe UI", 13, "italic"),
                      bg=BG, fg=MUTED).grid(row=1, column=0, columnspan=5, sticky="w")
         self._present_species = {sp for _kd, _vv, sp in rows if sp}
         return frame
+
+    def _crow_row_photo(self):
+        """The crow, standing, small: for its row in the Wildlife table."""
+        ph = getattr(self, "_crow_row_ph", None)
+        if ph is not None:
+            return ph
+        import birds as _bd
+        pil = _bd.pose_images("crow", 0.8)[("stand", 1)]
+        bb = pil.getbbox()
+        if bb:
+            pil = pil.crop(bb)
+        ph = self._crow_row_ph = ImageTk.PhotoImage(pil, master=self.root)
+        return ph
 
     def _species_cell(self, parent, key, ids, BG):
         """The Species cell: the name the player found, or a box to type one."""
@@ -751,10 +805,19 @@ class InspectorMixin:
             sh = self.root.winfo_screenheight()
         except Exception:
             sw, sh = 1920, 1080
+        # the plant window puts its tabs (Close / Inspect / TIE ...) left of
+        # the content: the whole window, tabs included, starts at the garden
+        # (it reached over Mendel's portrait)
+        try:
+            import plant_window as _pw
+            _h = _pw.host(create=False)
+            bar = int(_h._bar_w()) if _h is not None else int(_pw._scale(84))
+        except Exception:
+            bar = 0
         try:
             t = self.tiles[0]
             t.update_idletasks()
-            x, y = int(t.winfo_rootx()), int(t.winfo_rooty())
+            x, y = int(t.winfo_rootx()) + bar, int(t.winfo_rooty())
             if t.winfo_ismapped() and x >= 0 and y >= 0:
                 x = max(0, min(x, sw - ww))
                 y = max(0, min(y, sh - wh - 48))     # room for the taskbar / dock
@@ -934,7 +997,7 @@ class InspectorMixin:
 
         pid = getattr(plant, "id", "?")
         gen = getattr(plant, "generation", "?")
-        win.title(f"Inspect — Plant #{pid}")
+        win.title(f"Inspect — Plant {pid}")
         win.configure(bg=BG)
         win.resizable(False, False)
 
@@ -969,17 +1032,31 @@ class InspectorMixin:
         header.pack(fill="x")
 
         portrait_img = self._inspect_portrait_photo(plant)
+        self._inspector_hearts = []
         if portrait_img is not None:
-            portrait = tk.Label(header, image=portrait_img, bg=BG)
+            # the plant, and under it its health as up to 4 hearts (as on
+            # its plot), the plant a little raised so the header keeps its height
+            pcol = tk.Frame(header, bg=BG)
+            pcol.pack(side="left", padx=(0, 12))
+            portrait = tk.Label(pcol, image=portrait_img, bg=BG, bd=0)
             portrait.image = portrait_img
-            portrait.pack(side="left", padx=(0, 12))
+            portrait.pack(side="top")
             self._inspector_portrait = (portrait, getattr(plant, "_icon_key", None))
+            if getattr(plant, "health", None) is not None:
+                hrow = tk.Frame(pcol, bg=BG)
+                hrow.pack(side="top", pady=(0, 0))
+                for _i in range(4):
+                    lh = tk.Label(hrow, text="\u2665", font=("Segoe UI Symbol", 14, "bold"),
+                                  bg=BG, fg="#cfc6b4", bd=0, padx=0, pady=0)
+                    lh.pack(side="left", padx=1)
+                    self._inspector_hearts.append(lh)
+                self._paint_inspector_hearts(plant)
 
         id_box = tk.Frame(header, bg=BG)
         id_box.pack(side="left", anchor="w", padx=(0, 20))
         title_row = tk.Frame(id_box, bg=BG)
         title_row.pack(anchor="w")
-        tk.Label(title_row, text=f"Plant #{pid}", font=("Segoe UI", 14, "bold"),
+        tk.Label(title_row, text=f"Plant {pid}", font=("Segoe UI", 14, "bold"),
                  bg=BG).pack(side="left")
         tk.Label(title_row, text=f"   Generation: {gen}", font=("Segoe UI", 14),
                  bg=BG, fg="#555").pack(side="left")
@@ -1106,13 +1183,17 @@ class InspectorMixin:
         # The note: button in the button row (right), preview box at the
         # top right. Changed in place after editing the note (no rebuild).
         # Same box as the section buttons: same font and padding, and its
-        # holder is exactly as tall as they are (the ✎ sign alone can make
-        # a label taller on some systems).
+        # holder is exactly as tall as they are (the quill picture is sized
+        # to the text, and the holder fixes the height anyway).
         note_hold = tk.Frame(tabs, bg=BG)
         note_hold.pack(side="right")
-        note_btn = tk.Label(note_hold, text="✎  Make note", font=("Segoe UI", 12, "bold"),
+        _quill = self._pencil_icon(20)
+        note_btn = tk.Label(note_hold, text=(" Make note" if _quill else "\u270e  Make note"),
+                            image=_quill or "", compound="left",
+                            font=("Segoe UI", 12, "bold"),
                             padx=10, pady=4, cursor="hand2", relief="flat",
                             bg="#e8e0cf", fg="#3b2a1a")
+        note_btn.image = _quill
         note_btn._is_flat_button = True          # keeps its colour (inspector theme)
         note_btn.place(x=0, y=0, relwidth=1, relheight=1)
         note_btn.bind("<Enter>", lambda e: note_btn.configure(bg="#d0c8b7"))
@@ -1136,7 +1217,8 @@ class InspectorMixin:
                 return
             note_txt = self._plant_note(pid)
             try:
-                note_btn.configure(text=("✎  Edit note" if note_txt else "✎  Make note"))
+                _q = " " if note_btn.image else "\u270e  "
+                note_btn.configure(text=(_q + "Edit note" if note_txt else _q + "Make note"))
                 _size_note_btn()
             except Exception:
                 pass
@@ -1220,6 +1302,7 @@ class InspectorMixin:
         try:
             wl = _section_frame("wildlife")
             self._build_wildlife_table(wl, plant, BG).pack(anchor="w", padx=16, pady=(0, 8))
+            self._wildlife_panel = (wl, plant, BG)     # (rebuilt on a new species)
         except Exception as e:
             logging.debug(f"Wildlife panel failed: {e}")
 
@@ -1425,9 +1508,29 @@ class InspectorMixin:
                 cnt.pack(side="left", padx=(4, 0))
                 self._inspector_tally_labels[(key, val)] = cnt
 
+        # True Breeders: »Record« (with the quill) once the plant's own peas tell
+        _pen = self._pencil_icon(20)
+        rec_btn = tk.Label(tg, text=(" Record" if _pen else "\u270e Record"), image=_pen,
+                           compound="left", fg="#3b2a1a", bg="#e8e0cf", cursor="hand2",
+                           padx=8, pady=2, font=("Segoe UI", 13, "bold"))
+        rec_btn.image = _pen
+        rec_state = {"shown": False}
+
+        def _rec_click():
+            try:
+                import missions as _ms
+                _ms.open_pure_record(self, plant, near=rec_btn,
+                                     on_done=lambda: _upd_tally())
+            except Exception:
+                pass
+        try:
+            import missions as _ms
+            _ms._click(self, rec_btn, _rec_click)
+        except Exception:
+            pass
+
         def _upd_tally():
-            counts = {"seed_color": getattr(plant, "_seed_color_counts", None) or {},
-                      "seed_shape": getattr(plant, "_seed_shape_counts", None) or {}}
+            counts = self._harvest_counts(plant)
             for (key, val), lbl in (getattr(self, "_inspector_tally_labels", None) or {}).items():
                 try:
                     t = f"{counts[key].get(val, 0)} {val}"
@@ -1435,8 +1538,63 @@ class InspectorMixin:
                         lbl.configure(text=t)
                 except Exception:
                     pass
+            try:
+                import missions as _ms
+                show = _ms.pure_recordable(self, plant) is not None
+            except Exception:
+                show = False
+            try:
+                if show != rec_state["shown"] and rec_btn.winfo_exists():
+                    rec_state["shown"] = show
+                    if show:
+                        rec_btn.pack(pady=(6, 0))
+                    else:
+                        rec_btn.pack_forget()
+            except Exception:
+                pass
         _upd_tally()
         self._insp_live.append(_upd_tally)
+
+    def _harvest_counts(self, plant):
+        """{"seed_color": {form: n}, "seed_shape": {form: n}}: every pea
+        harvested from this plant, from the archive's record of each pod
+        (the same record the TIE and the missions count) — so the numbers
+        agree everywhere, older saves included. The plant's own tally only
+        if the archive has nothing for it."""
+        out = {"seed_color": {}, "seed_shape": {}}
+        try:
+            recs = ((getattr(self, "archive", {}) or {}).get("pod_seeds") or {}).get(
+                str(getattr(plant, "id", ""))) or []
+        except Exception:
+            recs = []
+        for r in recs:
+            if not isinstance(r, dict):
+                continue
+            for k in ("seed_color", "seed_shape"):
+                v = r.get(k)
+                if v:
+                    out[k][v] = out[k].get(v, 0) + 1
+        if not recs:
+            out = {"seed_color": dict(getattr(plant, "_seed_color_counts", None) or {}),
+                   "seed_shape": dict(getattr(plant, "_seed_shape_counts", None) or {})}
+        return out
+
+    # »The Magnificent Seven«, traits-only view: a form still to be named
+    # (the quill picture follows it)
+    _RECORD_HINT = "? \u2014 record it in Inspect"
+
+    def _pencil_icon(self, size):
+        """The notebook quill (icons/quill.png), as a PhotoImage, or None."""
+        cache = self.__dict__.setdefault("_pencil_cache", {})
+        if size in cache:
+            return cache[size]
+        try:
+            im = Image.open(os.path.join(ICONS_DIR, "quill.png")).convert("RGBA")
+            ph = ImageTk.PhotoImage(im.resize((size, size), Image.LANCZOS))
+        except Exception:
+            ph = None
+        cache[size] = ph
+        return ph
 
     # ---- »The Magnificent Seven«: naming each form in the notebook -------
     def _seven_mode(self, plant):
@@ -1472,22 +1630,28 @@ class InspectorMixin:
             pass
 
     def _seven_cap_paint(self, cap, plant, trait, text, BG, last=None):
-        """The caption under a trait: its name, or »✎ Record« while the form
+        """The caption under a trait: its name, or »Record« (with the quill) while the form
         waits to be named (the name stays hidden until then)."""
         st = self._seven_state(plant, trait)
         if st == last and last is not None:
             return st
         if st == "record":
-            cap.configure(text="\u270e Record", fg="#3b2a1a", bg="#e8e0cf", cursor="hand2",
+            _pen = self._pencil_icon(18)
+            cap.configure(text=(" Record" if _pen else "\u270e Record"), image=_pen or "",
+                          compound="left", fg="#3b2a1a", bg="#e8e0cf", cursor="hand2",
                           padx=6, font=("Segoe UI", 13, "bold"))
+            cap.image = _pen
         elif st == "locked":
-            cap.configure(text="\u270e tomorrow", fg="#b0a48c", bg=BG, cursor="", padx=0,
-                          font=("Segoe UI", 13, "italic"))
+            _pen = self._pencil_icon(16)
+            cap.configure(image=_pen or "", compound="left",
+                          text=(" tomorrow" if _pen else "\u270e tomorrow"), fg="#b0a48c", bg=BG,
+                          cursor="", padx=0, font=("Segoe UI", 13, "italic"))
+            cap.image = _pen
         elif st == "recorded":
-            cap.configure(text=f"{text} \u2713", fg="#4f7d3a", bg=BG, cursor="", padx=0,
+            cap.configure(image="", text=f"{text} \u2713", fg="#4f7d3a", bg=BG, cursor="", padx=0,
                           font=("Segoe UI", 14))
         else:
-            cap.configure(text=text, fg="#555", bg=BG, cursor="", padx=0, font=("Segoe UI", 14))
+            cap.configure(image="", text=text, fg="#555", bg=BG, cursor="", padx=0, font=("Segoe UI", 14))
         return st
 
     def _seven_refresh(self):
@@ -1617,13 +1781,9 @@ class InspectorMixin:
         def one():
             self._suppress_inspector_refresh = True
             try:
-                rec = self._on_harvest_selected()
+                rec = self._on_harvest_selected()      # (counts its peas itself)
             finally:
                 self._suppress_inspector_refresh = False
-            try:
-                self._tally_seed_colors_from_pod_record(plant, rec)
-            except Exception:
-                pass
             self._refresh_inspector_if_open()
 
         def all_():
@@ -1689,8 +1849,9 @@ class InspectorMixin:
         self._traits_only_last_idx = idx
         self._note_inspected(plant)
         revealed = dict(getattr(plant, "revealed_traits", {}) or {}) if plant else {}
-        counts = dict(getattr(plant, "_seed_color_counts", None) or {}) if plant else {}
-        counts.update(dict(getattr(plant, "_seed_shape_counts", None) or {}) if plant else {})
+        _hc = self._harvest_counts(plant) if plant else {}
+        counts = dict(_hc.get("seed_color") or {})
+        counts.update(_hc.get("seed_shape") or {})
         try:
             ripe_n = int(plant.ripe_pods()) if plant else 0
         except Exception:
@@ -1711,7 +1872,7 @@ class InspectorMixin:
             tk.Label(body, text="No plant selected", font=("Segoe UI", 14, "italic"),
                      bg=BG, fg="#999").place(relx=0.5, rely=0.5, anchor="center")
             return
-        self._traits_only_title.configure(text=f"#{getattr(plant, 'id', '?')}   {getattr(plant, 'generation', '')}")
+        self._traits_only_title.configure(text=f"Plant {getattr(plant, 'id', '?')}   {getattr(plant, 'generation', '')}")
 
         def row(path, value, caption, unknown=False, path2=None):
             r = tk.Frame(body, bg=BG)
@@ -1728,8 +1889,13 @@ class InspectorMixin:
             txt = tk.Frame(r, bg=BG)
             txt.pack(side="left", padx=(8, 12))
             tk.Label(txt, text=caption, font=("Segoe UI", 12), bg=BG, fg="#999").pack(anchor="w")
-            tk.Label(txt, text=value, font=("Segoe UI", 14, "bold" if not unknown else "normal"),
-                     bg=BG, fg="#444" if not unknown else "#999").pack(anchor="w")
+            _q = self._pencil_icon(18) if value == self._RECORD_HINT else None
+            vl = tk.Label(txt, text=(value + " " if _q else value),
+                          font=("Segoe UI", 14, "bold" if not unknown else "normal"),
+                          bg=BG, fg="#444" if not unknown else "#999",
+                          image=_q or "", compound="right")
+            vl.image = _q
+            vl.pack(anchor="w")
             img2 = self._traits_only_icon(path2) if (path2 and not unknown) else None
             if img2:
                 # a second picture (the planted seed's shape), after the text
@@ -1740,7 +1906,7 @@ class InspectorMixin:
             # »The Magnificent Seven«: a form not yet named in the notebook
             # keeps its name hidden here, too
             if self._seven_state(plant, k) in ("record", "locked"):
-                return "?" if short else "? \u2014 \u270e Record it in Inspect"
+                return "?" if short else self._RECORD_HINT
             return v
 
         own = (getattr(plant, "traits", {}) or {}).get("seed_color")
@@ -1809,6 +1975,11 @@ class InspectorMixin:
         last = {"key": None}
 
         def _harvest_one(lbl=None):
+            # the tutorial's first harvest: only the pod Cyril marked
+            _want = getattr(self, "_tut_one_pod_k", None) if getattr(self, "_tutorial_active", False) else None
+            if _want is not None and getattr(lbl, "_flower_k", None) != _want:
+                self._toast("Cyril: Not that one, Gregor: the marked pod first.", level="warn")
+                return
             last["clicked"] = lbl           # this exact pod icon goes away
             self._suppress_inspector_refresh = True
             try:
@@ -1817,7 +1988,7 @@ class InspectorMixin:
                 pod_record = None
             finally:
                 self._suppress_inspector_refresh = False
-            self._tally_seed_colors_from_pod_record(plant, pod_record)
+            # (its peas are counted inside _on_harvest_selected)
             self._sel_traits_sig = None
             self._refresh_inspector_if_open()
 
@@ -1973,7 +2144,7 @@ class InspectorMixin:
                 try:
                     if any(not d.get("weevil") for d in (fls[k].get("pollen") or [])):
                         self.__dict__.setdefault("_inspector_cross_pod_lbls", []).append(lbl)
-                        tk.Label(pcell, text="P", font=("Segoe UI", 8, "bold"),
+                        tk.Label(pcell, text="P", font=("Segoe UI", 11, "bold"),
                                  bg="#FFD54F", fg="#000000", bd=1, relief="solid",
                                  padx=2, pady=0).place(relx=1.0, rely=0.0, anchor="ne")
                 except Exception:
@@ -2009,8 +2180,8 @@ class InspectorMixin:
             from tkinter import messagebox as _mb
             wv = (self._plant_flowers(plant)[k].get("weevil") or {})
             msg = (f"Weevil eggs were found in this flower: it may carry pollen from "
-                   f"plant #{wv.get('donor_id', '?')}, so its seeds may be a cross you did not make."
-                   "\n\nPick off this pod?")
+                   f"plant {wv.get('donor_id', '?')}, so its seeds may be a cross you did not make."
+                   "\n\nRemove this pod?")
             if ripe:
                 ans = _mb.askyesnocancel("Weevil eggs", msg + "\n(No: harvest it anyway)",
                                          parent=lbl.winfo_toplevel())
@@ -2099,9 +2270,10 @@ class InspectorMixin:
         inner = tk.Frame(box, bg=BG, pady=2)
         row = tk.Frame(inner, bg=BG)
         row.pack(anchor="w")
-        tk.Label(row, text="Flowers", font=("Segoe UI", 14, "bold"), bg=BG).pack(side="left", padx=(0, 10))
+        tk.Label(row, text="Flowers/buds", font=("Segoe UI", 14, "bold"), bg=BG).pack(side="left", padx=(0, 10))
         icons = tk.Frame(row, bg=BG)
         icons.pack(side="left")
+        self._inspector_flower_icons = icons        # (the tutorial puts a box round them)
         tools = tk.Frame(row, bg=BG)
         tools.pack(side="left")
         pollen_box = tk.Frame(row, bg=BG)

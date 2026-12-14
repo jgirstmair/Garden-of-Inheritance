@@ -263,7 +263,7 @@ def _timeline(app, plants, s):
                                    "pollen brought by a pea weevil", "icon": "weevil"})
                     elif d.get("donor_id") not in (None, "", -1) and str(d.get("donor_id")) != pid:
                         ev.append({"when": d.get("when", ""), "what": f"Flower {f.get('i')} "
-                                   f"pollinated with pollen of #{d.get('donor_id')}",
+                                   f"pollinated with pollen of plant {d.get('donor_id')}",
                                    "icon": "pollen"})
                 if f.get("harvested"):
                     ev.append({"when": "", "what": f"Pod of flower {f.get('i')} harvested",
@@ -438,7 +438,7 @@ def build(app, pid):
     plants = _plants(app)
     s = plants.get(str(pid))
     if s is None:
-        raise ValueError(f"No record of plant #{pid}.")
+        raise ValueError(f"No record of plant {pid}.")
     revealed = bool(getattr(app, "_genotype_revealed", False))
     anc = _ancestors(plants, pid)
     mom, dad = s.get("mom"), s.get("dad")
@@ -513,7 +513,7 @@ def build(app, pid):
                "garden": garden, "date": _date_text(today),
                "exported": view["exported"], "plants": family}
     body, sig = pack_payload(payload)
-    page = _PAGE.replace("{{TITLE}}", _html.escape(f"Plant #{s.get('id')}"
+    page = _PAGE.replace("{{TITLE}}", _html.escape(f"Plant {s.get('id')}"
                                                    + (f" — {garden}" if garden else "")))
     page = page.replace("{{VIEW}}", json.dumps(view, separators=(",", ":"))
                         .replace("</", "<\\/"))
@@ -681,12 +681,12 @@ function moveTip(e){tip.style.left=Math.min(e.clientX+14,innerWidth-340)+'px';ti
 function hideTip(){tip.style.display='none';}
 
 // ---------- header ----------
-$('title').textContent='Plant #'+F.id;
+$('title').textContent='Plant '+F.id;
 $('sub').textContent=[F.gen, V.garden, V.date].filter(Boolean).join(' · ')
-  + (F.imported ? (F.imported.orig_id!=null ? ` · imported: #${F.imported.orig_id} from »${F.imported.garden}«` : ' · descended from an imported plant') : '');
+  + (F.imported ? (F.imported.orig_id!=null ? ` · imported: plant ${F.imported.orig_id} from »${F.imported.garden}«` : ' · descended from an imported plant') : '');
 $('pic').innerHTML = V.pics[String(F.id)] ? `<img src="${V.pics[String(F.id)]}" alt="">`
   : '<span class="none">?</span>';
-const link = id => id==null?'?':`<a class="lnk" data-go="${id}">#${id}</a>`;
+const link = id => id==null?'?':`<a class="lnk" data-go="${id}">plant ${id}</a>`;
 $('origin').innerHTML = F.mom==null ? 'A starter seed: its parents are not known.'
   : F.selfed ? `Selfed: grown from a seed of ${link(F.mom)}'s own pollen.`
   : `♀ ${link(F.mom)} &times; ♂ ${link(F.dad)}`;
@@ -768,7 +768,7 @@ function drawTree(keepView){
     const al = p && p.alleles ? allelesText(p, treeTrait) : null;
     if(f && V.icons[treeTrait+':'+f]) el('image',{href:V.icons[treeTrait+':'+f],x:-21,y:-21,width:42,height:42},ng);
     else { const t=el('text',{y:8,'text-anchor':'middle','font-size':22,'font-weight':800,fill:'#b3a78f'},ng); t.textContent=p?'?':'·'; }
-    const lb=el('text',{x:34,y:al&&V.revealed?-2:6,'font-size':14,'font-weight':700,fill:'#2d1a0a'},ng); lb.textContent='#'+n.id;
+    const lb=el('text',{x:34,y:al&&V.revealed?-2:6,'font-size':14,'font-weight':700,fill:'#2d1a0a'},ng); lb.textContent=String(n.id);
     if(V.revealed && al){ const t=el('text',{x:34,y:16,'font-size':13,'font-weight':800,fill:'#8B4226'},ng); t.textContent=al; }
     ng.addEventListener('click',ev=>{ev.stopPropagation();nodeCard(n.id);});
   });
@@ -798,9 +798,9 @@ addEventListener('mouseup',()=>{drag=null;wrap.classList.remove('drag');});
 wrap.addEventListener('click',e=>{if(!e.target.closest('#nodecard'))$('nodecard').style.display='none';});
 function nodeCard(id){
   const p=P[id]; const c=$('nodecard'); c.style.display='block';
-  if(!p){c.innerHTML=`<h2>#${esc(id)}</h2><div class="muted">No record in this file.</div>`;return;}
+  if(!p){c.innerHTML=`<h2>Plant ${esc(id)}</h2><div class="muted">No record in this file.</div>`;return;}
   const par = p.mom==null?'starter seed':(String(p.mom)===String(p.dad)?`selfed (${link(p.mom)})`:`♀ ${link(p.mom)} × ♂ ${link(p.dad)}`);
-  c.innerHTML=`<h2>Plant #${esc(id)} <span class="muted" style="font-size:14px">${esc(p.gen)}</span></h2>
+  c.innerHTML=`<h2>Plant ${esc(id)} <span class="muted" style="font-size:14px">${esc(p.gen)}</span></h2>
    <div style="margin-bottom:8px">${par}</div>
    <div style="display:flex;gap:6px;flex-wrap:wrap">${T.map(t=>{const f=known(p,t.key);return `<span class="chip" title="${esc(t.name)}">${f?icon(t.key,f):'<span class="q">?</span>'}${(V.revealed&&p.alleles)?'<b>'+esc(allelesText(p,t.key))+'</b>':''}</span>`;}).join('')}</div>
    ${id!==treeRoot?`<div style="margin-top:10px"><a class="lnk" data-go="${id}">Show its own family tree</a></div>`:''}`;
@@ -818,7 +818,7 @@ function podsView(pods, title, mark, trait){
       if(f){ if(isDom(trait,f)) dom++; else rec++; }
       const me = mark!=null && it.plant!=null && String(it.plant)===String(mark);
       const cls = 'pea'+(me?' me':'')+(f?'':(it.plant!=null?' q':' dot'));
-      const tt = it.plant!=null?`#${it.plant}`:'a pea not sown';
+      const tt = it.plant!=null?`plant ${it.plant}`:'a pea not sown';
       return `<div class="${cls}" title="${esc(tt)}">${f?icon(trait,f):(it.plant!=null?'?':'•')}</div>`;
     }).join('');
     const who = pd.donor==null?'':`<span class="muted" style="font-size:11px">${pd.donor==null?'':'♂ #'+esc(pd.donor)}</span>`;
@@ -836,7 +836,7 @@ function drawPods(){
   const has = V.siblings_pods.length;
   $('s-pods').innerHTML=`<div class="card"><h2>Pods & siblings</h2>
    <div class="muted" style="margin-bottom:10px">${F.mom==null?'A starter seed has no recorded pod.':
-   `The pods of ${link(F.mom)} from this ${F.selfed?'selfing':'cross'}: every pea, and the plant each one became (if sown). Plant #${esc(F.id)} is framed in gold.`}</div>
+   `The pods of ${link(F.mom)} from this ${F.selfed?'selfing':'cross'}: every pea, and the plant each one became (if sown). Plant ${esc(F.id)} is framed in gold.`}</div>
    <div class="traitbar" id="podtraits"></div><div id="podsbox"></div></div>`;
   traitButtons($('podtraits'),podTrait,k=>{podTrait=k;$('podsbox').innerHTML=podsView(V.siblings_pods,'',F.id,podTrait);});
   $('podsbox').innerHTML=podsView(V.siblings_pods,' — none recorded for this cross.',F.id,podTrait);
@@ -947,7 +947,7 @@ function drawLife(){
 // ---------- about ----------
 $('s-about').innerHTML=`<div class="card"><h2>About this file</h2>
  <p>This page was exported from <b>Garden of Inheritance</b>, a game about Gregor Mendel's pea experiments in the garden of St Thomas's Abbey in Brno (1856–1863).
- It shows what was seen of plant #${esc(F.id)} in the garden${V.garden?' »'+esc(V.garden)+'«':''}: traits not discovered yet stay »?«.</p>
+ It shows what was seen of plant ${esc(F.id)} in the garden${V.garden?' »'+esc(V.garden)+'«':''}: traits not discovered yet stay »?«.</p>
  <h3>The seven characters</h3><p>Mendel followed seven pairs of contrasting characters: the shape and colour of the seeds, the colour of the flowers (with the seed coat), the form and colour of the pods, the position of the flowers and the length of the stem. In each pair one form is <b>dominant</b>: the hybrids all show it, while the other, <b>recessive</b> form returns in their offspring, about one in four.</p>
  <h3>Growing this plant again</h3><p>In Garden of Inheritance, choose <b>File &rarr; Import Plant (.html)…</b> (or <b>Import plant (.html)…</b> in the seed window of the Plant button) and pick this file. A seed of exactly this plant appears in your seed bags, and its whole family comes with it into the TIE. (An edited file can't be imported.) Plants brought in this way don't count for missions and achievements.</p></div>`;
 $('foot').textContent=`Exported ${V.exported} · Garden of Inheritance`;
@@ -1081,7 +1081,7 @@ def import_plant_file(app, path):
         prev = "F0"
     tag = f"imp-{focus}-{garden}-{when}"
     import time as _time
-    seed = Seed(name=f"#{fs.get('id')} from {garden}",
+    seed = Seed(name=f"Plant {fs.get('id')} from {garden}",
                 id=f"IMP{_time.strftime('%Y%m%d%H%M%S')}{len(idmap):03d}",
                 source_id=m(sp), donor_id=None if selfed else m(pp),
                 traits=dict(fs.get("traits") or {}), generation=prev,

@@ -191,6 +191,34 @@ def _leaf_picture(rng, col, S, maple=False, kind=None):
 
 
 import collections as _collections
+
+_PENCIL = {}
+
+
+def _pencil_photo(size, master):
+    """The quill (icons/quill.png) at `size` px, for the notebook mark."""
+    hit = _PENCIL.get(size)
+    if hit is not None:
+        return hit
+    try:
+        import os
+        from PIL import Image, ImageTk, ImageFilter
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "quill.png")
+        src = Image.open(path).convert("RGBA")
+        # a dark rim behind it, so its thin outline still reads on grass when small
+        pad = 6
+        big = Image.new("RGBA", (src.width + 2 * pad, src.height + 2 * pad), (0, 0, 0, 0))
+        big.paste(src, (pad, pad), src)
+        rim = (big.getchannel("A").point(lambda v: 255 if v > 80 else 0)
+               .filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(0.8)))
+        back = Image.new("RGBA", big.size, (40, 28, 18, 0))
+        back.putalpha(rim)
+        im = Image.alpha_composite(back, big).resize((size, size), Image.LANCZOS)
+        ph = ImageTk.PhotoImage(im, master=master)
+    except Exception:
+        return None
+    _PENCIL[size] = ph
+    return ph
 _PERSONAL_PIL = _collections.OrderedDict()   # key -> PIL picture (a plot's own tracks/leaves)
 PERSONAL_PIL_MAX = 1500         # (~30 MB)
 SHARED_PHOTO_MAX = 2400         # PhotoImages shared by plots; beyond, the oldest unused go
@@ -1433,7 +1461,7 @@ def _hand_crossed(plant):
     return any(not (isinstance(d, dict) and d.get("weevil")) for d in donors)
 
 
-_STATIC_TAGS = frozenset({"plant_img", "badge_group", "p_badge", "e_badge",
+_STATIC_TAGS = frozenset({"plant_img", "badge_group", "p_badge", "e_badge", "note_badge",
                           "bang_badge", "sel_border", "water_items",
                           "health_items", "tile_label", "bg"})
 
@@ -1959,7 +1987,9 @@ class TileCanvas(tk.Canvas):
         icon_lift = max(6, self.w // 14)
         icon_drop = int(self.configs.get("ICON_DROP", 3))
         
-        self._icon_default_xy = (self.w // 2 + self.water_thick // 2,
+        # centred on the plot (it used to sit half a water bar to the right,
+        # for the old water bar on the left; the soil patch is centred)
+        self._icon_default_xy = (self.w // 2,
                                  self.w // 2 - (self.health_thick // 2) - icon_lift + icon_drop)
         self.img_item = self.create_image(
             *self._icon_default_xy,
@@ -2096,6 +2126,10 @@ class TileCanvas(tk.Canvas):
             state="hidden",
             tags=("tile_label",)
         )
+        # (a picture before the number: not used on plots, where the number
+        # alone is clear — kept hidden)
+        self.label_icon = self.create_image(0, 0, anchor="e", state="hidden",
+                                            tags=("tile_label",))
 
     def _create_badges(self):
         """Create status badges (P, E, !) in corners."""
@@ -2123,6 +2157,21 @@ class TileCanvas(tk.Canvas):
         self._e_badge_x = e_x
         self._p_badge_x = p_x
         self._bang_badge_x = p_x
+        # ✎ (The Magnificent Seven): this plant shows a form not yet in the
+        # notebook — a click opens its Inspect window
+        ph = _pencil_photo(int(getattr(self, "badge_size", 18)) + 4, self)
+        if ph is not None:
+            self._pencil_ph = ph
+            self.create_image(e_x, e_y - 1, image=ph, anchor="nw",
+                              tags=("note_badge", "badge_group"))
+        else:
+            self._draw_badge(e_x, e_y, "\u270e", bg="#FFF3C4", fg="#6B4E16", tag="note_badge")
+        self._note_badge_x = e_x
+        self._note_shown = False
+        self.itemconfig("note_badge", state="hidden")
+        self.tag_bind("note_badge", "<Enter>", lambda e: self.configure(cursor="hand2"))
+        self.tag_bind("note_badge", "<Leave>", lambda e: self.configure(cursor=""))
+        self.tag_bind("note_badge", "<ButtonRelease-1>", lambda e: self._note_badge_click())
     
     def _draw_badge(self, x, y, char, bg, fg, tag):
         """
@@ -3107,14 +3156,25 @@ class TileCanvas(tk.Canvas):
             text = str(self.itemcget(self.label_item, "text"))
             shown = (self.itemcget(self.label_item, "state") != "hidden") and bool(text)
             self.coords(self.label_item, self.w - 5, 2)
+            icon = getattr(self, "label_icon", None)
+            ph = None           # (on a plot the number alone: it's clearly a plant)
             if shown:
                 x1, y1, x2, y2 = self.bbox(self.label_item)
                 left = x1 - 3
+                if ph is not None:
+                    self.itemconfig(icon, image=ph, state="normal")
+                    self.coords(icon, x1 - 1, (y1 + y2) / 2)
+                    left = x1 - 1 - ph.width() - 2
+                    y2 = max(y2, (y1 + y2) / 2 + ph.height() / 2)
+                elif icon is not None:
+                    self.itemconfig(icon, state="hidden")
                 self.coords(self.label_bg, left, -1, self.w + 1, y2 + 1)
                 self.itemconfig(self.label_bg, state="normal")
                 self._stack_raise("tile_label")
             else:
                 self.itemconfig(self.label_bg, state="hidden")
+                if icon is not None:
+                    self.itemconfig(icon, state="hidden")
         except Exception:
             pass
 
@@ -3123,7 +3183,7 @@ class TileCanvas(tk.Canvas):
         # Label
         try:
             plant_id = getattr(self.plant, 'id', '')
-            self.itemconfig(self.label_item, text=f"#{plant_id}", state="normal")
+            self.itemconfig(self.label_item, text=f"{plant_id}", state="normal")
         except Exception:
             pass
         
@@ -3221,7 +3281,7 @@ class TileCanvas(tk.Canvas):
             self.itemconfig("bang_badge", state="hidden")
             try:
                 pid = getattr(self.plant, "id", "")
-                self.itemconfig(self.label_item, text=f"#{pid}")
+                self.itemconfig(self.label_item, text=f"{pid}")
             except Exception:
                 pass
             self._sync_label_visibility()
@@ -3240,9 +3300,43 @@ class TileCanvas(tk.Canvas):
         except Exception:
             is_emasculated = False
         self._place_badges(is_emasculated)
+        self.update_note_badge()
 
     _BADGE_LEFT = 1      # x of the first badge (the plot's very top-left)
     _BADGE_GAP = 2
+
+    def update_note_badge(self):
+        """The ✎ of »The Magnificent Seven« and »True Breeders«: shown while
+        a notebook entry waits for this plant."""
+        show = False
+        try:
+            if (self.plant is not None and getattr(self.app, "_active_mission", None)
+                    in ("mission_seven", "mission_pure_line")):
+                import missions as _ms
+                show = _ms.note_needs_mark(self.app, self.plant)
+        except Exception:
+            show = False
+        try:
+            # (compared with what the canvas shows: elsewhere the whole
+            # badge group is hidden now and then, e.g. in Fast Forward)
+            cur = self.itemcget("note_badge", "state") != "hidden"
+            if show != cur:
+                self._note_shown = show
+                self.itemconfig("note_badge", state="normal" if show else "hidden")
+                e_shown = self.itemcget("e_badge", "state") != "hidden"
+                self._place_badges(e_shown)
+        except Exception:
+            pass
+
+    def _note_badge_click(self):
+        """The ✎ clicked: this plant selected, its Inspect window open."""
+        try:
+            app = self.app
+            idx = app.tiles.index(self)
+            app.root.after(30, lambda: (app._apply_drag_selection({idx}),
+                                        app._on_inspect_unified()))
+        except Exception:
+            pass
 
     def _place_badges(self, e_shown):
         """E (emasculated) in the very top-left corner of the plot and P
@@ -3252,9 +3346,12 @@ class TileCanvas(tk.Canvas):
             s = getattr(self, "badge_size", 18)
             e_x = self._BADGE_LEFT
             p_x = self._BADGE_LEFT + ((s + self._BADGE_GAP) if e_shown else 0)
+            p_shown = self.itemcget("p_badge", "state") != "hidden"
+            n_x = p_x + ((s + self._BADGE_GAP) if p_shown else 0)     # ✎ after E and P
             for tag, attr, x in (("e_badge", "_e_badge_x", e_x),
                                  ("p_badge", "_p_badge_x", p_x),
-                                 ("bang_badge", "_bang_badge_x", p_x)):
+                                 ("bang_badge", "_bang_badge_x", p_x),
+                                 ("note_badge", "_note_badge_x", n_x)):
                 cur = getattr(self, attr, x)
                 if cur != x:
                     self.move(tag, x - cur, 0)

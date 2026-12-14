@@ -145,40 +145,72 @@ class _FlatButton(tk.Label):
 
 
 # The parts of the pea flower named on the emasculation picture:
-# (name, point it names, where the name sits), in the picture's own pixels.
+# (name, sex sign, point it names, where the name sits), in the picture's own
+# pixels. A pea flower is both: the pistil (stigma and ovary, which grows
+# into the pod) is its female part, the stamens (anthers on their
+# filaments) its male part.
 FLOWER_PART_LABELS = [
-    ("Stigma",     (479, 329), (600, 245)),
-    ("Anthers",    (510, 462), (630, 560)),
-    ("Filaments",  (377, 452), (250, 575)),
+    ("Stigma",                  "\u2640", (479, 329), (600, 245)),
+    ("Ovary\ngrows into the pod", "\u2640", (430, 338), (205, 150)),
+    ("Anthers",                 "\u2642", (510, 462), (630, 560)),
+    ("Filaments",               "\u2642", (377, 452), (250, 575)),
 ]
+FEMALE_INK, MALE_INK = "#b0306a", "#2f5d9a"
 FLOWER_PETALS_NOTE = ("Petals: standard (top), two wings (sides) and the keel, "
                       "which encloses the anthers and the stigma.")
+FLOWER_SEXES_NOTE = ("The pea flower is both female and male: \u2640 the pistil (stigma and "
+                     "ovary) and \u2642 the stamens (anthers on their filaments).")
 
 
-def draw_flower_labels(canvas, scale, width, height, tag="part_label"):
+def draw_flower_labels(canvas, scale, width, height, tag="part_label", names=None):
     """Names the main parts of the flower on the canvas: a thin leader
-    line from each name to its part. Returns {name: [canvas items]}."""
+    line from each name to its part, with the sign of its sex (\u2640 / \u2642).
+    names: only these parts. Returns {name: [canvas items]}."""
     out = {}
     pad = 6
-    for name, (px, py), (lx, ly) in FLOWER_PART_LABELS:
+    for name, sign, (px, py), (lx, ly) in FLOWER_PART_LABELS:
+        head, _, sub = name.partition("\n")
+        if names is not None and head not in names:
+            continue
+        ink = FEMALE_INK if sign == "\u2640" else MALE_INK
         x0, y0 = px * scale, py * scale
-        x1 = min(max(lx * scale, 40), width - 40)
-        y1 = min(max(ly * scale, 14), height - 14)
-        items = []
-        items.append(canvas.create_line(x1, y1, x0, y0, fill="#ffffff", width=3, tags=tag))
-        items.append(canvas.create_line(x1, y1, x0, y0, fill=INK, width=1, tags=tag))
-        items.append(canvas.create_oval(x0 - 3, y0 - 3, x0 + 3, y0 + 3, fill="#ffffff",
-                                        outline=INK, tags=tag))
-        t = canvas.create_text(x1, y1, text=name, fill=INK,
-                               font=("Segoe UI", 11, "bold"), tags=tag)
-        bx = canvas.bbox(t)
-        if bx:
-            r = canvas.create_rectangle(bx[0] - pad, bx[1] - 2, bx[2] + pad, bx[3] + 2,
-                                        fill=BG, outline=MUTED, tags=tag)
-            canvas.tag_raise(t, r)
-            items.append(r)
-        items.append(t)
-        out[name] = items
+        # the sign (in its colour) and the name side by side, a small line under them
+        sg = canvas.create_text(0, 0, text=sign, fill=ink, anchor="w",
+                                font=("Segoe UI", 13, "bold"), tags=tag)
+        nm = canvas.create_text(0, 0, text=head, fill=INK, anchor="w",
+                                font=("Segoe UI", 11, "bold"), tags=tag)
+        sb = (canvas.create_text(0, 0, text=sub, fill=MUTED, anchor="n",
+                                 font=("Segoe UI", 9), tags=tag) if sub else None)
+        b1, b2 = canvas.bbox(sg), canvas.bbox(nm)
+        w1, w2 = b1[2] - b1[0], b2[2] - b2[0]
+        tw = w1 + 3 + w2
+        if sb is not None:
+            bs = canvas.bbox(sb)
+            tw = max(tw, bs[2] - bs[0])
+        half = tw / 2 + pad + 3
+        x1 = min(max(lx * scale, half), width - half)        # the whole box on the canvas
+        y1 = min(max(ly * scale, 16), height - 16)
+        hy = y1 - (7 if sb is not None else 0)
+        left = x1 - (w1 + 3 + w2) / 2
+        canvas.coords(sg, left, hy)
+        canvas.coords(nm, left + w1 + 3, hy)
+        if sb is not None:
+            canvas.coords(sb, x1, hy + 9)
+        parts = [i for i in (sg, nm, sb) if i is not None]
+        bbs = [canvas.bbox(i) for i in parts]
+        bx = (min(b[0] for b in bbs), min(b[1] for b in bbs),
+              max(b[2] for b in bbs), max(b[3] for b in bbs))
+        r = canvas.create_rectangle(bx[0] - pad, bx[1] - 2, bx[2] + pad, bx[3] + 2,
+                                    fill=BG, outline=ink, tags=tag)
+        l1 = canvas.create_line(x1, y1, x0, y0, fill="#ffffff", width=3, tags=tag)
+        l2 = canvas.create_line(x1, y1, x0, y0, fill=INK, width=1, tags=tag)
+        dot = canvas.create_oval(x0 - 3, y0 - 3, x0 + 3, y0 + 3, fill="#ffffff",
+                                 outline=INK, tags=tag)
+        for it in (l1, l2):
+            canvas.tag_lower(it, r)
+        for it in parts:
+            canvas.tag_raise(it, r)
+        out[head] = [l1, l2, dot, r] + parts
     return out
 
 
@@ -395,7 +427,10 @@ class EmasculationDialog(tk.Toplevel):
         _set_cursor(self, "crosshair")
         
         if getattr(self, "_show_parts", True):
-            tk.Label(self, text=FLOWER_PETALS_NOTE, font=("Segoe UI", 10, "italic"),
+            tk.Label(self, text=FLOWER_SEXES_NOTE, font=("Segoe UI", 11, "bold"),
+                     bg=BG, fg=INK, wraplength=max(260, self.canvas_width),
+                     justify="center").pack(padx=20, pady=(0, 2))
+            tk.Label(self, text=FLOWER_PETALS_NOTE, font=("Segoe UI", 12, "italic"),
                      bg=BG, fg=MUTED, wraplength=max(260, self.canvas_width),
                      justify="center").pack(padx=20, pady=(0, 2))
 

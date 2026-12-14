@@ -35,6 +35,7 @@ BIRDS_MIN_SECS = 60.0
 CHECK_MS = 4000                 # how often a visit is considered
 VISIT_CHANCE = 0.06             # per check: about one visit every minute or so
 STAY_S = (25, 60)               # how long a visit lasts (real seconds)
+TARGET_STAY_S = (8, 16)         # a visit for a sown pea: soon off to it
 STEP_MS = 40                    # animation step while moving (~25 fps)
 
 # ---------------------------------------------------------------------------
@@ -104,8 +105,13 @@ def _wing(d, P, sh, ang, length, width, col, edge, K):
                fill=edge, width=max(1, K // 2))
 
 
-def _draw_pose(pose, pal, K=4):
-    """The bird in `pose`, facing right: RGBA, BOX_W x BOX_H at K x."""
+PEA_COLOURS = {"yellow": ((226, 190, 64, 255), (150, 118, 30, 255)),
+               "green": ((128, 160, 70, 255), (74, 100, 38, 255))}
+
+
+def _draw_pose(pose, pal, K=4, pea=None):
+    """The bird in `pose`, facing right: RGBA, BOX_W x BOX_H at K x.
+    pea: "yellow" / "green" — a pea held in the beak."""
     im = Image.new("RGBA", (BOX_W * K, BOX_H * K), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
 
@@ -205,6 +211,12 @@ def _draw_pose(pose, pal, K=4):
     tip = (bx + math.cos(ba) * L, by + math.sin(ba) * L)
     nx, ny = -math.sin(ba), math.cos(ba)
     d.polygon(P([(bx - nx * 1.9, by - ny * 1.9), tip, (bx + nx * 1.7, by + ny * 1.7)]), fill=pal["beak"])
+    if pea in PEA_COLOURS:                  # held between the mandibles
+        fill, edge = PEA_COLOURS[pea]
+        px_, py_ = bx + math.cos(ba) * L * 0.62, by + math.sin(ba) * L * 0.62
+        r_ = 2.3
+        d.ellipse(P([(px_ - r_, py_ - r_), (px_ + r_, py_ + r_)]), fill=fill, outline=edge,
+                  width=max(1, K // 2))
     # eye
     ex = hc[0] + 1.4
     ey = hc[1] - 0.9
@@ -244,6 +256,12 @@ def pose_images(species, scale):
         im = big.resize((w, h), Image.LANCZOS)
         out[(pose, 1)] = im
         out[(pose, -1)] = im.transpose(Image.FLIP_LEFT_RIGHT)
+    # with a pea in the beak: only the poses of standing up and flying away
+    for pea in PEA_COLOURS:
+        for pose in ("stand", "crouch", "glide", "flap_up", "flap_down"):
+            im = _draw_pose(pose, pal, pea=pea).resize((w, h), Image.LANCZOS)
+            out[(pose, 1, pea)] = im
+            out[(pose, -1, pea)] = im.transpose(Image.FLIP_LEFT_RIGHT)
     return out
 
 
@@ -251,10 +269,16 @@ def pose_images(species, scale):
 # One bird's visit
 # ---------------------------------------------------------------------------
 class Bird:
-    def __init__(self, mgr, species="crow"):
+    def __init__(self, mgr, species="crow", target=None, stay=None):
+        """target: {"tile", "pea", "on_take", "on_safe"} — a plot with a sown
+        pea the crow goes for at the end of its visit (see
+        BirdManager.visit)."""
         self.mgr = mgr
         self.species = species
         self.alive = True
+        self.target = target
+        self.carrying = None            # "yellow" / "green": a pea in its beak
+        self._seen = set()              # plants it has visited (counted once a visit)
         self.items = {}                 # tile -> canvas item (drawn on every plot it overlaps)
         self.facing = 1
         self.pose = "flap_up"
@@ -267,7 +291,9 @@ class Bird:
         self.ts = max(r[3] for r in self.rects)
         self.photos = mgr.photos(species, self.ts)
         self.pw, self.ph = self.photos[("stand", 1)].width(), self.photos[("stand", 1)].height()
-        self.until = mgr.now() + random.uniform(*STAY_S)
+        self.until = mgr.now() + (random.uniform(*stay) if stay else
+                                  random.uniform(*TARGET_STAY_S) if target
+                                  else random.uniform(*STAY_S))
         self._fly_in()
 
     # -- where things are
@@ -302,7 +328,11 @@ class Bird:
     def _draw(self):
         if not self.alive:
             return
-        img = self.photos[(self.pose, self.facing)]
+        img = None
+        if self.carrying:
+            img = self.photos.get((self.pose, self.facing, self.carrying))
+        if img is None:
+            img = self.photos[(self.pose, self.facing)]
         x0, x1 = self.X - self.pw / 2, self.X + self.pw / 2
         y0, y1 = self.Y - self.ph * FEET_Y / BOX_H, self.Y + self.ph * (BOX_H - FEET_Y) / BOX_H
         keep = set()
@@ -403,7 +433,13 @@ class Bird:
     def _fly_in(self):
         """From outside the garden, down onto a plot."""
         bx0, by0, bx1, by1 = self._bounds()
-        land = self._ground_spot()
+        land = None
+        r = self._target_rect() if self.target else None
+        if r is not None:                       # a crow after a sown pea lands near it
+            land = self._ground_spot(near=(r[1] + r[3] / 2, r[2] + r[4] / 2),
+                                     reach=self.ts * 1.6)
+        if land is None:
+            land = self._ground_spot()
         if land is None:
             self.remove()
             return
@@ -429,8 +465,25 @@ class Bird:
         self._move(land[0], land[1], dur, poses, arc=self.ts * 0.12,
                    then=lambda: self._settle(), ease="out")
 
+    def _note_visit(self):
+        """Count a visit to the plant of the plot it stands on (once per
+        visit and plant): the Wildlife table of the Inspect window."""
+        try:
+            for t, x, y, w, h in self.rects:
+                if x <= self.X < x + w and y <= self.Y < y + h:
+                    p = getattr(t, "plant", None)
+                    if p is not None and id(p) not in self._seen:
+                        self._seen.add(id(p))
+                        rec = getattr(self.mgr.app, "_record_wildlife_visit", None)
+                        if rec is not None:
+                            rec(p, "crow", self.species)
+                    return
+        except Exception:
+            log.debug("bird visit", exc_info=True)
+
     def _settle(self):
         self.pose = "stand"
+        self._note_visit()
         self._draw()
         self._later(random.randint(300, 700), self._next)
 
@@ -439,6 +492,9 @@ class Bird:
         if not self._ok():
             return
         if self.mgr.now() > self.until:
+            if self.target and not self.carrying:
+                self._go_for_pea()
+                return
             self._take_off()
             return
         r = random.random()
@@ -473,6 +529,7 @@ class Bird:
 
     def _landed_hop(self, n_left):
         self.pose = "stand"
+        self._note_visit()
         self._draw()
         self._later(random.randint(120, 260), lambda: self._hops(n_left))
 
@@ -506,6 +563,82 @@ class Bird:
             self._draw()
             self._later(random.randint(600, 1400), self._next)
         self._later(random.randint(500, 1100), back)
+
+    def _target_rect(self):
+        t = (self.target or {}).get("tile")
+        for r in self.rects:
+            if r[0] is t:
+                return r
+        return None
+
+    def _go_for_pea(self):
+        """To the plot with the sown pea: a hop when it is close, a short
+        flight when not; there it pecks, and flies off with the pea."""
+        r = self._target_rect()
+        if r is None:
+            self._miss("gone")
+            return
+        t, rx, ry, rw, rh = r
+        x = rx + rw * random.uniform(0.40, 0.60)
+        y = ry + rh * random.uniform(0.62, 0.74)
+        dist = math.hypot(x - self.X, y - self.Y)
+        self.pose = "crouch"
+        self._draw()
+
+        def go():
+            if not self._ok():
+                return
+            if dist < self.ts * 0.8:
+                self._move(x, y, random.randint(280, 380),
+                           lambda tt: "hop" if tt < 0.92 else "crouch",
+                           arc=self.ts * 0.09, then=lambda: self._dig(3))
+            else:
+                dur = max(700, dist / 0.30)
+                self._move(x, y, dur,
+                           lambda tt: ("land" if tt > 0.85 else
+                                       ("flap_down" if int(tt * dur / FLAP_MS) % 2 == 0
+                                        else "flap_up")),
+                           arc=self.ts * 0.25, then=lambda: self._dig(3), ease="out")
+        self._later(120, go)
+
+    def _dig(self, n):
+        """Pecking at the soil where the pea lies; the last peck takes it."""
+        if not self._ok():
+            return
+        self._note_visit()
+        if n <= 0:
+            self.carrying = (self.target or {}).get("pea") or "yellow"
+            self.pose = "stand"
+            self._draw()
+            fn = (self.target or {}).get("on_take")
+            self.target = None
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    log.debug("crow took a pea", exc_info=True)
+            self._later(random.randint(350, 600), self._take_off)
+            return
+        self.pose = "peck"
+        self._draw()
+
+        def up():
+            if not self._ok():
+                return
+            self.pose = "crouch"
+            self._draw()
+            self._later(random.randint(180, 320), lambda: self._dig(n - 1))
+        self._later(random.randint(260, 420), up)
+
+    def _miss(self, reason="gone"):
+        """It did not get the pea (scared off, or gone): the seed is safe
+        for now. reason: "scared" (clicked away) or "gone"."""
+        tg, self.target = self.target, None
+        if tg and callable(tg.get("on_safe")):
+            try:
+                tg["on_safe"](reason)
+            except Exception:
+                log.debug("crow missed", exc_info=True)
 
     def _take_off(self):
         self.pose = "crouch"
@@ -545,6 +678,8 @@ class Bird:
         if not self.alive or getattr(self, "_scared", False):
             return
         self._scared = True
+        if self.target and not self.carrying:
+            self._miss("scared")        # (scared off in time: the pea stays)
         try:
             if self._job is not None:
                 self.mgr.root.after_cancel(self._job)
@@ -568,6 +703,8 @@ class Bird:
                    then=self.remove, ease=False)
 
     def remove(self):
+        if self.target and not self.carrying:
+            self._miss()                # (rain, a faster speed ...: not this time)
         self.alive = False
         try:
             if self._job is not None:
@@ -621,6 +758,8 @@ class BirdManager:
             self.birds.remove(bird)
         except ValueError:
             pass
+        if not self.birds:
+            self._forced = False        # (a scripted visit is over)
 
     def photos(self, species, ts):
         key = (species, int(ts))
@@ -645,10 +784,36 @@ class BirdManager:
             pass
         return out
 
+    def scripted_visit(self, target, stay=None):
+        """A crow the tutorial sends (target: see Bird): it comes whatever
+        the speed, weather or settings, and stays until its errand is done."""
+        if not _PIL:
+            return None
+        for other in list(self.birds):          # (one crow at a time: the others fly off)
+            if not getattr(other, "target", None):
+                try:
+                    other.shoo()
+                except Exception:
+                    other.remove()
+        self._forced = True
+        b = Bird(self, "crow", target=target, stay=stay)
+        if b.alive:
+            self.birds.append(b)
+        else:
+            self._forced = False
+            if target and callable(target.get("on_safe")):
+                try:
+                    target["on_safe"]("gone")
+                except Exception:
+                    pass
+        return b
+
     def allowed(self):
         """Birds come only when they can be watched: slow game speed,
         daylight, no rain, not in Fast Forward, the wildlife switched on."""
         app = self.app
+        if getattr(self, "_forced", False) and _PIL:
+            return True
         if not (self.enabled and _PIL):
             return False
         try:
@@ -674,7 +839,8 @@ class BirdManager:
 
     def _check(self):
         try:
-            if (self.allowed() and getattr(self.app, "running", False) and not self.birds
+            if (not getattr(self, "_forced", False)
+                    and self.allowed() and getattr(self.app, "running", False) and not self.birds
                     and random.random() < VISIT_CHANCE):
                 self.visit()
         except Exception:
@@ -697,9 +863,23 @@ class BirdManager:
                 return True
         return False
 
-    def visit(self, species="crow"):
-        """A bird comes now (also for testing)."""
-        b = Bird(self, species)
+    def visit(self, species="crow", target=None):
+        """A bird comes now (also for testing). target: see Bird."""
+        b = Bird(self, species, target=target)
         if b.alive:
             self.birds.append(b)
+        elif target and callable(target.get("on_safe")):
+            try:
+                target["on_safe"]("gone")
+            except Exception:
+                pass
         return b
+
+    def can_show(self, tile):
+        """True if a crow can be watched going for a pea on `tile` now:
+        birds allowed, none about yet, the clock running, the plot on screen."""
+        try:
+            return (self.allowed() and getattr(self.app, "running", False) and not self.birds
+                    and tile.winfo_ismapped())
+        except Exception:
+            return False

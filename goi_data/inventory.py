@@ -443,7 +443,7 @@ class PollenChooserPopup(Toplevel):
                 for pkt in list(packets):
                     inv.remove(pkt)
                 if hasattr(self.app, "_toast"):
-                    self.app._toast(f"Brush cleaned (pollen of plant #{sid}).")
+                    self.app._toast(f"Brush cleaned (pollen of plant {sid}).")
             except Exception:
                 pass
             self._render()
@@ -491,11 +491,11 @@ class PollenChooserPopup(Toplevel):
         _mix = getattr(packets[0], "mix", None) if packets else None
         if _mix and len(_mix) > 1:
             # the brush also touched other plants' anthers: a mix
-            _txt = "Pollen of " + ", ".join(f"#{m.get('source_id')}" for m in _mix)
+            _txt = "Pollen of " + ", ".join(f"plant {m.get('source_id')}" for m in _mix)
         else:
-            _txt = f"Plant #{source_id}" + (f", flower {_fl}" if _fl else "")
+            _txt = f"Plant {source_id}" + (f", flower {_fl}" if _fl else "")
         tk.Label(card, text=_txt, wraplength=200, justify="left",
-                 font=("Segoe UI", 10)).pack(anchor="w")
+                 font=("Segoe UI", 11)).pack(anchor="w")
 
         # ── Icon row: flower icon + anther icon ──────────────────────────────
         icon_row = tk.Frame(card)
@@ -649,7 +649,7 @@ class PollenChooserPopup(Toplevel):
         stale_tag = "pollen dried out" if viable_count == 0 and packets else "fresh pollen (today)"
         tk.Label(info_row,
                  text=stale_tag,
-                 font=("Segoe UI", 9),
+                 font=("Segoe UI", 11),
                  fg=("#b45309" if viable_count == 0 else "#444444")).pack(side="left")
 
     # ── Pagination ────────────────────────────────────────────────────────────

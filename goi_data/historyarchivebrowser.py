@@ -669,7 +669,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                     law3_trait_pair = (trait_label1, trait_label2)
 
                 try:
-                    cross_label = f"selfed F1 plant #{mid}" if str(mid) == str(fid) else f"F1 cross #{mid}×{fid}"
+                    cross_label = f"selfed F1 plant {mid}" if str(mid) == str(fid) else f"F1 cross {mid} × {fid}"
                 except Exception:
                     cross_label = "F1 cross #?"
 
@@ -691,7 +691,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             new.append("law1")
             if toast and hasattr(app, "_toast"):
                 try:
-                    app._toast(f"Law 1 (Dominance) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 1 (Dominance) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -701,7 +701,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             new.append("law2")
             if toast and hasattr(app, "_toast"):
                 try:
-                    app._toast(f"Law 2 (Segregation) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 2 (Segregation) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -711,7 +711,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             new.append("law3")
             if toast and hasattr(app, "_toast"):
                 try:
-                    app._toast(f"Law 3 (Independent Assortment) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 3 (Independent Assortment) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -1406,7 +1406,7 @@ class HistoryArchiveBrowser(tk.Toplevel):
         snap = self._get_snap(pid)
         if not snap:
             try:
-                messagebox.showerror("Export traits", f"No archive snapshot found for plant #{pid}.")
+                messagebox.showerror("Export traits", f"No archive snapshot found for plant {pid}.")
             except Exception:
                 pass
             return
@@ -2404,7 +2404,7 @@ class HistoryArchiveBrowser(tk.Toplevel):
                     try:
                         if str(mid) == str(fid):
                             parent_label = f"{mid}"          # selfing case
-                            cross_label  = f"selfed F1 plant #{parent_label}"
+                            cross_label  = f"selfed F1 plant {parent_label}"
                         else:
                             parent_label = f"{mid}×{fid}"    # sib-mating case
                             cross_label  = f"F1 cross #{parent_label}"
@@ -2631,9 +2631,9 @@ class HistoryArchiveBrowser(tk.Toplevel):
                                 # parent_id may not exist (Law3 can be detected from AaBb×AaBb where mother != father)
                                 try:
                                     if str(mid) == str(fid):
-                                        cross_label = f"selfed F1 plant #{mid}"
+                                        cross_label = f"selfed F1 plant {mid}"
                                     else:
-                                        cross_label = f"F1 cross #{mid}×{fid}"
+                                        cross_label = f"F1 cross {mid} × {fid}"
                                 except Exception:
                                     cross_label = "F1 cross #?"
 
@@ -2656,7 +2656,7 @@ class HistoryArchiveBrowser(tk.Toplevel):
                 app.law1_ever_discovered = True
                 app.law1_first_plant = pid
                 try:
-                    app._toast(f"Law 1 (Dominance) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 1 (Dominance) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -2665,7 +2665,7 @@ class HistoryArchiveBrowser(tk.Toplevel):
                 app.law2_ever_discovered = True
                 app.law2_first_plant = pid
                 try:
-                    app._toast(f"Law 2 (Segregation) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 2 (Segregation) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -2674,7 +2674,7 @@ class HistoryArchiveBrowser(tk.Toplevel):
                 app.law3_ever_discovered = True
                 app.law3_first_plant = pid
                 try:
-                    app._toast(f"Law 3 (Independent Assortment) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 3 (Independent Assortment) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
         
@@ -3729,7 +3729,7 @@ class HistoryArchiveBrowser(tk.Toplevel):
                         text=f"({law2_trait})",
                         bg=self.PANEL,
                         fg=self.FG,
-                        font=("Segoe UI", 10),
+                        font=("Segoe UI", 11),
                         justify="center",
                         anchor="center",
                     ).pack(side="top", pady=(0, 4))
@@ -3759,7 +3759,7 @@ class HistoryArchiveBrowser(tk.Toplevel):
                         text=f"({law3_traits})",
                         bg=self.PANEL,
                         fg=self.FG,
-                        font=("Segoe UI", 10),
+                        font=("Segoe UI", 11),
                         justify="center",
                         anchor="center",
                     ).pack(side="top", pady=(0, 6))

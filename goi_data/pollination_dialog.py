@@ -258,6 +258,18 @@ class PollinationDialog(tk.Toplevel):
         
         # Create invisible stigma clickable area
         self._create_stigma_target()
+
+        # the tutorial: the female parts named (stigma and ovary, see the
+        # emasculation picture)
+        if self.highlight_stigma:
+            try:
+                from emasculation_dialog import draw_flower_labels
+                draw_flower_labels(self.canvas, self.scale_factor, self.canvas_width,
+                                   self.canvas_height, names=("Stigma", "Ovary"))
+                if self.cursor_icon:
+                    self.canvas.tag_raise(self.cursor_icon)
+            except Exception as e:
+                print(f"Could not draw the flower labels: {e}")
         if self.highlight_stigma:
             self._start_stigma_pulse()
         

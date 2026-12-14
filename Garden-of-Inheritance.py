@@ -412,6 +412,8 @@ class _LoadingCover:
         except Exception:
             logging.debug("Loading screen failed", exc_info=True)
             self.win = None
+        if self.win is None:
+            _show_root_after_loading(root)      # (no cover: the game shows as it is built)
 
     _orig_update = None
     _orig_update_idle = None
@@ -512,6 +514,7 @@ class _LoadingCover:
 
     def close(self):
         self._unhook_updates()
+        _show_root_after_loading(self.root)
         try:
             if self.win is not None and self._job is not None:
                 self.win.after_cancel(self._job)
@@ -524,6 +527,31 @@ class _LoadingCover:
         except Exception:
             pass
         self.win = None
+
+
+def _hide_root_while_loading(root):
+    """The main window stays invisible (fully transparent) while it is
+    built, until the loading screen closes: on Windows it showed itself for
+    a moment at its first, smaller size, with Mendel's old picture, before
+    the loading screen came over it. (Not on a Mac: there the loading
+    screen is a frame inside the main window itself.)"""
+    if sys.platform == "darwin":
+        return
+    try:
+        root.attributes("-alpha", 0.0)
+        root._goi_hidden = True
+        root.after(30000, lambda: _show_root_after_loading(root))   # (never left hidden)
+    except Exception:
+        pass
+
+
+def _show_root_after_loading(root):
+    try:
+        if getattr(root, "_goi_hidden", False):
+            root._goi_hidden = False
+            root.attributes("-alpha", 1.0)
+    except Exception:
+        pass
 
 
 def _print_loading_banner():
@@ -1900,6 +1928,35 @@ class FFDialog(simpledialog.Dialog):
         self._app = app
         super().__init__(parent, title)
 
+    def _clock_icon(self, px=30):
+        """A small brass clock with its hands, drawn (PhotoImage or None)."""
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            import math
+            k = 4
+            S = px * k
+            im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            c = S / 2
+            r = S * 0.46
+            d.ellipse([c - r, c - r, c + r, c + r], fill=(176, 128, 52, 255))       # brass rim
+            r2 = r * 0.80
+            d.ellipse([c - r2, c - r2, c + r2, c + r2], fill=(253, 248, 236, 255))  # face
+            for i in range(12):
+                a = i * math.pi / 6
+                r_in = r2 * (0.74 if i % 3 == 0 else 0.84)
+                d.line([(c + math.cos(a) * r_in, c + math.sin(a) * r_in),
+                        (c + math.cos(a) * r2 * 0.94, c + math.sin(a) * r2 * 0.94)],
+                       fill=(59, 42, 26, 255), width=int(S * (0.05 if i % 3 == 0 else 0.03)))
+            hw = int(S * 0.07)
+            d.line([(c, c), (c, c - r2 * 0.70)], fill=(59, 42, 26, 255), width=hw)       # minutes
+            d.line([(c, c), (c + r2 * 0.42, c + r2 * 0.22)], fill=(59, 42, 26, 255), width=hw)
+            d.ellipse([c - hw, c - hw, c + hw, c + hw], fill=(176, 128, 52, 255))
+            im = im.resize((px, px), Image.LANCZOS)
+            return ImageTk.PhotoImage(im, master=self)
+        except Exception:
+            return None
+
     def _keep_on_top(self):
         """The Fast Forward window is always the top layer — above the
         (always-on-top) inspection window and every other window."""
@@ -1978,16 +2035,15 @@ class FFDialog(simpledialog.Dialog):
         Returns:
             Widget to receive initial focus
         """
-        tk.Label(
-            master,
-            text="Days to fast forward",
-            font=("Segoe UI", 12)
-        ).grid(row=0, column=0, sticky="w", pady=4)
+        # the tutorial's first Fast Forward: Cyril's few days, no more
+        try:
+            _cap = int(getattr(getattr(self, "_app", None), "_ff_max_days", None) or 0)
+        except Exception:
+            _cap = 0
+        _top = _cap or 999
 
-        # Days to fast-forward — default 3, pre-selected so a click
-        # followed immediately by typing overwrites it outright, rather
-        # than needing a manual select-all or backspacing first before a
-        # new value can be typed in.
+        # Days to fast forward — default 3, pre-selected so a click
+        # followed immediately by typing overwrites it outright.
         # (the tutorial can suggest another number, e.g. the days until spring)
         _default_days = "3"
         try:
@@ -1997,8 +2053,88 @@ class FFDialog(simpledialog.Dialog):
         except Exception:
             _default_days = "3"
         self.days_var = tk.StringVar(value=_default_days)
-        self.entry = tk.Entry(master, textvariable=self.days_var, font=("Segoe UI", 12))
-        self.entry.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+
+        # ---- a clock, the question, and ▼ [n] ▲ days (as »Seeds per sowing«)
+        head = tk.Frame(master)
+        head.grid(row=0, column=0, sticky="w", pady=(2, 6))
+        self._clock_img = self._clock_icon(30)
+        if self._clock_img is not None:
+            tk.Label(head, image=self._clock_img, bd=0).pack(side="left", padx=(0, 10))
+        tk.Label(head, text="Days to fast forward", font=("Segoe UI", 13, "bold")
+                 ).pack(side="left")
+
+        row = tk.Frame(master)
+        row.grid(row=1, column=0, sticky="w", pady=(0, 6))
+        self._counter_row = row
+
+        def _n():
+            try:
+                return max(1, min(_top, int(self.days_var.get().strip())))
+            except Exception:
+                return 1
+
+        def _bump(d):
+            sv = getattr(self, "sunny_var", None)
+            if sv is not None and sv.get():
+                return                      # (»next fine morning« ticked: no days)
+            self.days_var.set(str(max(1, min(_top, _n() + d))))
+            try:
+                self.entry.icursor("end")
+                self.entry.selection_clear()
+            except Exception:
+                pass
+
+        job = {"id": None}
+
+        def _repeat(d, delay):
+            _bump(d)
+            job["id"] = row.after(delay, lambda: _repeat(d, 70))
+
+        def _stop(_e=None):
+            if job["id"] is not None:
+                try:
+                    row.after_cancel(job["id"])
+                except Exception:
+                    pass
+                job["id"] = None
+
+        self._arrow_lbls = []
+
+        def _arrow(sym, d):
+            a = tk.Label(row, text=sym, font=("Segoe UI", 12, "bold"), fg="#3b2a1a",
+                         width=3, cursor="hand2", bd=0, pady=3)
+            a.bind("<ButtonPress-1>", lambda e: _repeat(d, 400))
+            a.bind("<ButtonRelease-1>", _stop)
+            a.bind("<Leave>", lambda e: (_stop(), a.configure(bg="#e8e0cf")))
+            a.bind("<Enter>", lambda e: a.configure(bg="#ddd3be"))
+            self._arrow_lbls.append(a)
+            return a
+
+        _arrow("\u25bc", -1).pack(side="left")
+        self.entry = tk.Entry(row, textvariable=self.days_var, width=4, justify="center",
+                              font=("Segoe UI", 14, "bold"), bd=1, relief="solid")
+        if True:
+            # only whole numbers (and with Cyril's first Fast Forward, 1 to his limit)
+            def _ok(new, _c=_top):
+                return new == "" or (new.isdigit() and len(new) <= 3 and 1 <= int(new) <= _c)
+            try:
+                self.entry.configure(validate="key",
+                                     validatecommand=(master.register(_ok), "%P"))
+            except Exception:
+                pass
+        self.entry.pack(side="left", padx=4, ipady=2)
+        _arrow("\u25b2", 1).pack(side="left")
+        tk.Label(row, text="days", font=("Segoe UI", 12)).pack(side="left", padx=(10, 0))
+        self.entry.bind("<Up>", lambda e: (_bump(1), "break")[1])
+        self.entry.bind("<Down>", lambda e: (_bump(-1), "break")[1])
+
+        def _wheel(e):
+            _bump(1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else -1)
+            return "break"
+        for _w in [row, self.entry] + self._arrow_lbls:
+            _w.bind("<MouseWheel>", _wheel)
+            _w.bind("<Button-4>", _wheel)
+            _w.bind("<Button-5>", _wheel)
         self.entry.select_range(0, 'end')
         self.entry.icursor('end')
 
@@ -2010,14 +2146,23 @@ class FFDialog(simpledialog.Dialog):
         self.sunny_var = tk.BooleanVar(value=False)
 
         def _toggle_days():
+            off = bool(self.sunny_var.get())
             try:
-                self.entry.configure(state=("disabled" if self.sunny_var.get() else "normal"))
+                self.entry.configure(state=("disabled" if off else "normal"))
+                for a in getattr(self, "_arrow_lbls", []):
+                    a.configure(fg=("#b0a892" if off else "#3b2a1a"))
             except Exception:
                 pass
         self._fc_check = tk.Checkbutton(master, text="Skip to the next fine morning (sunny or a few clouds)", variable=self.sunny_var,
                        command=_toggle_days, font=("Segoe UI", 12),
                        highlightthickness=0, bd=0, cursor="hand2")
         self._fc_check.grid(row=4, column=0, sticky="w", pady=(2, 6))
+        if _cap:
+            # (could jump many days ahead: not with Cyril's first Fast Forward)
+            try:
+                self._fc_check.configure(state="disabled")
+            except Exception:
+                pass
 
         return self.entry  # Initial focus on day entry
 
@@ -2042,6 +2187,13 @@ class FFDialog(simpledialog.Dialog):
                 bg = self._app.INSPECTOR_BG
                 self._fc_sep.configure(bg="#c8c0ac")
                 self._fc_check.configure(bg=bg, activebackground=bg, selectcolor="#FFFDF6")
+            except Exception:
+                pass
+            # ...and the ▼ ▲ of the day counter their button colour
+            try:
+                for a in getattr(self, "_arrow_lbls", []):
+                    a.configure(bg="#e8e0cf")
+                self.entry.configure(bg="white", font=("Segoe UI", 14, "bold"))
             except Exception:
                 pass
             try:
@@ -2482,11 +2634,20 @@ class _PortraitLabel(tk.Label):
 
     _cache = {}            # str(photo) -> scaled PhotoImage
     _CACHE_MAX = 96
+    # A small picture painted into the bottom-right corner of every
+    # portrait (Weevil Patrol: the weevil jar), PIL RGBA, or None; and
+    # where it sits on the label (x0, y0, x1, y1), for clicks.
+    _overlay = None
+    _overlay_ver = 0
+    OVERLAY_MARGIN = 6
 
     def _scaled(self, img):
-        if not img or PORTRAIT_SCALE >= 0.999:
+        self._src_img = img
+        ov = _PortraitLabel._overlay
+        if not img or (PORTRAIT_SCALE >= 0.999 and ov is None):
             return img
-        key = (str(img), round(PORTRAIT_SCALE, 3))
+        key = (str(img), round(PORTRAIT_SCALE, 3),
+               _PortraitLabel._overlay_ver if ov is not None else 0)
         hit = _PortraitLabel._cache.get(key)
         if hit is not None:
             return hit
@@ -2495,13 +2656,45 @@ class _PortraitLabel(tk.Label):
             pil = _ITk.getimage(img)
             w = max(1, int(round(pil.width * PORTRAIT_SCALE)))
             h = max(1, int(round(pil.height * PORTRAIT_SCALE)))
-            out = _ITk.PhotoImage(pil.resize((w, h), _Im.LANCZOS), master=self)
+            pil = pil.resize((w, h), _Im.LANCZOS) if (w, h) != pil.size else pil.copy()
+            if ov is not None:
+                pil = pil.convert("RGBA")
+                m = self.OVERLAY_MARGIN
+                pil.alpha_composite(ov, (max(0, w - ov.width - m), max(0, h - ov.height - m)))
+            out = _ITk.PhotoImage(pil, master=self)
         except Exception:
             return img
         if len(_PortraitLabel._cache) >= _PortraitLabel._CACHE_MAX:
             _PortraitLabel._cache.pop(next(iter(_PortraitLabel._cache)))
         _PortraitLabel._cache[key] = out
         return out
+
+    def overlay_hit(self, x, y):
+        """True if (x, y) on the label is on the corner picture."""
+        ov = _PortraitLabel._overlay
+        if ov is None:
+            return False
+        try:
+            from PIL import ImageTk as _ITk
+            pil = _ITk.getimage(self.cget("image") and self._shown_img())
+            iw, ih = pil.size
+        except Exception:
+            iw, ih = self.winfo_width(), self.winfo_height()
+        ox = (self.winfo_width() - iw) / 2
+        oy = (self.winfo_height() - ih) / 2
+        m = self.OVERLAY_MARGIN
+        x0, y0 = ox + iw - ov.width - m, oy + ih - ov.height - m
+        return x0 - 3 <= x <= x0 + ov.width + 3 and y0 - 3 <= y <= y0 + ov.height + 3
+
+    def _shown_img(self):
+        src = getattr(self, "_src_img", None)
+        return self._scaled(src) if src is not None else None
+
+    def refresh_overlay(self):
+        """The current picture again, with (or without) the corner picture."""
+        src = getattr(self, "_src_img", None)
+        if src is not None:
+            self.configure(image=src)
 
     def configure(self, cnf=None, **kw):
         if isinstance(cnf, dict) and "image" in cnf:
@@ -2757,6 +2950,18 @@ class _FlatIconButton(tk.Label):
             self._base_fg = kwargs["fg"]
         if kwargs:
             tk.Label.configure(self, **kwargs)
+        # a drawn icon (see GardenApp._time_icon) follows the text colour:
+        # dark, grey when disabled, white on the green of a running Fast Forward
+        fn = getattr(self, "_icon_fn", None)
+        if fn is not None:
+            try:
+                col = self._base_fg if self._enabled else self._disabled_fg
+                img = fn(col)
+                if img is not None and img is not getattr(self, "image", None):
+                    self.image = img
+                    tk.Label.configure(self, image=img)
+            except Exception:
+                pass
 
     config = configure
 
@@ -2843,7 +3048,7 @@ def _bind_click(widget, fn):
 
 
 def _make_flat_button_raw(parent, text, command, bg="#7A9A3C", fg="white",
-                           hover_bg=None, font=("Segoe UI", 9, "bold"), width=None,
+                           hover_bg=None, font=("Segoe UI", 11, "bold"), width=None,
                            state="normal"):
     """
     A tk.Label styled and wired to behave like a button, used instead of
@@ -3255,7 +3460,7 @@ class GardenApp(InspectorMixin):
             self._pw_quiet = False
 
     def _make_flat_button(self, parent, text, command, bg="#7A9A3C", fg="white",
-                           hover_bg=None, font=("Segoe UI", 9, "bold"), state="normal"):
+                           hover_bg=None, font=("Segoe UI", 11, "bold"), state="normal"):
         """
         GardenApp-side convenience wrapper — see the module-level
         _make_flat_button_raw for why this exists instead of tk.Button
@@ -3297,11 +3502,16 @@ class GardenApp(InspectorMixin):
                 beetle_img = frame.zoom(2, 2) if frame is not None else None
         except Exception:
             beetle_img = None
+        self._note_species_found("bruchus", getattr(c, "variant", None))
         try:
             c.destroy()
         except Exception:
             pass
         self._bruchus_caught = int(getattr(self, "_bruchus_caught", 0) or 0) + 1   # (the tutorial asks)
+        try:
+            self._refresh_jar_chip()
+        except Exception:
+            pass
         # the jar's notebook: when and where each one was caught
         try:
             log_ = getattr(self, "_bruchus_log", None)
@@ -3383,7 +3593,7 @@ class GardenApp(InspectorMixin):
         for i, e in enumerate(log_, 1):
             when = e.get("when") or "?"
             pl = e.get("plant")
-            line = f"{i}.  {when}" + (f"  \u2014  on plant #{pl}" if pl is not None else "")
+            line = f"{i}.  {when}" + (f"  \u2014  on plant {pl}" if pl is not None else "")
             if e.get("mission"):
                 line += "  (mission)"
             box.insert("end", line + "\n")
@@ -3424,6 +3634,7 @@ class GardenApp(InspectorMixin):
         INK = "#3b2a1a"
         MUT = "#6b5a44"
         win = tk.Toplevel(self.root)
+        self._bruchus_popup_win = win       # (the tutorial waits until it is closed)
         self._hide_until_placed(win)
         win.withdraw()
         win.title("Good catch!")
@@ -3605,7 +3816,8 @@ class GardenApp(InspectorMixin):
         ("mission_just_in_time", "Just in Time",
          "Mission (easy): emasculated three flowers while they were still buds."),
         ("mission_weevils", "Weevil Patrol",
-         "Mission (easy): caught five pea weevils in a garden in full bloom."),
+         "Mission (easy): caught ten pea weevils in a garden in full bloom, and removed "
+         "a flower one of them had spoiled."),
         ("mission_contrast", "Contrasting Characters",
          "Mission (easy): crossed the two forms of one trait."),
         ("mission_self_generations", "Four Generations",
@@ -3777,6 +3989,9 @@ class GardenApp(InspectorMixin):
             "honey bee", "honeybee", "western honey bee", "european honey bee",
             "apis mellifera", "honigbiene", "westliche honigbiene",
             "vcela medonosna", "vcela"]),
+        "crow": ("Carrion crow", "Corvus corone", "Corvus", [
+            "carrion crow", "crow", "corvus corone", "rabenkrahe", "aaskrahe", "krahe",
+            "vrana cerna", "vrana"]),
         "peaweevil": ("Pea weevil", "Bruchus pisi", "Bruchus", [
             "pea weevil", "pea beetle", "pea seed beetle", "bruchus pisi",
             "erbsenkafer", "erbsenkaefer", "zrnokaz hrachovy", "zrnokaz"]),
@@ -3827,6 +4042,96 @@ class GardenApp(InspectorMixin):
         except Exception:
             pass
         return data
+
+    # --- The Wildlife collection: a species is listed in the inspection
+    # window's Wildlife table once the player has found it (clicked it in
+    # the garden, caught a weevil, scared off a crow). Kept for the player
+    # (like the identified species), not per garden.
+    def _species_found_file(self):
+        return os.path.join(_PG_BASE_DIR, "data", "species_found.json")
+
+    def _load_species_found(self):
+        found = getattr(self, "_species_found_cache", None)
+        if found is None:
+            found = set()
+            try:
+                with open(self._species_found_file(), "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    found = {str(x) for x in data}
+            except Exception:
+                pass
+            # species already named by the player count as found
+            try:
+                found |= set(self._load_species_ids())
+            except Exception:
+                pass
+            self._species_found_cache = found
+        return found
+
+    def _wildlife_key(self, kind, variant, sp=None):
+        """The key of a visitor in the collection: its species, or (a
+        butterfly picture of no known species) its picture."""
+        if kind == "crow":
+            return "crow"
+        if sp is None and variant is not None:
+            try:
+                sp = self._species_for_variant(kind, variant)
+            except Exception:
+                sp = None
+        return sp or f"{kind}:{getattr(variant, 'label', '')}"
+
+    _FOUND_WORDS = {"butterfly": "a butterfly", "bee": "a bee", "bruchus": "a beetle",
+                    "crow": "a bird"}
+
+    def _note_species_found(self, kind, variant=None):
+        """A visitor was clicked (caught, scared off): a species not yet in
+        the Wildlife table goes in, with a short note in the status bar."""
+        try:
+            key = self._wildlife_key(kind, variant)
+            found = self._load_species_found()
+            if key in found:
+                return False
+            found.add(key)
+            try:
+                os.makedirs(os.path.dirname(self._species_found_file()), exist_ok=True)
+                with open(self._species_found_file(), "w", encoding="utf-8") as f:
+                    json.dump(sorted(found), f, indent=2, ensure_ascii=False)
+            except Exception:
+                pass
+            # (the tutorial's status bar belongs to Abbot Cyril)
+            if getattr(self, "_tutorial_dialogue", None) is None:
+                what = self._FOUND_WORDS.get(kind, "a visitor")
+                self._toast(f"New species found: {what}! It has been added to the Wildlife "
+                            f"table (Inspect \u203a Wildlife), where you can name it.",
+                            duration=6000, level="info")
+            # an open inspection window shows it at once
+            try:
+                wl, plant, BG = getattr(self, "_wildlife_panel", (None, None, None))
+                if wl is not None and wl.winfo_exists():
+                    for c in wl.winfo_children():
+                        c.destroy()
+                    self._build_wildlife_table(wl, plant, BG).pack(anchor="w", padx=16,
+                                                                   pady=(0, 8))
+            except Exception:
+                pass
+            return True
+        except Exception:
+            logging.debug("species found", exc_info=True)
+            return False
+
+    def _spot_wildlife(self, index, event):
+        """A click on a butterfly or a bee in the garden: noted (see
+        _note_species_found). The click goes on as usual."""
+        wl = getattr(self, "wildlife", None)
+        if wl is None:
+            return
+        try:
+            c = wl.creature_at(self.tiles[index], int(event.x), int(event.y))
+        except Exception:
+            c = None
+        if c is not None and c.type_name in ("butterfly", "bee"):
+            self._note_species_found(c.type_name, c.variant)
 
     def _species_for_variant(self, kind, variant):
         """Which species a picture shows: by file name if it says so,
@@ -4105,7 +4410,7 @@ class GardenApp(InspectorMixin):
         tk.Label(col, text=header, font=("Segoe UI", 11, "bold"),
                  bg=BG, fg="#B8860B").pack(anchor="w")
         tk.Label(col, text=title, font=("Segoe UI", 16, "bold"), bg=BG, fg=INK).pack(anchor="w")
-        tk.Label(col, text="Abbot Cyril Napp", font=("Segoe UI", 10, "italic"), bg=BG,
+        tk.Label(col, text="Abbot Cyril Napp", font=("Segoe UI", 12, "italic"), bg=BG,
                  fg="#6b5a44").pack(anchor="w", pady=(10, 0))
         tk.Label(col, text=f"\u201c{text}\u201d", font=("Segoe UI", 12), bg=BG, fg=INK,
                  wraplength=340, justify="left").pack(anchor="w")
@@ -4292,6 +4597,94 @@ class GardenApp(InspectorMixin):
         except Exception:
             pass
 
+    def _jar_button_photo(self):
+        """The jar for the toolbar button (24 px high, like the other
+        icons), with the weevils caught in it."""
+        import beetle_jar as _bj
+        from PIL import ImageTk as _ITk
+        n = int(getattr(self, "_bruchus_caught", 0) or 0)
+        jar = _bj.jar_icon(n, os.path.join(ICONS_DIR, "wildlife", "bruchus_pisi_frame1.png"),
+                           bg=None, w=19, h=24)
+        return _ITk.PhotoImage(jar, master=self.root)
+
+    def _refresh_jar_button(self):
+        b = getattr(self, "jar_btn", None)
+        if b is None:
+            return
+        n = int(getattr(self, "_bruchus_caught", 0) or 0)
+        if getattr(self, "_jar_btn_n", None) == n:
+            return
+        try:
+            ph = self._jar_button_photo()
+            b.configure(image=ph)
+            b.image = ph
+            self._jar_btn_n = n
+        except Exception:
+            logging.debug("weevil jar button", exc_info=True)
+
+    def _refresh_jar_chip(self):
+        """Weevil Patrol: the weevil jar, small, painted into the bottom-right
+        corner of the portrait with the number caught; a click on it opens
+        the big jar."""
+        try:
+            self._refresh_jar_button()
+        except Exception:
+            pass
+        host = getattr(self, "mendel_label", None)
+        show = getattr(self, "_active_mission", None) == "mission_weevils"
+        pil = None
+        if show:
+            try:
+                import beetle_jar as _bj
+                from PIL import ImageDraw as _ID, ImageFont as _IF
+                n = int(getattr(self, "_bruchus_caught", 0) or 0)
+                jar = _bj.jar_icon(n, os.path.join(ICONS_DIR, "wildlife", "bruchus_pisi_frame1.png"),
+                                   bg=None, w=40, h=52)
+                try:
+                    f = _IF.truetype("DejaVuSans-Bold.ttf", 17)
+                except Exception:
+                    try:
+                        f = _IF.truetype("arialbd.ttf", 17)
+                    except Exception:
+                        f = _IF.load_default()
+                txt = str(n)
+                tw = int(_ID.Draw(jar).textlength(txt, font=f)) + 4
+                pil = Image.new("RGBA", (jar.width + tw + 4, jar.height), (0, 0, 0, 0))
+                pil.alpha_composite(jar, (0, 0))
+                d = _ID.Draw(pil)
+                # the number beside the jar: light, with a dark edge (it sits on the picture)
+                d.text((jar.width + 3, jar.height - 4), txt, font=f, fill=(255, 250, 236, 255),
+                       anchor="ls", stroke_width=2, stroke_fill=(40, 28, 16, 255))
+            except Exception:
+                logging.debug("weevil jar on the portrait failed", exc_info=True)
+                pil = None
+        _PortraitLabel._overlay = pil
+        _PortraitLabel._overlay_ver += 1
+        if host is None:
+            return
+        try:
+            host.refresh_overlay()
+        except Exception:
+            pass
+        if not getattr(self, "_jar_click_bound", False):
+            self._jar_click_bound = True
+
+            def _click(e):
+                try:
+                    if (getattr(self, "_active_mission", None) == "mission_weevils"
+                            and host.overlay_hit(e.x, e.y)):
+                        self._open_weevil_jar()
+                except Exception:
+                    pass
+
+            def _motion(e):
+                try:
+                    host.configure(cursor="hand2" if host.overlay_hit(e.x, e.y) else "")
+                except Exception:
+                    pass
+            host.bind("<ButtonRelease-1>", _click, add="+")
+            host.bind("<Motion>", _motion, add="+")
+
     def _refresh_mission_indicator(self):
         """The active mission: a "Mission" badge centred at the top of the
         portrait (Mendel's, or Cyril's); hovered, it shows the mission's
@@ -4304,6 +4697,10 @@ class GardenApp(InspectorMixin):
             except Exception:
                 pass
             self._mission_badge = None
+        try:
+            self._refresh_jar_chip()
+        except Exception:
+            pass
         panel = getattr(self, "left_panel", None)
         if panel is None:
             return
@@ -4399,9 +4796,9 @@ class GardenApp(InspectorMixin):
                          fg=(INK_ if ok else MUT), wraplength=360 - 22 * n_ic, justify="left",
                          anchor="w").pack(side="left", padx=((4 if n_ic else 0), 0))
             if pr.hint and not pr.done:
-                tk.Label(fr, text=pr.hint, font=("Segoe UI", 10, "italic"), bg=TBG, fg=MUT,
+                tk.Label(fr, text=pr.hint, font=("Segoe UI", 12, "italic"), bg=TBG, fg=MUT,
                          wraplength=380, justify="left").pack(anchor="w", pady=(4, 0))
-            tk.Label(fr, text="Click for the mission card", font=("Segoe UI", 9), bg=TBG,
+            tk.Label(fr, text="Click for the mission card", font=("Segoe UI", 11), bg=TBG,
                      fg="#9a9080").pack(anchor="w", pady=(4, 0))
             w.update_idletasks()
             x = badge.winfo_rootx()
@@ -4484,7 +4881,7 @@ class GardenApp(InspectorMixin):
             gh = tk.Frame(inner, bg=BG)
             gh.pack(fill="x", pady=(10, 2))
             tk.Label(gh, text=gname, font=("Segoe UI", 13, "bold"), bg=BG, fg=INK).pack(side="left")
-            tk.Label(gh, text=f"{g_got} / {len(keys)}", font=("Segoe UI", 10), bg=BG,
+            tk.Label(gh, text=f"{g_got} / {len(keys)}", font=("Segoe UI", 11), bg=BG,
                      fg="#8a7a50").pack(side="left", padx=(8, 0), pady=(2, 0))
             tk.Frame(inner, height=1, bg="#c8c0ac").pack(fill="x", pady=(0, 4))
             # earned first, then the locked ones (each in the defined order)
@@ -4508,9 +4905,9 @@ class GardenApp(InspectorMixin):
                 tk.Label(top, text=title, font=("Segoe UI", 12, "bold"), bg=cbg,
                          fg=(INK if earned else "#8a8070")).pack(side="left")
                 if earned:
-                    tk.Label(top, text=got.get(key, ""), font=("Segoe UI", 9, "italic"),
+                    tk.Label(top, text=got.get(key, ""), font=("Segoe UI", 12, "italic"),
                              bg=cbg, fg="#8a7a50").pack(side="right")
-                tk.Label(txt, text=desc, font=("Segoe UI", 10), bg=cbg,
+                tk.Label(txt, text=desc, font=("Segoe UI", 11), bg=cbg,
                          fg=("#5a4a20" if earned else "#9a9080"), wraplength=480,
                          justify="left").pack(anchor="w")
 
@@ -4589,7 +4986,7 @@ class GardenApp(InspectorMixin):
                 pid = getattr(plant, "id", "?")
                 self.root.after(300, lambda: self._show_cyril_congrats(
                     "Popular Plant",
-                    f"Every kind of visitor has now been to plant #{pid}! "
+                    f"Every kind of visitor has now been to plant {pid}! "
                     "This pea is clearly the talk of the garden."))
         except Exception:
             pass
@@ -4601,6 +4998,8 @@ class GardenApp(InspectorMixin):
     def _visit_key_species(self, visit_key):
         """'kind:label' (as stored per plant) -> species key."""
         kind, _, label = str(visit_key).partition(":")
+        if kind == "crow":
+            return "crow"
         if kind in ("bee", "bruchus"):
             return self._species_for_variant(kind, None)
         for v in (self._visitor_pools().get(kind) or []):
@@ -4635,7 +5034,7 @@ class GardenApp(InspectorMixin):
         dlg = tk.Toplevel(parent or self.root)
         self._hide_until_placed(dlg)
         dlg.withdraw()
-        dlg.title(f"Note — Plant #{pid}")
+        dlg.title(f"Note — Plant {pid}")
         dlg.configure(bg=BG)
         dlg.resizable(False, False)
         try:
@@ -4644,11 +5043,11 @@ class GardenApp(InspectorMixin):
             pass
         outer = tk.Frame(dlg, bg=BG, padx=18, pady=14)
         outer.pack(fill="both", expand=True)
-        tk.Label(outer, text=f"\u2691  Note on plant #{pid}", font=("Segoe UI", 14, "bold"),
+        tk.Label(outer, text=f"\u2691  Note on plant {pid}", font=("Segoe UI", 14, "bold"),
                  bg=BG, fg="#3b2a1a").pack(anchor="w")
-        tk.Label(outer, text="Plants with a note get a golden corner in the garden, and their seeds "
+        tk.Label(outer, text="Plants with a note get a golden quill in the garden, and their seeds "
                  "can be shown with the \u201cNoted plants\u201d filter in Choose Seeds.",
-                 font=("Segoe UI", 10, "italic"), bg=BG, fg="#6b5a44",
+                 font=("Segoe UI", 12, "italic"), bg=BG, fg="#6b5a44",
                  wraplength=420, justify="left").pack(anchor="w", pady=(2, 8))
         txt = tk.Text(outer, width=48, height=6, wrap="word",
                       font=("Segoe UI", 12), bd=1, relief="solid",
@@ -4725,7 +5124,7 @@ class GardenApp(InspectorMixin):
         dlg.after(60, _ready_to_type)
 
     def _show_note_tip(self, tile, event):
-        """Hovering the golden corner: the note's first lines (5 at most)."""
+        """Hovering the golden quill: the note's first lines (5 at most)."""
         self._hide_note_tip()
         pl = getattr(tile, "plant", None)
         note = self._plant_note(getattr(pl, "id", "")) if pl is not None else ""
@@ -4749,9 +5148,9 @@ class GardenApp(InspectorMixin):
             frame = tk.Frame(tip, bg="#FBF3D9", highlightbackground="#D9A520",
                              highlightthickness=1, padx=8, pady=5)
             frame.pack()
-            tk.Label(frame, text=f"\u2691  Note on #{getattr(pl, 'id', '')}",
-                     font=("Segoe UI", 10, "bold"), bg="#FBF3D9", fg="#5a4a20").pack(anchor="w")
-            tk.Label(frame, text="\n".join(lines), font=("Segoe UI", 10, "italic"),
+            tk.Label(frame, text=f"\u2691  Note on plant {getattr(pl, 'id', '')}",
+                     font=("Segoe UI", 11, "bold"), bg="#FBF3D9", fg="#5a4a20").pack(anchor="w")
+            tk.Label(frame, text="\n".join(lines), font=("Segoe UI", 12, "italic"),
                      bg="#FBF3D9", fg="#5a4a20", justify="left").pack(anchor="w")
             tip.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
             self._note_tip = tip
@@ -4783,7 +5182,7 @@ class GardenApp(InspectorMixin):
             fl = []
         if kind == "E":
             em = [f for f in fl if f.get("emasc")]
-            title = f"\u2702  #{pid}: {len(em)} of {len(fl)} flowers emasculated"
+            title = f"\u2702  plant {pid}: {len(em)} of {len(fl)} flowers emasculated"
             for f in em[:8]:
                 e = f["emasc"]
                 lines.append(f"Flower {f.get('i')} (as {e.get('as', 'bud')}) \u2014 "
@@ -4808,7 +5207,7 @@ class GardenApp(InspectorMixin):
                     entries = [{"donor_id": pc.get("donor_id")}]
             if not entries:
                 return
-            title = f"\u2640 #{pid} pollinated"
+            title = f"\u2640 plant {pid} pollinated"
             here = {str(getattr(t.plant, "id", "")): t for t in self.tiles
                     if getattr(t, "plant", None) is not None and getattr(t.plant, "alive", True)}
             elsewhere = set()
@@ -4831,7 +5230,7 @@ class GardenApp(InspectorMixin):
                     where = "  (no longer in the garden)"
                 fno = d.get("_flower")
                 lines.append((f"Flower {fno}: " if fno else "")
-                             + f"pollen of #{did} \u2014 {when}{where}")
+                             + f"pollen of plant {did} \u2014 {when}{where}")
         try:
             tip = tk.Toplevel(self.root)
             tip.overrideredirect(True)
@@ -4842,9 +5241,9 @@ class GardenApp(InspectorMixin):
             frame = tk.Frame(tip, bg="#FBF3D9", highlightbackground="#D9A520",
                              highlightthickness=1, padx=8, pady=5)
             frame.pack()
-            tk.Label(frame, text=title, font=("Segoe UI", 10, "bold"),
+            tk.Label(frame, text=title, font=("Segoe UI", 11, "bold"),
                      bg="#FBF3D9", fg="#5a4a20").pack(anchor="w")
-            tk.Label(frame, text="\n".join(lines), font=("Segoe UI", 10),
+            tk.Label(frame, text="\n".join(lines), font=("Segoe UI", 11),
                      bg="#FBF3D9", fg="#5a4a20", justify="left").pack(anchor="w")
             tip.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
             self._cross_tip = tip
@@ -4931,8 +5330,42 @@ class GardenApp(InspectorMixin):
         except Exception:
             pass
 
+    def _gold_quill_photo(self, size):
+        """The quill (icons/quill.png) in gold with a dark rim, `size` px
+        tall: the mark of a plant with a note (see _draw_note_flags)."""
+        cache = self.__dict__.setdefault("_gold_quill_cache", {})
+        if size in cache:
+            return cache[size]
+        try:
+            from PIL import Image, ImageOps, ImageFilter
+            src = Image.open(os.path.join(ICONS_DIR, "quill.png")).convert("RGBA")
+            bb = src.getbbox()
+            if bb:
+                src = src.crop(bb)
+            a = src.getchannel("A")
+            lum = ImageOps.autocontrast(src.convert("L"))
+            # dark lines stay deep brown, the rest becomes bright gold
+            gold = ImageOps.colorize(lum, black=(92, 58, 10), mid=(214, 158, 36),
+                                     white=(255, 226, 120))
+            gold.putalpha(a)
+            pad = 5
+            big = Image.new("RGBA", (gold.width + 2 * pad, gold.height + 2 * pad), (0, 0, 0, 0))
+            big.paste(gold, (pad, pad), gold)
+            rim = (big.getchannel("A").point(lambda v: 255 if v > 60 else 0)
+                   .filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(1.0)))
+            back = Image.new("RGBA", big.size, (48, 30, 8, 0))
+            back.putalpha(rim)
+            im = Image.alpha_composite(back, big)
+            sc = size / float(im.height)
+            im = im.resize((max(1, int(im.width * sc)), size), Image.LANCZOS)
+            ph = ImageTk.PhotoImage(im, master=self.root)
+        except Exception:
+            return None
+        cache[size] = ph
+        return ph
+
     def _draw_note_flags(self):
-        """A small golden folded corner (bottom right) on every plot whose
+        """A golden quill (bottom right, above the hearts) on every plot whose
         plant has a note."""
         notes = getattr(self, "plant_notes", None) or {}
         for tile in self._all_plot_tiles():
@@ -4956,16 +5389,26 @@ class GardenApp(InspectorMixin):
                 if want == has:
                     continue                # nothing to change
                 if want and not has:
-                    # A golden folded-down page corner, bottom right — the
-                    # top corners already hold the P / ! / E badges.
+                    # A golden quill (the golden corner bottom right covered
+                    # the last heart; the top corners hold the P / ! / E badges)
                     w = tile.winfo_width() if tile.winfo_width() > 1 else int(tile.cget("width"))
                     h = tile.winfo_height() if tile.winfo_height() > 1 else int(tile.cget("height"))
-                    c = 18                  # (was 14: a quarter larger)
-                    tile.create_polygon(w - 1, h - 1 - c, w - 1, h - 1, w - 1 - c, h - 1,
-                                        fill="#E0B030", outline="#8B6914", width=1,
-                                        tags="noteflag")
-                    tile.create_line(w - 1 - c, h - 1, w - 1, h - 1 - c,
-                                     fill="#FFF1B8", width=1, tags="noteflag")
+                    # bottom right, just above the hearts (not over the plant)
+                    qh = max(16, int(h * 0.32))
+                    ph = self._gold_quill_photo(qh)
+                    if ph is not None:
+                        tile._gold_quill = ph
+                        try:
+                            bottom = int(float(getattr(tile, "_hearts_top_y", None) or h * 0.82)) - 1
+                        except Exception:
+                            bottom = int(h * 0.82)
+                        tile.create_image(w - 1, bottom, image=ph, anchor="se",
+                                          tags="noteflag")
+                    else:
+                        c = 18
+                        tile.create_polygon(w - 1, h - 1 - c, w - 1, h - 1, w - 1 - c, h - 1,
+                                            fill="#E0B030", outline="#8B6914", width=1,
+                                            tags="noteflag")
                     tile._has_noteflag = True
                     if not getattr(tile, "_note_tip_bound", False):
                         tile.tag_bind("noteflag", "<Enter>",
@@ -5413,14 +5856,14 @@ class GardenApp(InspectorMixin):
 
         stage = int(getattr(plant, "stage", 0) or 0)
         if stage < 5:
-            self._toast(f"#{getattr(plant, 'id', '?')} isn't flowering yet — no anthers to check.", level="info")
+            self._toast(f"Plant {getattr(plant, 'id', '?')} isn't flowering yet — no anthers to check.", level="info")
             return
 
         available = self._ensure_anther_check_today(plant)
         if available:
-            self._toast(f"Pollen available on #{getattr(plant, 'id', '?')}!", level="info")
+            self._toast(f"Pollen available on plant {getattr(plant, 'id', '?')}!", level="info")
         else:
-            self._toast(f"No pollen available on #{getattr(plant, 'id', '?')} today.", level="info")
+            self._toast(f"No pollen available on plant {getattr(plant, 'id', '?')} today.", level="info")
 
         # Without this, the underlying data (anthers_available_today)
         # updates correctly — the toast above is accurate — but the
@@ -8467,13 +8910,13 @@ class GardenApp(InspectorMixin):
                 _as = "a bud" if e.get("as", "bud") == "bud" else "an open flower"
                 bits.append(f"emasculated as {_as}, "
                             f"selfing ~{int(100 * float(e.get('self_frac', 0) or 0))}%")
-            don = ["#" + str(d.get("donor_id", "?")) for d in (f.get("pollen") or [])
+            don = ["plant " + str(d.get("donor_id", "?")) for d in (f.get("pollen") or [])
                    if not d.get("weevil")]
             if don:
                 bits.append("pollinated with " + ", ".join(don[:3]) + (" \u2026" if len(don) > 3 else ""))
             wv = f.get("weevil")
             if wv:
-                bits.append(f"weevil eggs found: cross spoiled (pollen from #{wv.get('donor_id', '?')})"
+                bits.append(f"weevil eggs found: cross spoiled (pollen from plant {wv.get('donor_id', '?')})"
                             + (", pick it off" if states[k] in ("bud", "open", "pod", "ripe") else ""))
             removed = int(f.get("anthers_removed", 0) or 0)
             st = states[k]
@@ -8515,9 +8958,17 @@ class GardenApp(InspectorMixin):
                     or getattr(self, "fast_forward", False)):
                 return
             # not in a mission: a weevil's cross could spoil (or even fake)
-            # what the mission asks for
+            # what the mission asks for. (Weevil Patrol: the first one that
+            # gets in does spoil a flower, for Gregor to pick off.)
+            lesson = False
             if getattr(self, "_active_mission", None):
-                return
+                try:
+                    import missions as _ms
+                    lesson = bool(_ms.weevil_lesson_due(self))
+                except Exception:
+                    lesson = False
+                if not lesson:
+                    return
             plant = getattr(tile, "plant", None)
             if plant is None or not getattr(plant, "alive", False):
                 return
@@ -8526,7 +8977,7 @@ class GardenApp(InspectorMixin):
             ks = [k for k, st in enumerate(states)
                   if st in ("bud", "open") and k < len(fl)
                   and not fl[k].get("removed") and not fl[k].get("weevil")]
-            if not ks or random.random() >= self.WEEVIL_SPOIL_CHANCE:
+            if not ks or (not lesson and random.random() >= self.WEEVIL_SPOIL_CHANCE):
                 return
             # pollen from another plant of this garden that is in flower
             donors = []
@@ -8553,8 +9004,16 @@ class GardenApp(InspectorMixin):
             plant.__dict__.pop("_grown_qcache", None)
             logging.info("Pea weevil: plant #%s flower %d got pollen from #%s",
                          getattr(plant, "id", "?"), k + 1, getattr(donor, "id", "?"))
-            self._toast(f"Weevil eggs in a flower of plant #{getattr(plant, 'id', '?')}: "
-                        "cross spoiled. Pick it off in the inspection window.", level="warn")
+            if lesson:
+                try:
+                    import missions as _ms
+                    _ms.weevil_spoiled(self, plant, k)
+                except Exception:
+                    pass
+                self.render_all()
+            else:
+                self._toast(f"Weevil eggs in a flower of plant {getattr(plant, 'id', '?')}: "
+                            "cross spoiled. Remove it in the inspection window.", level="warn")
         except Exception:
             logging.debug("weevil visit failed", exc_info=True)
 
@@ -8620,6 +9079,90 @@ class GardenApp(InspectorMixin):
             self._toast(f"{n} buds / flowers emasculated at once.")
         return done
 
+    def _seed_group_icon(self, kind, match_fn, px=18, plant_icon=False):
+        """Tiny seed pictures for a group of seeds (the right-click »Plant
+        All« menu): the seed colours it holds, then its seed shapes
+        (starters: all four, they are a random mix). Cached by what it shows."""
+        cols, shapes = [], []
+        try:
+            for sd in self.harvest_inventory:
+                if not match_fn(sd):
+                    continue
+                tr = sd.get("traits", {}) or {}
+                c = str(tr.get("seed_color", "")).lower()
+                sh = str(tr.get("seed_shape", "")).lower()
+                if c in ("yellow", "green") and c not in cols:
+                    cols.append(c)
+                if sh in ("round", "wrinkled") and sh not in shapes:
+                    shapes.append(sh)
+        except Exception:
+            return None
+        if kind == "S":
+            # starter seeds are a mix of everything (and only a counter,
+            # no seeds to look at): both colours and both shapes
+            cols = ["yellow", "green"]
+            shapes = ["round", "wrinkled"]
+        cols = [c for c in ("yellow", "green") if c in cols]
+        shapes = [x for x in ("round", "wrinkled") if x in shapes]
+        names = [f"seed_color_{c}" for c in cols] + [f"seed_shape_{x}" for x in shapes]
+        if not names:
+            return None
+        key = (tuple(names), int(px), bool(plant_icon))
+        cache = self.__dict__.setdefault("_seed_group_icon_cache", {})
+        if key in cache:
+            return cache[key]
+        try:
+            # fixed slots (yellow, green | round, wrinkled), so the pictures
+            # of every entry stand under each other; each picture cropped to
+            # its seed, so it fills its slot
+            slots = ["seed_color_yellow", "seed_color_green", None,
+                     "seed_shape_round", "seed_shape_wrinkled"]
+            gap, sep = 2, 6
+            pid_w = 16                    # (a slot for the plant icon, kept on every entry)
+            w = 4 * px + 3 * gap + sep + 10 + pid_w
+            out = Image.new("RGBA", (w, px), (0, 0, 0, 0))
+            x = 0
+            for n in slots:
+                if n is None:
+                    x += sep - gap
+                    continue
+                if n in names:
+                    im = Image.open(os.path.join(ICONS_DIR, n + ".png")).convert("RGBA")
+                    bb = im.getbbox()
+                    if bb:
+                        im = im.crop(bb)
+                    sc = px / float(max(im.width, im.height))
+                    im = im.resize((max(1, int(im.width * sc)), max(1, int(im.height * sc))),
+                                   Image.LANCZOS)
+                    out.alpha_composite(im, (x + (px - im.width) // 2, (px - im.height) // 2))
+                x += px + gap
+            if plant_icon:
+                try:
+                    import plant_id as _pid
+                    pi = _pid.pil(16)
+                    if pi is not None:
+                        out.alpha_composite(pi, (w - pid_w, (px - pi.height) // 2))
+                except Exception:
+                    pass
+            ph = ImageTk.PhotoImage(out, master=self.root)
+        except Exception:
+            return None
+        cache[key] = ph
+        return ph
+
+    def _tut_cross_ok(self, plant, kind):
+        """The tutorial's cross: a mother of Cyril's colour, a father of the
+        other one (see tutorial.cross_gate). Cyril says why not."""
+        try:
+            import tutorial as _tu
+            msg = _tu.cross_gate(self, plant, kind)
+        except Exception:
+            msg = None
+        if msg:
+            self._toast("Cyril: " + msg)
+            return False
+        return True
+
     def _flower_action_ok(self, plant, k, kind, states=None):
         """All checks for emasculating / pollinating flower k, with a toast
         saying why not. Nothing is changed."""
@@ -8637,6 +9180,8 @@ class GardenApp(InspectorMixin):
             ok, reason = plant.can_emasculate()
             if not ok:
                 self._toast(f"Cannot emasculate: {reason}")
+                return False
+            if not self._tut_cross_ok(plant, "emasc"):
                 return False
             if st not in ("bud", "open"):
                 self._toast("This bud hasn't formed yet." if st == "not yet"
@@ -8657,6 +9202,8 @@ class GardenApp(InspectorMixin):
             ok, reason = plant.can_collect_pollen()
             if not ok:
                 self._toast(f"Cannot collect pollen: {reason}")
+                return False
+            if not self._tut_cross_ok(plant, "pollen"):
                 return False
             today = self._today()
             if getattr(plant, "last_anther_check_day", None) != today:
@@ -8788,6 +9335,9 @@ class GardenApp(InspectorMixin):
         if not ok:
             self._toast(f"Cannot emasculate: {reason}")
             return
+        if not self._tut_cross_ok(plant, "emasc"):
+            self._flower_queue = None
+            return
         fl = plant.ensure_flowers()
         k = int(flower_no) - 1
         if not (0 <= k < len(fl)):
@@ -8802,6 +9352,13 @@ class GardenApp(InspectorMixin):
             self._toast(f"Flower {k + 1} is not there yet." if state == "not yet"
                         else f"Flower {k + 1} can't be emasculated any more.")
             return
+        try:
+            import missions as _ms
+            if not _ms.before_emasculate(self, plant, k, state):
+                self._flower_queue = None
+                return          # (Just in Time: Cyril stopped an open flower)
+        except Exception:
+            logging.debug("before_emasculate failed", exc_info=True)
 
         # Show interactive emasculation dialog
         def on_emasculation_complete(success, anthers_removed=0):
@@ -8982,7 +9539,7 @@ class GardenApp(InspectorMixin):
             command=_on_sfx_toggle, font=("Segoe UI", 11),
         ).pack(anchor="w", pady=(0, 4))
 
-        tk.Label(frm, text="Sound Effects Volume", font=("Segoe UI", 9)).pack(anchor="w")
+        tk.Label(frm, text="Sound Effects Volume", font=("Segoe UI", 11)).pack(anchor="w")
         # Built without `command` first, positioned via .set(), THEN
         # given a command — .set() fires the command callback the same
         # as a user drag would, even called programmatically like this.
@@ -9003,7 +9560,7 @@ class GardenApp(InspectorMixin):
             command=_on_music_toggle, font=("Segoe UI", 11),
         ).pack(anchor="w", pady=(0, 4))
 
-        tk.Label(frm, text="Music Volume", font=("Segoe UI", 9)).pack(anchor="w")
+        tk.Label(frm, text="Music Volume", font=("Segoe UI", 11)).pack(anchor="w")
         music_scale = tk.Scale(
             frm, from_=0, to=100, orient="horizontal", length=260,
         )
@@ -9252,7 +9809,7 @@ class GardenApp(InspectorMixin):
 
         def _preset_button(parent, text, command):
             return tk.Button(
-                parent, text=text, font=("Segoe UI", 10),
+                parent, text=text, font=("Segoe UI", 11),
                 bg=_SETTINGS_BUTTON_BG, activebackground=_SETTINGS_BUTTON_BG_ACTIVE,
                 relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
                 command=command,
@@ -9315,7 +9872,7 @@ class GardenApp(InspectorMixin):
                     pass
 
         tk.Button(
-            frm, text="Apply", font=("Segoe UI", 10, "bold"), command=on_apply,
+            frm, text="Apply", font=("Segoe UI", 11, "bold"), command=on_apply,
             bg=_SETTINGS_ACCENT, fg="white", activebackground=_SETTINGS_SIDEBAR_BG,
             activeforeground="white", relief="flat", bd=0, padx=14, pady=6, cursor="hand2",
         ).pack(anchor="w", pady=(16, 0))
@@ -9410,7 +9967,7 @@ class GardenApp(InspectorMixin):
         tk.Label(
             frm,
             text="(The hour interval above is ignored while the\nonce-per-day option is checked, or while\nauto-adjust is on.)",
-            font=("Segoe UI", 10, "italic"),
+            font=("Segoe UI", 12, "italic"),
             anchor="w",
             justify="left",
             fg="#888",
@@ -9525,9 +10082,110 @@ class GardenApp(InspectorMixin):
         tile._bg_cache_key = None
         tile._render_state = None   # force re-render to pick up mode change
 
+    # ------------------------------------------------------------------
+    # Crows and sown peas: a crow pulls a sown pea out of the ground now
+    # and then (gardeners net their peas until they are a hand high). The
+    # fate is decided at sowing: CROW_PEA_CHANCE per seed, and never more
+    # than CROW_MAX_PER_50 seeds of every 50 sown. At a slow speed with the
+    # plot on screen a crow comes for it (click it away in time and the
+    # pea is safe); otherwise it is simply gone. Not in the tutorial, nor
+    # in missions that count their seeds.
+    # ------------------------------------------------------------------
+    CROW_PEA_CHANCE = 0.02
+    CROW_MAX_PER_50 = 2
+    CROW_EXEMPT_MISSIONS = ("mission_season", "mission_pure_line", "mission_seven")
+
+    def _crow_roll(self, p):
+        try:
+            p.crow_fate = False
+            if getattr(self, "_tutorial_active", False):
+                return
+            if getattr(self, "_active_mission", None) in self.CROW_EXEMPT_MISSIONS:
+                return
+            self._crow_sown = int(getattr(self, "_crow_sown", 0) or 0) + 1
+            fated = int(getattr(self, "_crow_fated", 0) or 0)
+            cap = self.CROW_MAX_PER_50 * ((self._crow_sown + 49) // 50)
+            if fated >= cap or random.random() >= self.CROW_PEA_CHANCE:
+                return
+            try:
+                last = float(p.stage_thresholds()[2]) + float(getattr(p, "germination_delay", 0) or 0)
+            except Exception:
+                last = 6.0
+            p.crow_fate = True
+            p.crow_day = random.randint(1, max(1, int(last) - 1))
+            self._crow_fated = fated + 1
+        except Exception:
+            logging.debug("crow roll failed", exc_info=True)
+
+    def _crow_tick(self):
+        """Once an hour: a pea whose day has come is taken (or a crow comes
+        for it, if one can be watched)."""
+        if getattr(self, "_tutorial_active", False):
+            return
+        for plot_tiles in getattr(self, "_plot_tiles", None) or [self.tiles]:
+            for tile in plot_tiles:
+                p = getattr(tile, "plant", None)
+                if (p is None or not getattr(p, "crow_fate", False)
+                        or getattr(p, "crow_pending", False)):
+                    continue
+                if not getattr(p, "alive", True) or int(getattr(p, "stage", 0) or 0) != 1:
+                    p.crow_fate = False             # (up already: too late for the crow)
+                    continue
+                if int(getattr(p, "days_since_planting", 0) or 0) < int(getattr(p, "crow_day", 1) or 1):
+                    continue
+                birds = getattr(self, "birds", None)
+                if (birds is not None and not getattr(self, "fast_forward", False)
+                        and birds.can_show(tile)):
+                    p.crow_pending = True
+                    col = str((getattr(p, "traits", None) or {}).get("seed_color", "yellow")).lower()
+                    birds.visit(target={
+                        "tile": tile, "pea": col if col in ("yellow", "green") else "yellow",
+                        "on_take": lambda t=tile, pl=p: self._crow_take(t, pl),
+                        "on_safe": lambda reason, pl=p: self._crow_safe(pl, reason)})
+                else:
+                    self._crow_take(tile, p)
+
+    def _crow_safe(self, p, reason):
+        p.crow_pending = False
+        if reason == "scared":
+            p.crow_fate = False
+            self._toast(f"Shooed away in time: the pea sown as plant {getattr(p, 'id', '?')} is safe.",
+                        level="info")
+
+    def _crow_take(self, tile, p):
+        """The pea is gone: the plot is cleared."""
+        p.crow_pending = False
+        p.crow_fate = False
+        if getattr(tile, "plant", None) is not p or not getattr(p, "alive", True):
+            return
+        p.alive = False
+        p.failed_to_sprout = True
+        p.taken_by_crow = True
+        self._crow_taken = int(getattr(self, "_crow_taken", 0) or 0) + 1
+        tile.plant = None
+        try:
+            if p in self.garden.plants:
+                self.garden.plants.remove(p)
+        except Exception:
+            pass
+        try:
+            tile._render_state = None
+            if getattr(tile, "plot_idx", 0) == self.active_plot_index:
+                tile.render()
+        except Exception:
+            pass
+        where = ("" if getattr(tile, "plot_idx", 0) == getattr(self, "active_plot_index", 0)
+                 else f" (Plot {getattr(tile, 'plot_idx', 0) + 1})")
+        self._toast(f"A crow took the pea sown as plant {getattr(p, 'id', '?')}{where}.", level="warn")
+        logging.info("Crow took sown pea #%s", getattr(p, "id", "?"))
+
     def _cleanup_old_dead_plants(self):
         """Remove dead plants that have been dead for 2-3 days."""
         import random
+        try:
+            self._crow_tick()
+        except Exception:
+            logging.debug("crow tick failed", exc_info=True)
         
         current_day = self._get_current_day_number()
         
@@ -9574,7 +10232,7 @@ class GardenApp(InspectorMixin):
                     try:
                         where = ("" if getattr(tile, "plot_idx", 0) == self.active_plot_index
                                  else f" (Plot {getattr(tile, 'plot_idx', 0) + 1})")
-                        self._toast(f"Seed #{getattr(plant, 'id', '?')} did not come up{where}.",
+                        self._toast(f"The pea sown as plant {getattr(plant, 'id', '?')} did not come up{where}.",
                                     level="info")
                     except Exception:
                         pass
@@ -10304,9 +10962,17 @@ class GardenApp(InspectorMixin):
         # at all; Starters previously always showed even at x0).
         starters = int(getattr(self, "available_seeds", 0) or 0)
         if starters > 0:
+            _lbl = f"Starters (F0) — x{starters}"
+            try:
+                import missions as _ms
+                _ml = _ms.merchant_label(self)
+                if _ml:
+                    _lbl = f"{_ml} — x{starters}"
+            except Exception:
+                pass
             groups.append(
                 ('S', None, None, starters,
-                 f"Starters (F0) — x{starters}",
+                 _lbl,
                  lambda s: False)
             )
 
@@ -10342,11 +11008,11 @@ class GardenApp(InspectorMixin):
             count = len(items)
             if tag is not None:
                 _i = getattr(items[0], "import_info", None) or {}
-                label = f"Plant #{_i.get('orig_id')} (!) — x{count}"
+                label = f"Plant {_i.get('orig_id')} (!) — x{count}"
             elif donor is not None:
-                label = f"♀#{src} × ♂#{donor} — x{count}"
+                label = f"♀{src} × ♂{donor} — x{count}"
             else:
-                label = f"♀#{src} (selfed) — x{count}"
+                label = f"Plant {src} (selfed) — x{count}"
 
             # --- match function: this mother's peas with this father ---
             def make_match_fn(_src=src, _don=donor, _tg=tag):
@@ -10382,15 +11048,33 @@ class GardenApp(InspectorMixin):
                 _q = getattr(self, "_tut_starter_colours", None)
                 if _q:
                     traits["flower_color"] = _q.pop(0)
+            # True Breeders: a pea from the seed merchant (its look known,
+            # and whether it breeds true)
+            _merchant = None
+            try:
+                import missions as _ms
+                _merchant = _ms.next_merchant_pea(self)
+            except Exception:
+                _merchant = None
+            if _merchant:
+                if isinstance(_merchant.get("traits"), dict):     # a whole seed (a bag)
+                    traits.update(_merchant["traits"])
+                if _merchant.get("trait"):
+                    traits[_merchant["trait"]] = _merchant["form"]
             geno = infer_genotype_from_traits(traits, random)
+            if _merchant and _merchant.get("locus"):
+                geno[_merchant["locus"]] = tuple(_merchant["pair"])
             if getattr(self, "_tutorial_active", False):
                 geno["A"] = ("A", "A") if traits["flower_color"] == "purple" else ("a", "a")
             p = Plant(id=pid, env=self.garden, stage=1, generation="F0", traits=traits)
             p.germination_delay = random.randint(1, 3)
+            if _merchant and _merchant.get("flag"):
+                setattr(p, _merchant["flag"], True)     # e.g. last_harvest
             try:
                 p.roll_sowing_losses()    # Realistic: a few seeds fail
             except Exception:
                 pass
+            self._crow_roll(p)
 
             try:
                 pass
@@ -10403,7 +11087,12 @@ class GardenApp(InspectorMixin):
             self._force_tile_soil(index)
             if not getattr(self, "_batch_planting", False):
                 # (several at once: one toast and one redraw after the batch)
-                self._toast(f"Starter seed planted. ({self.available_seeds} left)")
+                if _merchant and _merchant.get("toast"):
+                    self._toast(f"{_merchant['toast']} ({self.available_seeds} left)")
+                else:
+                    self._toast((f"A {_merchant['form']} pea from the seed merchant planted. "
+                                 f"({self.available_seeds} left)") if _merchant else
+                                f"Starter seed planted. ({self.available_seeds} left)")
                 self.render_all()
             if not getattr(self, "_suppress_plant_sound", False):
                 _play_sound("plant.ogg")
@@ -11134,8 +11823,21 @@ class GardenApp(InspectorMixin):
         self.left_panel = tk.Frame(self.content, padx=6, pady=_uf(8), bg=self.grid_bg)
         self.left_panel.pack(side="left", anchor="n")
 
-        # Mendel portrait at the TOP of left panel
-        mendel_img = safe_image(os.path.join(ICONS_DIR, "mendel.png"))
+        # Mendel portrait at the TOP of left panel — at once in his own
+        # picture for the season (not the old icons/mendel.png, which showed
+        # for a moment at start-up until the portrait below took over)
+        mendel_img = None
+        try:
+            _mo = int(getattr(getattr(self, "garden", None), "month", 4) or 4)
+            _se = ("winter" if _mo in (12, 1, 2) else "spring" if _mo in (3, 4, 5)
+                   else "summer" if _mo in (6, 7, 8) else "autumn")
+            _mp = os.path.join(ICONS_DIR, "mendel", f"mendel_looking_{_se}.png")
+            if os.path.isfile(_mp):
+                mendel_img = safe_image(_mp)
+        except Exception:
+            mendel_img = None
+        if mendel_img is None:
+            mendel_img = safe_image(os.path.join(ICONS_DIR, "mendel.png"))
         self.mendel_label = _PortraitLabel(self.left_panel, bg=self.grid_bg)
         self.mendel_label.configure(image=mendel_img)
         self._portrait_src = mendel_img
@@ -11169,7 +11871,7 @@ class GardenApp(InspectorMixin):
         self.id_label = tk.Label(
             self.icon_row,
             text="",
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 11, "bold"),
             bg=self.grid_bg,
             fg="#000000",
             width=4,  # Fixed width for up to 3 digits (e.g., "#999")
@@ -11195,7 +11897,7 @@ class GardenApp(InspectorMixin):
         self.gen_label = tk.Label(
             self.icon_row,
             text="",
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 11, "bold"),
             bg=self.grid_bg,
             fg="#000000",
             width=3,  # Fixed width (e.g., "F99")
@@ -11207,7 +11909,7 @@ class GardenApp(InspectorMixin):
         self.stage_label = tk.Label(
             self.left_panel,
             text="",
-            font=("Segoe UI", 10, "italic"),
+            font=("Segoe UI", 12, "italic"),
             bg=self.grid_bg,
             fg="#555555",
             height=1,   # one line even while empty, so the buttons never shift
@@ -11627,17 +12329,20 @@ class GardenApp(InspectorMixin):
             pady=self.button_style.get("pady", 6),
         )
 
-        # Next Phase button
-        self.next_phase_btn = _FlatIconButton(
-            inventory_left,
-            text="⏵1h",
-            command=self._on_next_phase,
-            **btn_kwargs,
-        )
-        self.next_phase_btn.pack(side="left", padx=2)
+        # Time: [<] slower · [pause] · [>] faster · [1h] · [FF] · [FF sunny]
+        # (< and > do what Ctrl+← / Ctrl+→ do)
+        def _speed_click(faster):
+            if getattr(self, "_tutorial_key_watch_active", False):
+                self._tutorial_key_pressed = True       # (the tutorial's speed lesson)
+            self._step_game_speed(faster=faster)
 
-        # Pause/Resume button — placed directly next to Fast Forward below,
-        # since both control simulation-time flow.
+        self.slower_btn = _FlatIconButton(
+            inventory_left, text="<", command=lambda: _speed_click(False),
+            **dict(btn_kwargs, padx=10),
+        )
+        self.slower_btn.pack(side="left", padx=2)
+
+        # Pause/Resume button
         self.pause_btn = _FlatIconButton(
             inventory_left,
             text=("▶" if not self.running else "⏸"),
@@ -11647,6 +12352,29 @@ class GardenApp(InspectorMixin):
         self.pause_btn.pack(side="left", padx=2)
         self._update_pause_button()
 
+        self.faster_btn = _FlatIconButton(
+            inventory_left, text=">", command=lambda: _speed_click(True),
+            **dict(btn_kwargs, padx=10),
+        )
+        self.faster_btn.pack(side="left", padx=2)
+        self._use_time_icon(self.slower_btn, "slower")
+        self._use_time_icon(self.faster_btn, "faster")
+        try:
+            _mod = "⌘" if sys.platform == "darwin" else "Ctrl"
+            _Tooltip(self.slower_btn, f"Slower time ({_mod} + ←)")
+            _Tooltip(self.faster_btn, f"Faster time ({_mod} + →)")
+        except Exception:
+            pass
+
+        # Next Phase button: one hour on
+        self.next_phase_btn = _FlatIconButton(
+            inventory_left,
+            text="⏵ 1h",              # (a little room between ⏵ and 1h)
+            command=self._on_next_phase,
+            **btn_kwargs,
+        )
+        self.next_phase_btn.pack(side="left", padx=2)
+
         # Fast Forward button
         self.fast_btn = _FlatIconButton(
             inventory_left,
@@ -11655,6 +12383,7 @@ class GardenApp(InspectorMixin):
             **btn_kwargs,
         )
         self.fast_btn.pack(side="left", padx=2)
+        self._use_time_icon(self.fast_btn, "ff")
 
         # Fast Forward straight to the next sunny morning (the same as
         # ticking »Skip to next sunny day« in the Fast Forward window)
@@ -11668,6 +12397,7 @@ class GardenApp(InspectorMixin):
         )
         self.sunny_ff_btn.image = _sun_img
         self.sunny_ff_btn.pack(side="left", padx=2)
+        self._use_time_icon(self.sunny_ff_btn, "ff_sun")
         try:
             _Tooltip(self.sunny_ff_btn, "Fast Forward to the next fine morning: dry, sunny or a few clouds")
         except Exception:
@@ -11755,6 +12485,31 @@ class GardenApp(InspectorMixin):
                 **observatory_kwargs,
             )
         self.observatory_btn.pack(side="left", padx=2)
+
+        # The weevil jar, next to the Observatory: icon only (a space as
+        # its text, so it is as tall as its neighbours however big the
+        # font: see the Observatory's note above; "center" puts the jar
+        # over that space, in the middle of the button). Opens the big jar.
+        try:
+            self.jar_btn = _FlatIconButton(
+                inventory_left, text=" ", image=self._jar_button_photo(),
+                compound="center", command=lambda: self._open_weevil_jar(),
+                **dict(btn_kwargs, padx=8))
+            self.jar_btn.pack(side="left", padx=2)
+            _attach_tooltip(self.jar_btn, "Your weevil jar")
+        except Exception:
+            logging.debug("weevil jar button", exc_info=True)
+            self.jar_btn = None
+
+        # Every button of the row the same height (the ones with a picture
+        # were taller than the text and time buttons): stretched to the
+        # row's height, content centred
+        for _w in inventory_left.winfo_children():
+            if isinstance(_w, _FlatIconButton):
+                try:
+                    _w.pack_configure(fill="y")
+                except Exception:
+                    pass
 
         # Plot switcher is built further below, after self.active_plot_index
         # and self._plot_tiles exist (tile construction happens after this
@@ -12672,7 +13427,7 @@ class GardenApp(InspectorMixin):
                 pass
             self._fps_label = None
             return
-        self._fps_label = tk.Label(self.root, text="measuring…", font=("Consolas", 10, "bold"),
+        self._fps_label = tk.Label(self.root, text="measuring…", font=("Consolas", 11, "bold"),
                                    bg="#1e1e1e", fg="#9be37a", padx=6, pady=2)
         self._fps_label.place(relx=1.0, rely=1.0, x=-6, y=-6, anchor="se")
         now = time.perf_counter()
@@ -13033,7 +13788,7 @@ class GardenApp(InspectorMixin):
         # Guard: no plant (empty tile) - show grey placeholder and "free"
         if plant is None:
             try:
-                self._cfg(self.id_label, text="")  # No # for empty plot
+                self._cfg(self.id_label, text="", image="")  # No # for empty plot
                 self._cfg(self.gen_label, text="")  # Clear generation
                 self._cfg(self.stage_label, text='free')  # Show "free"
 
@@ -13068,7 +13823,7 @@ class GardenApp(InspectorMixin):
             
             if is_dead:
                 # Show dead plant
-                self._cfg(self.id_label, text="")  # No # for dead plant
+                self._cfg(self.id_label, text="", image="")  # No # for dead plant
                 self._cfg(self.gen_label, text="")  # Clear generation
                 self._cfg(self.stage_label, text='dead')  # Show "dead"
                 
@@ -13094,7 +13849,15 @@ class GardenApp(InspectorMixin):
             
             # Living plant - update normally
             # Update ID and generation text labels
-            self._cfg(self.id_label, text=f"#{plant.id}")
+            try:
+                import plant_id as _pid
+                _ph = _pid.photo(self.root, 16)
+            except Exception:
+                _ph = None
+            if _ph is not None:
+                self._cfg(self.id_label, text=f"{plant.id}", image=_ph, compound="left")
+            else:
+                self._cfg(self.id_label, text=f"plant {plant.id}")
             self._cfg(self.gen_label, text=plant.generation)
             
             # Update plant icon
@@ -13162,7 +13925,7 @@ class GardenApp(InspectorMixin):
                 donor_id = getattr(pc, "donor_id", None)
 
             if donor_id:
-                badges.append(f"Pollinated by #{donor_id}")
+                badges.append(f"Pollinated by plant {donor_id}")
 
             # Render badge label
             if badges:
@@ -13318,7 +14081,7 @@ class GardenApp(InspectorMixin):
             if success:
                 packet = Pollen(
                     id=random.randint(100000, 999999),
-                    name=f"Brush with pollen of #{plant.id}, flower {k + 1} (Day {today})",
+                    name=f"Brush with pollen of plant {plant.id}, flower {k + 1} (Day {today})",
                     source_plant=plant,
                     collection_time=getattr(self.garden, "clock_hour", 8),
                 )
@@ -13333,7 +14096,7 @@ class GardenApp(InspectorMixin):
                     set_field(packet, kk, today)
                 self.inventory.add(packet)
                 plant.anthers_collected_day = today
-                self._toast(f"Camel-hair brush prepared with pollen of #{plant.id} "
+                self._toast(f"Camel-hair brush prepared with pollen of plant {plant.id} "
                             f"(flower {k + 1}).")
             else:
                 self._toast("No pollen collected.", level="info")
@@ -13405,7 +14168,7 @@ class GardenApp(InspectorMixin):
                 pkt.mix = mix
                 if len(mix) > 1:
                     pkt.name = ("Brush with pollen of "
-                                + ", ".join(f"#{m['source_id']}" for m in mix))
+                                + ", ".join(f"plant {m['source_id']}" for m in mix))
         except Exception:
             pass
 
@@ -13499,7 +14262,7 @@ class GardenApp(InspectorMixin):
         # What the brush carries (it is used again and again; brushing an
         # unemasculated flower's anthers adds their pollen to it)
         mix = self._brush_mix(packet_obj)
-        pollen_source_name = "Brush: " + ", ".join(f"#{m['source_id']}" for m in mix)
+        pollen_source_name = "Brush: " + ", ".join(f"plant {m['source_id']}" for m in mix)
         dlg_holder = [None]
 
         def on_pollination_complete(success):
@@ -13591,10 +14354,10 @@ class GardenApp(InspectorMixin):
             own = str(donor_id) == str(getattr(plant, "id", None))
             if touched_after > 0:
                 self._toast(f"The brush brushed {touched_after} anther{'s' if touched_after != 1 else ''} "
-                            f"of #{plant.id} and now carries its pollen, too.", level="warn")
+                            f"of plant {plant.id} and now carries its pollen, too.", level="warn")
             if own:
                 # Its own pollen: genetically just a self-pollination (by hand).
-                self._toast(f"Flower {k + 1} of #{plant.id} got its own plant's pollen: "
+                self._toast(f"Flower {k + 1} of plant {plant.id} got its own plant's pollen: "
                             "that is a self-pollination, done by hand.", level="info")
                 if self._award_achievement("self_by_hand"):
                     self.root.after(400, lambda: self._show_cyril_congrats(
@@ -13604,11 +14367,11 @@ class GardenApp(InspectorMixin):
                         "come out just as if the flower had pollinated itself."))
             else:
                 if len(cur_mix) > 1:
-                    self._toast(f"Pollinated flower {k + 1} of #{plant.id} with the brush "
+                    self._toast(f"Pollinated flower {k + 1} of plant {plant.id} with the brush "
                                 f"(it carried pollen of "
-                                + ", ".join(f"#{m['source_id']}" for m in cur_mix) + ")")
+                                + ", ".join(f"plant {m['source_id']}" for m in cur_mix) + ")")
                 else:
-                    self._toast(f"Pollinated flower {k + 1} of #{plant.id} (female) with #{donor_id} (male)")
+                    self._toast(f"Pollinated flower {k + 1} of plant {plant.id} (the mother) with pollen of plant {donor_id} (the father)")
                 # first cross by hand in Mendel's own garden (the tutorial
                 # has its own achievement)
                 if (not getattr(self, "_tutorial_active", False)
@@ -13619,7 +14382,7 @@ class GardenApp(InspectorMixin):
                         "your choosing. Now patience: the pod must ripen, and then "
                         "the children will tell us what they inherited."))
             if extra_done:
-                self._toast(f"{extra_done + 1} flowers of #{plant.id} pollinated at once with the brush.")
+                self._toast(f"{extra_done + 1} flowers of plant {plant.id} pollinated at once with the brush.")
             self.render_all()
             # Next selected flower, if several were chosen.
             if self._next_in_flower_queue("poll", plant):
@@ -14384,7 +15147,7 @@ class GardenApp(InspectorMixin):
                           highlightbackground=(ACCENT if current else LINE), padx=8, pady=4)
             if obj is None:
                 tk.Label(fr, text=role, font=F(10), bg=CARD, fg=MUTED).pack()
-                tk.Label(fr, text=(f"Plant #{pid}" if pid is not None else "unknown"),
+                tk.Label(fr, text=(f"Plant {pid}" if pid is not None else "unknown"),
                          font=F(11, "bold"), bg=CARD, fg=MUTED).pack()
                 tk.Label(fr, text="(no record)" if pid is not None else "", font=F(9),
                          bg=CARD, fg=MUTED).pack()
@@ -14396,7 +15159,7 @@ class GardenApp(InspectorMixin):
             words = tk.Frame(fr, bg=CARD)
             words.pack(side="left")
             tk.Label(words, text=role, font=F(10), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
-            tk.Label(words, text=f"Plant #{getattr(obj, 'id', '?')}", font=F(12, "bold"),
+            tk.Label(words, text=f"Plant {getattr(obj, 'id', '?')}", font=F(12, "bold"),
                      bg=CARD, fg=INK, anchor="w").pack(fill="x")
             tk.Label(words, text=str(getattr(obj, "generation", "") or ""), font=F(10),
                      bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
@@ -14410,7 +15173,7 @@ class GardenApp(InspectorMixin):
             left.pack_propagate(False)
             if st["history"]:
                 prev = st["history"][-1]
-                b = tk.Label(left, text=f"◀  Back to\nPlant #{getattr(prev, 'id', '?')}",
+                b = tk.Label(left, text=f"◀  Back to\nPlant {getattr(prev, 'id', '?')}",
                              font=F(10, "bold"), bg=BG, fg=ACCENT, justify="left", cursor="hand2")
                 b.pack(anchor="w", pady=(_uf(14), 0))
                 b.bind("<Button-1>", lambda e: go_back())
@@ -14460,7 +15223,7 @@ class GardenApp(InspectorMixin):
             tk.Label(tbl, text="Trait", font=F(13, "bold"), bg=CARD, fg=INK, anchor="w"
                      ).grid(row=1, column=0, sticky="w", padx=(26, 8), pady=(0, 4))
             for c, (name, obj) in enumerate(cols, start=1):
-                sub = name if obj is None or name == "This plant" else f"{name} #{getattr(obj, 'id', '?')}"
+                sub = name if obj is None or name == "This plant" else f"{name} plant {getattr(obj, 'id', '?')}"
                 # (starts where the icons below start, as »Trait« does over
                 # the trait names: the cells' icons sit 8 px in)
                 tk.Label(tbl, text=sub, font=F(12, "bold"), bg=CARD, padx=0,
@@ -14663,8 +15426,8 @@ class GardenApp(InspectorMixin):
         def punnett(parent, tkey, loci, focus, mo, fo, selfed, as_revealed=False):
             m_id = getattr(mo, "id", "?") if mo is not None else "?"
             f_id = getattr(fo if not selfed else mo, "id", "?") if (fo or mo) is not None else "?"
-            tk.Label(parent, text=(f"Plant #{m_id} selfed" if selfed else
-                                   f"Mother #{m_id}  \u00D7  Father #{f_id}"),
+            tk.Label(parent, text=(f"Plant {m_id} selfed" if selfed else
+                                   f"Mother plant {m_id}  \u00D7  Father plant {f_id}"),
                      font=F(13, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x", pady=(2, 6))
             if not (letters() or as_revealed):
                 tk.Label(parent, text=("Tick \u00bbShow alleles\u00ab to see which allele "
@@ -14843,7 +15606,7 @@ class GardenApp(InspectorMixin):
                 ch.destroy()
             focus = st["focus"]
             try:
-                nb.tab(page, text=(f"Plant #{getattr(focus, 'id', '?')}" if focus is not None
+                nb.tab(page, text=(f"Plant {getattr(focus, 'id', '?')}" if focus is not None
                                    else "Genotype"))
             except Exception:
                 pass
@@ -15189,6 +15952,13 @@ class GardenApp(InspectorMixin):
         if (self._plant_cursor_kind == "__water__"
                 and widget is getattr(self, "water_btn", None)):
             return          # the Water button toggles the can itself
+        # Switching between garden 1 and 2 keeps the seeds / the can in hand
+        try:
+            _sw = getattr(self, "_plot_switcher_btns_frame", None)
+            if widget is not None and _sw is not None and str(widget).startswith(str(_sw) + "."):
+                return
+        except Exception:
+            pass
         if widget is not None and self._plant_cursor_overlay is not None:
             try:
                 if str(widget).startswith(str(self._plant_cursor_overlay)):
@@ -15292,6 +16062,14 @@ class GardenApp(InspectorMixin):
                 return None
             pils = [Image.open(p_can).convert("RGBA")]
             pils.append(Image.open(p_flow).convert("RGBA") if os.path.isfile(p_flow) else pils[0])
+            # the pointer sits in the middle of the can (where the player
+            # aims it), not at its corner: the water lands on the plant
+            # under the can
+            try:
+                _bb = pils[0].getbbox() or (0, 0) + pils[0].size
+                self._can_hot = ((_bb[0] + _bb[2]) // 2, (_bb[1] + _bb[3]) // 2)
+            except Exception:
+                self._can_hot = (pils[0].width // 2, pils[0].height // 2)
 
             if sys.platform == "darwin":
                 # Tk 9 on a Mac can't make a window see-through (the can sat
@@ -15335,8 +16113,15 @@ class GardenApp(InspectorMixin):
 
             imgs = [ImageTk.PhotoImage(im, master=overlay) for im in pils]
             overlay._can_imgs = imgs                    # keep them alive
+            # no pointer over the can itself: it sits on the pointer now
+            # (its middle is the click point), and the arrow showed in it
             overlay._can_label = tk.Label(overlay, image=imgs[0], bg=bg, bd=0,
                                           highlightthickness=0)
+            for _w in (overlay, overlay._can_label):
+                try:
+                    _w.configure(cursor="none")
+                except Exception:
+                    pass
             overlay._can_label.pack()
             overlay._can_label.bind("<Button-1>", self._on_can_overlay_click)
             for _b in ("<Button-3>", "<Button-2>"):
@@ -15360,7 +16145,7 @@ class GardenApp(InspectorMixin):
             specs = []
             for i, im in enumerate(pils):
                 w, h = im.size
-                hx, hy = 3, 3                       # click point on the can
+                hx, hy = getattr(self, "_can_hot", (3, 3))   # click point: the can's middle
                 cw, ch = 2 * (w - hx), 2 * (h - hy)
                 canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
                 canvas.paste(im, (cw // 2 - hx, ch // 2 - hy), im)
@@ -15528,8 +16313,9 @@ class GardenApp(InspectorMixin):
                 # Small offset so the overlay doesn't sit exactly under the
                 # cursor tip -- keeps the click point itself visible.
                 if self._plant_cursor_kind == "__water__":
-                    # The can replaces the pointer: its corner is the click point.
-                    self._plant_cursor_overlay.geometry(f"+{event.x_root - 3}+{event.y_root - 3}")
+                    # The can replaces the pointer: its middle is the click point.
+                    _hx, _hy = getattr(self, "_can_hot", (3, 3))
+                    self._plant_cursor_overlay.geometry(f"+{event.x_root - _hx}+{event.y_root - _hy}")
                     self._water_hover_select(event.x_root, event.y_root)
                 else:
                     self._plant_cursor_overlay.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
@@ -15704,16 +16490,26 @@ class GardenApp(InspectorMixin):
             self._sibling_preview_count = int(getattr(self, "_sibling_preview_count", 0) or 0) + 1
 
     def _draw_sibling_id(self, t, p, w):
-        """"#id" on a dark tag at the top of the tile (while Alt is held)."""
-        txt = f"#{getattr(p, 'id', '?')}"
-        tid = t.create_text(w / 2, 13, text=txt, font=("Segoe UI", 10, "bold"),
-                            fill="#FFE066", tags="siblingpreview")
+        """The plant number on a dark tag at the top of the tile (while Alt
+        is held)."""
+        txt = f"{getattr(p, 'id', '?')}"
+        ph = None           # (the grey icon would vanish on the dark tag: the number alone)
+        tid = t.create_text(w / 2 + (9 if ph is not None else 0), 13, text=txt,
+                            font=("Segoe UI", 10, "bold"), fill="#FFE066", tags="siblingpreview")
         bb = t.bbox(tid)
         if bb:
-            bg = t.create_rectangle(bb[0] - 4, bb[1] - 1, bb[2] + 4, bb[3] + 1,
+            x0 = bb[0]
+            iid = None
+            if ph is not None:
+                iid = t.create_image(bb[0] - 2, 13, anchor="e", image=ph, tags="siblingpreview")
+                x0 = bb[0] - 2 - ph.width()
+            bg = t.create_rectangle(x0 - 4, min(bb[1], 13 - 9) - 1, bb[2] + 4,
+                                    max(bb[3], 13 + 9) + 1,
                                     fill="#3b2a1a", outline="#FFE066", width=1,
                                     tags="siblingpreview")
             t.tag_raise(tid, bg)
+            if iid is not None:
+                t.tag_raise(iid, bg)
 
     def _plant_preview_refresh(self):
         """Redraws the shovel preview at the current mouse position (after
@@ -16079,7 +16875,7 @@ class GardenApp(InspectorMixin):
         # — higher up on short-text pages, lower on long ones — since it
         # was trailing a variable-height element rather than anchored to
         # a fixed one.
-        page_lbl = tk.Label(content, text="", font=("Segoe UI", 10, "italic"), fg="#888")
+        page_lbl = tk.Label(content, text="", font=("Segoe UI", 12, "italic"), fg="#888")
         page_lbl.pack(side="bottom", anchor="w", pady=(6 if _compact else 14, 0))
         # Packed after page_lbl (bottom-side packing stacks upward), so the
         # pictures sit directly above the page indicator.
@@ -16505,6 +17301,7 @@ class GardenApp(InspectorMixin):
         try:
             bm = getattr(self, "birds", None)
             if bm is not None and bm.shoo_at(self.tiles[index], int(event.x), int(event.y)):
+                self._note_species_found("crow")
                 self._swallow_tile_release = True
                 return
         except Exception:
@@ -16517,6 +17314,9 @@ class GardenApp(InspectorMixin):
         if only and self.tiles[index] not in only and not self._plant_cursor_active:
             _drag_only()
             return
+
+        # A butterfly or bee clicked: its species goes into the Wildlife table.
+        self._spot_wildlife(index, event)
 
         # A pea weevil (Bruchus pisi) on this tile can be caught.
         if self._try_catch_bruchus(index, event):
@@ -16949,10 +17749,16 @@ class GardenApp(InspectorMixin):
             # ▼ define and fill the submenu *before* using it
             area_menu = tk.Menu(menu, tearoff=False, font=("Segoe UI", 12))
             for kind, src, donor, count, label, match_fn in (self._get_seed_groups() or []):
+                # "Plant 682 (selfed)": the plant icon stands for "Plant"
+                _pl = label.startswith("Plant ")
+                _ico = self._seed_group_icon(kind, match_fn, plant_icon=_pl)
+                if _pl and _ico is not None:
+                    label = label[len("Plant "):]
                 area_menu.add_command(
-                    label=label,
+                    label=(" " + label) if _ico is not None else label,
                     state=("normal" if count else "disabled"),
                     command=lambda k=kind, mf=match_fn: self._on_plant_area_from_group(k, mf),
+                    **({"image": _ico, "compound": "left"} if _ico is not None else {}),
                 )
 
             menu.add_cascade(label="Plant All ▸", menu=area_menu)
@@ -17456,6 +18262,15 @@ class GardenApp(InspectorMixin):
             self._toast("Abbot Cyril will show you this part of the garden later.", level="info")
             return
 
+        # Seeds or the watering can in hand stay in hand (see
+        # _on_global_click_during_plant_cursor); only the shovel preview on
+        # the garden being left goes.
+        if getattr(self, "_plant_cursor_active", False):
+            try:
+                self._plant_preview_clear()
+            except Exception:
+                pass
+
         for tile in self._plot_tiles[self.active_plot_index]:
             try:
                 tile.grid_remove()
@@ -17506,6 +18321,11 @@ class GardenApp(InspectorMixin):
             pass
 
         self.render_all()
+        if getattr(self, "_plant_cursor_active", False):
+            try:
+                self.root.after_idle(self._plant_preview_refresh)
+            except Exception:
+                pass
 
     def _on_water_all(self):
         if not self._night_gate("watering"):
@@ -18266,11 +19086,11 @@ class GardenApp(InspectorMixin):
                     if str(donor_id) == str(plant.id):
                         # The plant's own pollen, put on by hand: genetically a
                         # self-pollination, so it is recorded as selfed.
-                        seed = Seed(f"Selfed by hand {seed_id} (#{plant.id})",
+                        seed = Seed(f"Selfed by hand {seed_id} (plant {plant.id})",
                                     seed_id, plant.id, None, dict(pheno), plant.generation,
                                     pod_index, child, parent_chain)
                     else:
-                        seed = Seed(f"Cross {seed_id} (♀#{plant.id} × ♂#{donor_id})",
+                        seed = Seed(f"Cross {seed_id} (♀{plant.id} × ♂{donor_id})",
                                     seed_id, plant.id, donor_id, dict(pheno), plant.generation,
                                     pod_index, child, parent_chain)
 
@@ -18285,7 +19105,7 @@ class GardenApp(InspectorMixin):
                         pheno = dict(getattr(plant, 'traits', {}))
                     self.seed_counter += 1
                     seed_id = f"H{ts}{self.seed_counter:02d}"
-                    seed = Seed(f"Seed {seed_id} from #{plant.id} (Day {self.garden.day})",
+                    seed = Seed(f"Seed {seed_id} from plant {plant.id} (Day {self.garden.day})",
                                 seed_id, plant.id, None, dict(pheno), plant.generation,
                                 pod_index, child, list(getattr(plant, 'ancestry', []) or []))
 
@@ -18392,6 +19212,13 @@ class GardenApp(InspectorMixin):
             # unaffected.
             if pod_record:
                 self._spend_task_minutes(self.HARVEST_MINUTES_PER_POD)
+                # the Inspect window's »harvested seeds« tally: every way of
+                # harvesting (the tool, the key, the menu, a pod clicked,
+                # Harvest All) counts the same (it used to miss some)
+                try:
+                    self._tally_seed_colors_from_pod_record(plant, pod_record)
+                except Exception:
+                    pass
                 # Keep every harvested seed (planted or not) for the TIE:
                 # seed colour and shape are seen at harvest.
                 try:
@@ -18425,6 +19252,14 @@ class GardenApp(InspectorMixin):
         pod marked »P« in the inspection window — the Harvest button, the
         S keys and »Harvest All« wait until then. True (with a hint) if
         this harvest has to wait."""
+        if getattr(self, "_tutorial_active", False) and getattr(self, "_tut_one_pod_k", None) is not None:
+            # (the tutorial's first harvest: one marked pod by hand first)
+            try:
+                self._toast("Cyril: First the marked pod, Gregor: click it in the "
+                            "inspection window.", level="warn")
+            except Exception:
+                pass
+            return True
         if not getattr(self, "_tutorial_pod_click_only", False):
             return False
         try:
@@ -18517,10 +19352,7 @@ class GardenApp(InspectorMixin):
                     self._tut_gate_quiet = False
                 if pod_record is None and getattr(self, "_tutorial_cross_pods_only", False):
                     break                   # (the tutorial: only the crossed pods)
-                # Was previously missing here, so "Harvest All" harvested
-                # everything correctly but silently left the inspector's
-                # seed-color tally unchanged.
-                self._tally_seed_colors_from_pod_record(plant, pod_record)
+                # (the tally: counted inside _on_harvest_selected now)
                 harvested_pods += 1
         finally:
             self._suppress_inspector_refresh = False
@@ -18612,6 +19444,7 @@ class GardenApp(InspectorMixin):
             p.roll_sowing_losses()        # Realistic: a few seeds fail
         except Exception:
             pass
+        self._crow_roll(p)
 
         # --- Parentage & selfing flag (Canonicalize parent order) ---
         try:
@@ -19018,7 +19851,7 @@ class GardenApp(InspectorMixin):
                  bg=BG, fg=INK).pack(anchor="w")
         tk.Label(title_box,
                  text="Set how many seeds to sow, pick a bag, then click a spot in the garden.",
-                 font=("Segoe UI", 10, "italic"), bg=BG, fg=MUTED).pack(anchor="w")
+                 font=("Segoe UI", 12, "italic"), bg=BG, fg=MUTED).pack(anchor="w")
 
         pager = tk.Frame(header, bg=BG)
         pager.pack(side="right", anchor="e")
@@ -19051,7 +19884,7 @@ class GardenApp(InspectorMixin):
                             padx=10, pady=4, cursor="hand2", relief="flat")
         filt_btn.pack(side="left")
         self._seed_filter_btn = filt_btn            # (the tutorial lets it glow)
-        filt_note = tk.Label(filt_toggle_row, text="", font=("Segoe UI", 10, "italic"),
+        filt_note = tk.Label(filt_toggle_row, text="", font=("Segoe UI", 12, "italic"),
                              bg=BG, fg=MUTED)
         filt_note.pack(side="left", padx=(10, 0))
         if not getattr(self, "_tutorial_active", False):
@@ -19082,8 +19915,8 @@ class GardenApp(InspectorMixin):
             _n0 = max(1, min(99, int(getattr(self, "_seed_sow_n", 1) or 1)))
         except Exception:
             _n0 = 1
-        if getattr(self, "_tut_no_plant_all", False):
-            _n0 = 1                          # (the tutorial's first sowing: one by one)
+        if getattr(self, "_tut_no_plant_all", False) and _n0 != 3:
+            _n0 = 1                          # (the tutorial's first sowing: Cyril asks for 3)
         sow_var = tk.StringVar(picker, value=str(_n0))
         picker._sow_var = sow_var
 
@@ -19095,7 +19928,7 @@ class GardenApp(InspectorMixin):
 
         sow_box = tk.Frame(filt_toggle_row, bg=BG)
         sow_box.pack(side="right")
-        tk.Label(sow_box, text="Seeds per »Plant«:", font=("Segoe UI", 11, "bold"), bg=BG,
+        tk.Label(sow_box, text="Seeds per sowing:", font=("Segoe UI", 12, "bold"), bg=BG,
                  fg=MUTED).pack(side="left", padx=(0, 8))
         _sow_job = {"id": None}
 
@@ -19122,11 +19955,13 @@ class GardenApp(InspectorMixin):
             a.bind("<Leave>", lambda e: (_sow_stop(), a.configure(bg="#e8e0cf")))
             a.bind("<Enter>", lambda e: a.configure(bg="#ddd3be"))
             return a
-        _sow_arrow("▼", -1).pack(side="left")
+        picker._sow_down = _sow_arrow("▼", -1)        # (the tutorial points at it)
+        picker._sow_down.pack(side="left")
         sow_entry = tk.Entry(sow_box, width=3, font=("Segoe UI", 13, "bold"),
                              textvariable=sow_var, justify="center", bd=1, relief="solid")
         sow_entry.pack(side="left", padx=3, ipady=1)
-        _sow_arrow("▲", 1).pack(side="left")
+        picker._sow_up = _sow_arrow("▲", 1)          # (the tutorial points at it)
+        picker._sow_up.pack(side="left")
 
         def _sow_wheel(e):
             _sow_bump(1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else -1)
@@ -19396,7 +20231,7 @@ class GardenApp(InspectorMixin):
                 pass
             return " · ".join(f"{c} {k}" for k, c in n.items() if c) or ""
 
-        lbl_page = tk.Label(pager, text="", font=("Segoe UI", 10), bg=BG, fg=MUTED)
+        lbl_page = tk.Label(pager, text="", font=("Segoe UI", 11), bg=BG, fg=MUTED)
 
         def _nav_button(text, cmd):
             return _FlatIconButton(pager, text=text, command=cmd, bg="#e8e0cf",
@@ -19435,6 +20270,10 @@ class GardenApp(InspectorMixin):
         def _start_planting(kind, match_fn, n):
             if self._tut_sowing_blocked(via_picker=True):
                 return                       # (the tutorial: that generation first)
+            _need = getattr(self, "_tut_sow_need", None) if getattr(self, "_tutorial_active", False) else None
+            if _need and int(n) != int(_need):
+                self._toast(f"Cyril: First set »Seeds per sowing« to {_need}, Gregor.", level="info")
+                return
             if hasattr(self, "_start_plant_cursor_mode"):
                 self._start_plant_cursor_mode(kind, match_fn, requested_n=n)
             _close_picker()
@@ -19466,6 +20305,7 @@ class GardenApp(InspectorMixin):
             card.pack_propagate(False)
             inner = tk.Frame(card, bg=CARD, padx=12, pady=10)
             inner.pack(fill="both", expand=True)
+            card._inner = inner              # (its height: see _render)
 
             # Title row: name (left), throw-away button (right)
             title = str(label)
@@ -19510,7 +20350,7 @@ class GardenApp(InspectorMixin):
                 bx = _FlatIconButton(top, text="" if _remove_img is not None else "✕",
                                      image=_remove_img, compound="center", bg=CARD,
                                      fg="#B02A2A", hover_bg="#efe6d4", disabled_bg=CARD,
-                                     font=("Segoe UI", 10), padx=3, pady=2,
+                                     font=("Segoe UI", 11), padx=3, pady=2,
                                      command=lambda k=kind, mf=match_fn, l=title: _delete_group(k, mf, l))
                 bx.configure(anchor="center")
                 if _remove_img is not None:
@@ -19527,7 +20367,7 @@ class GardenApp(InspectorMixin):
                 frow.pack(anchor="w")
                 _fic = _half_icon("flower_color", _mfc)
                 tk.Label(frow, text="flowered" if _fic is not None else f"flowered {_mfc}",
-                         font=("Segoe UI", 10, "italic"), bg=CARD, fg=MUTED).pack(side="left")
+                         font=("Segoe UI", 12, "italic"), bg=CARD, fg=MUTED).pack(side="left")
                 if _fic is not None:
                     tk.Label(frow, image=_fic, bg=CARD).pack(side="left", padx=(4, 0))
                 _dashed_line(inner)
@@ -19535,11 +20375,11 @@ class GardenApp(InspectorMixin):
                 sub = f"{count} random founder{'s' if count != 1 else ''}"
             else:
                 sub = _colour_text(kind, match_fn) or f"{count} seed{'s' if count != 1 else ''}"
-            tk.Label(inner, text=sub, font=("Segoe UI", 10, "italic"), bg=CARD,
+            tk.Label(inner, text=sub, font=("Segoe UI", 12, "italic"), bg=CARD,
                      fg=MUTED).pack(anchor="w")
             shp = _shape_text(kind, match_fn)
             if shp:
-                tk.Label(inner, text=shp, font=("Segoe UI", 10, "italic"), bg=CARD,
+                tk.Label(inner, text=shp, font=("Segoe UI", 12, "italic"), bg=CARD,
                          fg=MUTED).pack(anchor="w")
 
             # Middle: the bag (how many »Plant« sows: the counter at the top)
@@ -19672,9 +20512,25 @@ class GardenApp(InspectorMixin):
                          font=("Segoe UI", 12, "italic"),
                          bg=BG, fg=MUTED).grid(row=0, column=0, padx=40, pady=40)
             else:
+                cards = []
                 for i, g in enumerate(shown):
                     card = _build_card(grid, *g)
                     card.grid(row=i // 3, column=i % 3, padx=6, pady=6, sticky="n")
+                    cards.append(card)
+                # The cards have a fixed size; if a card's text needs more
+                # room (bigger fonts, a long name, several lines), all of
+                # them grow, so »Plant« and »All« never get squeezed.
+                try:
+                    grid.update_idletasks()
+                    need = max(c._inner.winfo_reqheight() for c in cards) + 2
+                    need_w = max(c._inner.winfo_reqwidth() for c in cards) + 2
+                    for c in cards:
+                        if need > CARD_H:
+                            c.configure(height=need)
+                        if need_w > CARD_W:
+                            c.configure(width=min(need_w, int(CARD_W * 1.5)))
+                except Exception:
+                    pass
 
             try:
                 picker.update_idletasks()
@@ -19734,12 +20590,24 @@ class GardenApp(InspectorMixin):
         try:
             normal_bg = self.button_style.get("bg", "#F4F4F4")
             normal_hover = self.button_style.get("activebackground", "#E4E4E4")
-            if self.running or getattr(self, "fast_forward", False):
+            _run = self.running or getattr(self, "fast_forward", False)
+            # drawn, in the style of the other time buttons (the ⏸ / ▶
+            # characters look different on every system)
+            _k = "pause" if _run else "play_box"
+            if getattr(self.pause_btn, "_icon_kind", None) != _k:
+                if getattr(self.pause_btn, "_icon_kind", None) is None:
+                    self._use_time_icon(self.pause_btn, _k)
+                else:
+                    _px, _py = getattr(self.pause_btn, "_icon_pad", (12, 6))
+                    self.pause_btn._icon_fn = (lambda col, _kk=_k, a=_px, b=_py:
+                                               self._time_icon(_kk, col, padx=a, pady=b))
+                self.pause_btn._icon_kind = _k
+            if _run:
                 self.pause_btn._hover_bg = normal_hover
-                self.pause_btn.configure(text="⏸", bg=normal_bg, fg="black")
+                self.pause_btn.configure(bg=normal_bg, fg="black")
             else:
                 self.pause_btn._hover_bg = "#F2BDBD"
-                self.pause_btn.configure(text="▶", bg="#F8D4D4", fg="#B02A2A")
+                self.pause_btn.configure(bg="#F8D4D4", fg="#B02A2A")
         except Exception:
             pass
 
@@ -19859,6 +20727,130 @@ class GardenApp(InspectorMixin):
 
     SUNNY_SEARCH_DAYS = 120
 
+    def _time_icon(self, kind, color="#222222", h=None, padx=0, pady=0):
+        """The time buttons' icons, drawn (the ▶ / ⏸ characters came out as
+        coloured emoji boxes on some systems): "slower" ‹, "faster" ›,
+        "play" ▶, "pause" ❚❚, "ff" ▶▶, "ff_sun" ▶▶ with the sun. Cached by
+        kind, colour and size."""
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+        except Exception:
+            return None
+        h = int(h or max(12, round(15 * UI_SCALE)))
+        if kind in ("pause", "play_box"):
+            h = int(round(h * 1.25))          # (a box looks smaller than a triangle)
+        # as tall as a line of the buttons' text, so every time button
+        # keeps the height of the text buttons beside it
+        try:
+            import tkinter.font as _tkf
+            box_h = int(_tkf.Font(root=self.root, font=self.font_button).metrics("linespace"))
+        except Exception:
+            box_h = h
+        key = (kind, str(color), h, box_h, int(padx or 0), int(pady or 0))
+        cache = self.__dict__.setdefault("_time_icon_cache", {})
+        if key in cache:
+            return cache[key]
+        try:
+            rgb = self.root.winfo_rgb(color)
+            col = (rgb[0] // 256, rgb[1] // 256, rgb[2] // 256, 255)
+            k = 4                                     # drawn large, then shrunk (smooth edges)
+            H = h * k
+            tri_w = int(H * 0.86)
+            if kind in ("slower", "faster"):
+                W = int(H * 0.72)
+                im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                d = ImageDraw.Draw(im)
+                sw = int(H * 0.27)
+                x0, x1 = sw * 0.75, W - sw * 0.75
+                pts = ([(x1, sw * 0.6), (x0, H / 2), (x1, H - sw * 0.6)] if kind == "slower"
+                       else [(x0, sw * 0.6), (x1, H / 2), (x0, H - sw * 0.6)])
+                d.line(pts, fill=col, width=sw, joint="curve")
+                for (px, py) in (pts[0], pts[2]):
+                    d.ellipse([px - sw / 2, py - sw / 2, px + sw / 2, py + sw / 2], fill=col)
+            elif kind == "play":
+                W = tri_w
+                im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                ImageDraw.Draw(im).polygon([(0, 0), (W, H / 2), (0, H)], fill=col)
+            elif kind == "step":
+                # the small ▶ of »▶ 1h«, with a little room before the text
+                gap = int(H * 0.24)
+                tw = int(tri_w * 0.74)
+                th = int(H * 0.86)
+                W = tw + gap
+                im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                y0 = (H - th) / 2
+                ImageDraw.Draw(im).polygon([(0, y0), (tw, H / 2), (0, y0 + th)], fill=col)
+            elif kind in ("pause", "play_box"):
+                # a rounded box with the bars (or ▶) inside, as the pause
+                # button looked before, in the weight of the other icons
+                W = H
+                im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                d = ImageDraw.Draw(im)
+                lw = int(H * 0.13)
+                d.rounded_rectangle([lw / 2, lw / 2, W - lw / 2, H - lw / 2], radius=int(H * 0.22),
+                                    outline=col, width=lw)
+                m = H * 0.28
+                if kind == "pause":
+                    bw = H * 0.14
+                    d.rectangle([m, m, m + bw, H - m], fill=col)
+                    d.rectangle([W - m - bw, m, W - m, H - m], fill=col)
+                else:
+                    d.polygon([(m + H * 0.03, m - H * 0.02), (W - m + H * 0.06, H / 2),
+                               (m + H * 0.03, H - m + H * 0.02)], fill=col)
+            else:                                     # "ff" / "ff_sun"
+                gap = int(H * 0.06)
+                W = 2 * tri_w + gap
+                im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                d = ImageDraw.Draw(im)
+                for x in (0, tri_w + gap):
+                    d.polygon([(x, 0), (x + tri_w, H / 2), (x, H)], fill=col)
+            im = im.resize((max(1, im.width // k), h), Image.LANCZOS)
+            if kind == "ff_sun":
+                sun = None
+                path = os.path.join(ICONS_DIR, "weather", "sunny.png")
+                if os.path.exists(path):
+                    sun = Image.open(path).convert("RGBA")
+                    bb = sun.getbbox()
+                    if bb:
+                        sun = sun.crop(bb)
+                    sz = int(h * 1.45)
+                    sun.thumbnail((sz, sz), Image.LANCZOS)
+                if sun is not None:
+                    gap2 = max(4, h // 3)
+                    out = Image.new("RGBA", (im.width + gap2 + sun.width, max(h, sun.height)),
+                                    (0, 0, 0, 0))
+                    out.alpha_composite(im, (0, (out.height - h) // 2))
+                    out.alpha_composite(sun, (im.width + gap2, (out.height - sun.height) // 2))
+                    im = out
+            # the button's own padding goes into the picture (a Label shows
+            # an image without its padx/pady)
+            px_, py_ = int(padx or 0), int(pady or 0)
+            bh = max(box_h, im.height) + 2 * py_
+            pad = Image.new("RGBA", (im.width + 2 * px_, bh), (0, 0, 0, 0))
+            pad.alpha_composite(im, (px_, (bh - im.height) // 2))
+            im = pad
+            ph = ImageTk.PhotoImage(im, master=self.root)
+        except Exception:
+            return None
+        cache[key] = ph
+        return ph
+
+    def _use_time_icon(self, btn, kind):
+        """The button shows the drawn icon `kind` instead of its text (the
+        text stays as a fallback if the icon can't be drawn)."""
+        try:
+            px, py = int(float(btn.cget("padx"))), int(float(btn.cget("pady")))
+        except Exception:
+            px, py = 12, 6
+        fn = lambda col, _k=kind, _px=px, _py=py: self._time_icon(_k, col, padx=_px, pady=_py)
+        img = fn(getattr(btn, "_base_fg", "black"))
+        if img is None:
+            return
+        btn._icon_fn = fn
+        btn._icon_pad = (px, py)
+        btn.image = img
+        tk.Label.configure(btn, image=img, text="", compound="center", padx=0, pady=0)
+
     def _sunny_ff_icon(self, size=22):
         """The sun of the »▶▶ ☀« button: icons/weather/sunny.png if there is
         one, otherwise a small sun drawn here (None: text only)."""
@@ -19932,6 +20924,20 @@ class GardenApp(InspectorMixin):
         """Fast-forwards to the next sunny morning (see _good_garden_hour),
         then sets the pace to real time."""
         old_check = getattr(self, "_ff_stop_check", None)
+        # never the morning it already is: a fine morning of another day
+        # (pressed at 8:00 on a sunny day, it went on to 9:00)
+        try:
+            g0 = self.garden
+            start_day = (int(g0.year), int(g0.month), int(g0.day_of_month))
+        except Exception:
+            start_day = None
+
+        def _today():
+            try:
+                g = self.garden
+                return (int(g.year), int(g.month), int(g.day_of_month))
+            except Exception:
+                return None
 
         def _check():
             try:
@@ -19939,7 +20945,7 @@ class GardenApp(InspectorMixin):
                     return True
             except Exception:
                 pass
-            return self._good_garden_hour()
+            return self._good_garden_hour() and _today() != start_day
 
         self._ff_stop_check = _check
         self._ff_quiet_stop = True
@@ -20753,7 +21759,7 @@ class GardenApp(InspectorMixin):
                                 justify="center", cursor="hand2")
             name_lbl.pack(padx=28, pady=(0, 2))
             # Hover the name to see a few numbers about that garden.
-            stats_lbl = tk.Label(body, text="", font=("Segoe UI", 10, "italic"),
+            stats_lbl = tk.Label(body, text="", font=("Segoe UI", 12, "italic"),
                                  bg="#f5eee0", fg="#6b5a44", height=1)
             stats_lbl.pack(padx=28, pady=(0, 12))
             if stats:
@@ -21505,7 +22511,7 @@ class GardenApp(InspectorMixin):
         col.pack(side="left", fill="both", expand=True)
         tk.Label(col, text="\u2714  Plant imported", font=("Segoe UI", 11, "bold"),
                  bg=BG, fg="#7A9A3C").pack(anchor="w")
-        tk.Label(col, text=f"Plant #{info.get('orig_id')}", font=("Segoe UI", 16, "bold"),
+        tk.Label(col, text=f"Plant {info.get('orig_id')}", font=("Segoe UI", 16, "bold"),
                  bg=BG, fg=INK).pack(anchor="w")
         if garden and garden != "another garden":
             tk.Label(col, text=f"from »{garden}«", font=("Segoe UI", 11, "italic"), bg=BG,
@@ -21514,7 +22520,7 @@ class GardenApp(InspectorMixin):
                  font=("Segoe UI", 12), bg=BG, fg=INK, wraplength=360,
                  justify="left").pack(anchor="w", pady=(10, 0))
         tk.Label(col, text="Imported plants and their offspring don't count for missions "
-                           "or achievements.", font=("Segoe UI", 10, "italic"), bg=BG,
+                           "or achievements.", font=("Segoe UI", 12, "italic"), bg=BG,
                  fg=MUTED, wraplength=360, justify="left").pack(anchor="w", pady=(6, 0))
         bar = tk.Frame(outer, bg=BG)
         bar.pack(fill="x", pady=(14, 0))
@@ -21609,7 +22615,7 @@ class GardenApp(InspectorMixin):
             text="Select All",
             variable=select_all_var,
             command=toggle_all,
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 11, "bold"),
             bg="#f0f0f0"
         ).pack(anchor="w", padx=5)
         
@@ -21674,7 +22680,7 @@ class GardenApp(InspectorMixin):
                 cb_frame,
                 text=display_name,
                 variable=var,
-                font=("Segoe UI", 10),
+                font=("Segoe UI", 11),
                 bg="white",
                 anchor="w"
             )
@@ -21735,7 +22741,7 @@ class GardenApp(InspectorMixin):
             command=delete_selected,
             bg="#d32f2f",
             fg="white",
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 11, "bold"),
             padx=20,
             pady=5
         ).pack(side="left", padx=5)
@@ -21746,7 +22752,7 @@ class GardenApp(InspectorMixin):
             command=cancel,
             bg="#757575",
             fg="white",
-            font=("Segoe UI", 10),
+            font=("Segoe UI", 11),
             padx=20,
             pady=5
         ).pack(side="left", padx=5)
@@ -22206,7 +23212,7 @@ class GardenApp(InspectorMixin):
             footer = tk.Frame(win, bg=self.grid_bg)
             footer.pack(fill="x", padx=10, pady=(0, 10))
             _FlatIconButton(
-                footer, text="Close", font=("Segoe UI", 10, "bold"),
+                footer, text="Close", font=("Segoe UI", 11, "bold"),
                 bg=_SETTINGS_ACCENT, fg="white", hover_bg=_SETTINGS_SIDEBAR_BG,
                 padx=16, pady=6, command=win.destroy,
             ).pack(side="right")
@@ -22304,7 +23310,8 @@ class GardenApp(InspectorMixin):
     # deleted. Kept: the Game Settings and the garden size (wizard), the
     # game's own data files and anything exported by the player.
     # ------------------------------------------------------------------
-    _PROFILE_FILES = ("achievements.json", "species_identified.json", "last_realm.json",
+    _PROFILE_FILES = ("achievements.json", "species_identified.json", "species_found.json",
+                      "last_realm.json",
                       "temperature_measurements.json", "modern_temperature_measurements.json")
 
     def _profile_paths(self):
@@ -22588,7 +23595,7 @@ class GardenApp(InspectorMixin):
         def _check(parent, text, var, command, icon=None):
             tk.Checkbutton(
                 parent, text=(" " + text) if icon else text, variable=var, command=command,
-                font=("Segoe UI", 10), bg=PANEL_BG, activebackground=PANEL_BG,
+                font=("Segoe UI", 11), bg=PANEL_BG, activebackground=PANEL_BG,
                 anchor="w", justify="left", wraplength=330 if icon else 360,
                 image=_icon(icon), compound="left",
             ).pack(fill="x", pady=2)
@@ -22600,7 +23607,7 @@ class GardenApp(InspectorMixin):
                 tk.Radiobutton(
                     row, text=text, variable=var, value=value,
                     command=lambda v=value: command(v),
-                    font=("Segoe UI", 10), bg=PANEL_BG, activebackground=PANEL_BG,
+                    font=("Segoe UI", 11), bg=PANEL_BG, activebackground=PANEL_BG,
                 ).pack(side="left", padx=(0, 10))
 
         def _radio_col(parent, options, var, command):
@@ -22608,14 +23615,14 @@ class GardenApp(InspectorMixin):
                 tk.Radiobutton(
                     parent, text=text, variable=var, value=value,
                     command=lambda v=value: command(v),
-                    font=("Segoe UI", 10), bg=PANEL_BG, activebackground=PANEL_BG,
+                    font=("Segoe UI", 11), bg=PANEL_BG, activebackground=PANEL_BG,
                     anchor="w", justify="left", wraplength=360,
                 ).pack(fill="x", padx=(6, 0))
 
         def _dialog_button(parent, text, command, icon=None):
             img = _icon(icon)
             _FlatIconButton(
-                parent, text=(" " + text) if img else text, font=("Segoe UI", 10),
+                parent, text=(" " + text) if img else text, font=("Segoe UI", 11),
                 image=img or None, compound="left" if img else None,
                 bg="#efe3cc", hover_bg="#e4d4b2", fg="black",
                 padx=10, pady=5, command=command,
@@ -22643,7 +23650,7 @@ class GardenApp(InspectorMixin):
         # off the bottom of smaller screens (and wouldn't scroll on a Mac).
         def _note(parent, text):
             tk.Label(
-                parent, text=text, font=("Segoe UI", 9, "italic"),
+                parent, text=text, font=("Segoe UI", 12, "italic"),
                 bg=PANEL_BG, fg="#7a6a50", anchor="w", justify="left", wraplength=380,
             ).pack(fill="x", pady=(2, 6))
 
@@ -22699,7 +23706,7 @@ class GardenApp(InspectorMixin):
                     panel, text=text, variable=self._plant_style_var, value=value,
                     command=lambda v=value: self._set_plant_style(v),
                     image=previews.get(value) or "", compound="left",
-                    font=("Segoe UI", 10), bg=PANEL_BG, activebackground=PANEL_BG,
+                    font=("Segoe UI", 11), bg=PANEL_BG, activebackground=PANEL_BG,
                     anchor="w", justify="left", wraplength=300, padx=4,
                 ).pack(fill="x", padx=(6, 0))
 
@@ -22806,7 +23813,7 @@ class GardenApp(InspectorMixin):
 
             _check(panel, "Sound Effects", sfx_on_var, _on_sfx_toggle, icon="speaker")
 
-            tk.Label(panel, text="Sound Effects Volume", font=("Segoe UI", 9),
+            tk.Label(panel, text="Sound Effects Volume", font=("Segoe UI", 11),
                      bg=PANEL_BG, fg=HEADING_FG, anchor="w").pack(fill="x", pady=(2, 0))
             # Built without `command` first, positioned via .set(), THEN
             # given a command — see _open_audio_settings_dialog for why:
@@ -22825,7 +23832,7 @@ class GardenApp(InspectorMixin):
             _check(panel, "Background Music (incl. rain)", music_on_var, _on_music_toggle,
                    icon="music")
 
-            tk.Label(panel, text="Music Volume", font=("Segoe UI", 9),
+            tk.Label(panel, text="Music Volume", font=("Segoe UI", 11),
                      bg=PANEL_BG, fg=HEADING_FG, anchor="w").pack(fill="x", pady=(2, 0))
             music_scale = tk.Scale(
                 panel, from_=0, to=100, orient="horizontal", length=280,
@@ -22881,19 +23888,19 @@ class GardenApp(InspectorMixin):
         footer.pack(fill="x", padx=20, pady=(0, 16))
 
         _FlatIconButton(
-            footer, text="Reset to Defaults", font=("Segoe UI", 10),
+            footer, text="Reset to Defaults", font=("Segoe UI", 11),
             bg="#efe3cc", hover_bg="#e4d4b2", fg="black",
             padx=12, pady=6, command=_on_reset_clicked,
         ).pack(side="left")
 
         _FlatIconButton(
-            footer, text="Clear Profile…", font=("Segoe UI", 10),
+            footer, text="Clear Profile…", font=("Segoe UI", 11),
             bg="#efe3cc", hover_bg="#e8c8c0", fg="#B02A2A",
             padx=12, pady=6, command=lambda: self._clear_profile(parent=win),
         ).pack(side="left", padx=(10, 0))
 
         _FlatIconButton(
-            footer, text="Close", font=("Segoe UI", 10, "bold"),
+            footer, text="Close", font=("Segoe UI", 11, "bold"),
             bg=ACCENT, fg="white", hover_bg=SIDEBAR_BG,
             padx=16, pady=6, command=win.destroy,
         ).pack(side="right")
@@ -23074,11 +24081,11 @@ class GardenApp(InspectorMixin):
                          anchor="w", justify="left", wraplength=440)
             t.pack(fill="x")
             sub = "  \u00b7  ".join(x for x in (f"saved {saved}", sim) if x)
-            l2 = tk.Label(card, text=sub, font=("Segoe UI", 10), bg=CARD, fg=MUTED, anchor="w")
+            l2 = tk.Label(card, text=sub, font=("Segoe UI", 11), bg=CARD, fg=MUTED, anchor="w")
             l2.pack(fill="x")
             parts = [card, t, l2]
             if stats:
-                l3 = tk.Label(card, text=stats, font=("Segoe UI", 10, "italic"), bg=CARD,
+                l3 = tk.Label(card, text=stats, font=("Segoe UI", 12, "italic"), bg=CARD,
                               fg=MUTED, anchor="w")
                 l3.pack(fill="x")
                 parts.append(l3)
@@ -23204,6 +24211,9 @@ class GardenApp(InspectorMixin):
                     'weak_blocks_flowering': getattr(tile.plant, 'weak_blocks_flowering', False),
                     'growth_pace': getattr(tile.plant, 'growth_pace', 1.0),
                     'sprout_fails': getattr(tile.plant, 'sprout_fails', False),
+                    'crow_fate': getattr(tile.plant, 'crow_fate', False),
+                    'last_harvest': getattr(tile.plant, 'last_harvest', False),
+                    'crow_day': getattr(tile.plant, 'crow_day', 0),
                     'fruit_fails': getattr(tile.plant, 'fruit_fails', False),
                     'late_season_stress': getattr(tile.plant, 'late_season_stress', False),
                     # Emasculation-dialog progress if the player cancelled
@@ -23322,6 +24332,9 @@ class GardenApp(InspectorMixin):
             'law2_first_plant':    getattr(self, 'law2_first_plant', None),
             'law3_first_plant':    getattr(self, 'law3_first_plant', None),
             'law_unlock_traits':   getattr(self, 'law_unlock_traits', None) or {},
+            'crow_counts':         [int(getattr(self, '_crow_sown', 0) or 0),
+                                    int(getattr(self, '_crow_fated', 0) or 0),
+                                    int(getattr(self, '_crow_taken', 0) or 0)],
             'law2_ratio_ui':       getattr(self, 'law2_ratio_ui', ''),
             'law3_ratio_ui':       getattr(self, 'law3_ratio_ui', ''),
             '_genotype_revealed':  getattr(self, '_genotype_revealed', False),
@@ -23425,6 +24438,10 @@ class GardenApp(InspectorMixin):
             self.wildlife_visits = {}
         try:
             self._bruchus_caught = int(save_data.get("bruchus_caught", 0) or 0)
+            try:
+                self.root.after(200, self._refresh_jar_button)
+            except Exception:
+                pass
             if "bruchus_free" in save_data:
                 self._bruchus_free = int(save_data.get("bruchus_free", 0) or 0)
             else:
@@ -23558,6 +24575,11 @@ class GardenApp(InspectorMixin):
         self.law3_first_plant     = law_flags.get('law3_first_plant', None)
         _lut = law_flags.get('law_unlock_traits')
         self.law_unlock_traits = _lut if isinstance(_lut, dict) else {}
+        try:
+            self._crow_sown, self._crow_fated, self._crow_taken = (
+                int(v) for v in (law_flags.get('crow_counts') or (0, 0, 0)))
+        except Exception:
+            self._crow_sown = self._crow_fated = self._crow_taken = 0
         self.law2_ratio_ui        = law_flags.get('law2_ratio_ui', 'Ratio __:__')
         self.law3_ratio_ui        = law_flags.get('law3_ratio_ui', 'Ratio __:__:__:__')
         self._genotype_revealed   = law_flags.get('_genotype_revealed', False)
@@ -23781,6 +24803,10 @@ class GardenApp(InspectorMixin):
             except Exception:
                 plant.growth_pace = 1.0
             plant.sprout_fails = bool(plant_data.get('sprout_fails', False))
+            plant.crow_fate = bool(plant_data.get('crow_fate', False))
+            plant.last_harvest = bool(plant_data.get('last_harvest', False))
+            plant.crow_day = int(plant_data.get('crow_day', 0) or 0)
+            plant.crow_pending = False
             plant.fruit_fails = bool(plant_data.get('fruit_fails', False))
             plant.late_season_stress    = plant_data.get('late_season_stress', False)
             plant.anthers_removed_progress = int(plant_data.get('anthers_removed_progress', 0) or 0)
@@ -24197,8 +25223,8 @@ class GardenApp(InspectorMixin):
                 top._imgs.append(sun_)
             keys([
                 ("Space", "Pause / run"),
+                ("<  /  >", "Slower / faster (also " + mod + " + ← / →)"),
                 ("⏵1h", "One hour on"),
-                (mod + " + ← / →", "Slower / faster (also " + mod + " + < / >)"),
                 ("▶▶", "Fast Forward (key F): jump days ahead. Press it again to stop."),
                 (("▶▶", "Skip to the next sunny morning", sun_) if sun_ is not None
                  else ("▶▶☀", "Skip to the next sunny morning")),
@@ -24700,7 +25726,10 @@ class GardenApp(InspectorMixin):
                  "click it to catch it. Caught weevils go into a jar."),
                 (_crow_icon(), "A crow comes down now and then, at real time or a little "
                  "faster, by day and without rain: it hops from plot to plot and pecks "
-                 "about. Click it and it flies away. Game Settings ▸ Wildlife ▸ Birds."),
+                 "about. Click it and it flies away. Now and then (about one seed in 50) "
+                 "a crow pulls a freshly sown pea out of the ground and flies off with it: "
+                 "click it away in time and the pea is safe. At faster speeds the pea is "
+                 "simply gone. Game Settings ▸ Wildlife ▸ Birds."),
             ], size=32)
 
         def _crow_icon():
@@ -25020,7 +26049,7 @@ class GardenApp(InspectorMixin):
                 if late_onset and not getattr(plant, "late_season_stress", False):
                     plant.late_season_stress = True
                     try:
-                        self._toast(f"Plant #{pid} showing late-season stress.", level="warn")
+                        self._toast(f"Plant {pid} showing late-season stress.", level="warn")
                     except Exception:
                         pass
                 if daily_damage > 0:
@@ -25031,7 +26060,7 @@ class GardenApp(InspectorMixin):
                         _cause = ("killed by January frost" if m == 1
                                   else "killed by December freeze" if m == 12
                                   else "died from autumn cold")
-                        self._plant_dies_soon(plant, f"Plant #{pid} {_cause}.")
+                        self._plant_dies_soon(plant, f"Plant {pid} {_cause}.")
 
         try:
             try:
@@ -25057,7 +26086,7 @@ class GardenApp(InspectorMixin):
             for ev in events or []:
                 try:
                     if str(ev.get('type','')).lower() == 'senescence_start':
-                        self._toast(f"Plant #{ev.get('plant_id')} entered senescence")
+                        self._toast(f"Plant {ev.get('plant_id')} entered senescence")
                 except Exception:
                     pass
                 pid = ev.get("plant_id")
@@ -25098,13 +26127,13 @@ class GardenApp(InspectorMixin):
                         setattr(plant, "health", new_health)
                         if new_health <= 0 and getattr(plant, "alive", True):
                             if "critical_stress" in etype or "chronic" in etype:
-                                death_msg = f"Plant #{pid} died from prolonged stress"
+                                death_msg = f"Plant {pid} died from prolonged stress"
                             elif "senescent" in etype or "wither" in etype:
-                                death_msg = f"Plant #{pid} died of old age"
+                                death_msg = f"Plant {pid} died of old age"
                             elif is_lethal:
-                                death_msg = f"Plant #{pid} killed by freeze"
+                                death_msg = f"Plant {pid} killed by freeze"
                             else:
-                                death_msg = f"Plant #{pid} died from health failure"
+                                death_msg = f"Plant {pid} died from health failure"
                             self._plant_dies_soon(plant, death_msg)
                     except Exception:
                         pass
@@ -25123,7 +26152,7 @@ class GardenApp(InspectorMixin):
                         if getattr(plant, "alive", False):
                             # a hard frost night: dead by the morning
                             self._plant_dies_soon(
-                                plant, f"Plant #{pid} killed by freeze — {ev.get('message','')}",
+                                plant, f"Plant {pid} killed by freeze — {ev.get('message','')}",
                                 hours=(1, 8))
                     except Exception:
                         pass
@@ -25305,6 +26334,11 @@ class GardenApp(InspectorMixin):
         they can show this specific reason instead of a generic,
         misleading fallback message.
         """
+        # The tutorial: no working hours (a task Cyril has set must never
+        # wait for the morning); missions and free play keep them
+        if getattr(self, "_tutorial_active", False):
+            self._last_night_block_reason = None
+            return True
         try:
             hour = int(getattr(self.garden, "clock_hour", 8)) % 24
 
@@ -25494,8 +26528,8 @@ class GardenApp(InspectorMixin):
         outer.pack(fill="both", expand=True)
         tk.Label(outer, text="\u2744  Winter has come", font=("Segoe UI", 18, "bold"),
                  bg=BG, fg=INK).pack(anchor="w")
-        tk.Label(outer, text=("Nothing can be sown until spring. Skip ahead to "
-                              "St. Gregory's Day, 12 March, when the farmers begin to sow?"),
+        tk.Label(outer, text=("Nothing can be sown until spring. Skip ahead to mid-April, "
+                              "when the snow has gone and the ground is ready for sowing?"),
                  font=("Segoe UI", 14), bg=BG, fg=MUT, wraplength=420,
                  justify="left").pack(anchor="w", pady=(8, 18))
         bar = tk.Frame(outer, bg=BG)
@@ -25566,22 +26600,38 @@ class GardenApp(InspectorMixin):
                 self.root.after(250, lambda: _set_bgm_speed_mode(_bgm_base_mode))
 
     def _skip_to_spring(self):
-        """Fast-forward to St. Gregory's Day, 12 March, 6 a.m. — the old
-        farmers' day for sowing (»Gregor zeigt dem Bauern an, dass im Feld
-        er säen kann«), and Brother Gregor's own name day."""
+        """Fast-forward to mid-April (15 April, 8 a.m.): the snow is surely
+        gone by then and the grass green, and the peas can be sown. What is
+        left of the winter's snow melts on arrival."""
         try:
             g = self.garden
             y, m = int(g.year), int(g.month)
             ty = y + 1 if m == 12 else y
             now = dt.datetime(y, m, int(g.day_of_month), int(g.clock_hour) % 24)
-            target = dt.datetime(ty, 3, 12, 6)
+            target = dt.datetime(ty, 4, 15, 8)
             hours = int((target - now).total_seconds() // 3600)
             if hours > 0:
                 self._run_fast_forward(hours)
-                self._toast("St. Gregory's Day! The farmers say Gregory tells them it is "
-                            "time to sow. And your name day, Brother Gregor.", level="info")
+                # (only if it got there: a Fast Forward can be stopped early)
+                if (4, 15) <= (int(g.month), int(g.day_of_month)) <= (10, 31):
+                    self._spring_thaw()
+                    self._toast("Mid-April: the snow has gone and the ground is ready. "
+                                "Time to sow, Brother Gregor.", level="info")
         except Exception:
             logging.error("Skipping winter failed", exc_info=True)
+
+    def _spring_thaw(self):
+        """What is left of the winter's snow melts at once (after skipping
+        the winter): the spring grass shows."""
+        try:
+            for t in list(self._all_plot_tiles()):
+                if float(getattr(t, "snow_cover", 0.0) or 0.0) > 0.0:
+                    t.set_snow_cover(0.0)
+                t._snow_since_hour = None
+            self._snow_any = False
+            self.render_all()
+        except Exception:
+            logging.debug("spring thaw failed", exc_info=True)
 
     def _night_gate_sowing(self):
         """Backward-compatible alias — see _night_gate. Also covers rain
@@ -27069,12 +28119,12 @@ def _ask_grid_size(root, existing_config=None, in_game=False):
 
     # What this size means on this screen (updates as the numbers change)
     verdict = tk.Label(main, text="", justify="left", wraplength=340,
-                       bg=_SETTINGS_PANEL_BG, font=("Segoe UI", 10, "bold"))
+                       bg=_SETTINGS_PANEL_BG, font=("Segoe UI", 11, "bold"))
     verdict.grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 2))
     tk.Label(main, text="More columns and rows give more plants, but smaller plots."
                         + (" Takes effect at the next start." if in_game else ""),
              justify="left", wraplength=340,
-             bg=_SETTINGS_PANEL_BG, fg="#7a6a55", font=("Segoe UI", 9, "italic"),
+             bg=_SETTINGS_PANEL_BG, fg="#7a6a55", font=("Segoe UI", 12, "italic"),
              ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 8))
 
     def _plot_px_now():
@@ -27180,12 +28230,12 @@ def _ask_grid_size(root, existing_config=None, in_game=False):
     # button showed up as a plain white box with invisible white text).
     ok_btn = _make_flat_button_raw(
         btns, "OK", on_ok, bg=_SETTINGS_ACCENT, fg="white",
-        hover_bg=_SETTINGS_SIDEBAR_BG, font=("Segoe UI", 10, "bold"))
+        hover_bg=_SETTINGS_SIDEBAR_BG, font=("Segoe UI", 11, "bold"))
     ok_btn.pack(side="right", padx=(6, 0))
     cancel_btn = _make_flat_button_raw(
         btns, "Cancel", on_cancel, bg=_SETTINGS_BUTTON_BG,
         fg=_SETTINGS_HEADING_FG, hover_bg=_SETTINGS_BUTTON_BG_ACTIVE,
-        font=("Segoe UI", 10))
+        font=("Segoe UI", 11))
     cancel_btn.pack(side="right")
 
     win.bind("<Return>", lambda e: on_ok())
@@ -27210,6 +28260,7 @@ def main():
     except Exception:
         pass
     root = tk.Tk()
+    _hide_root_while_loading(root)
     handler = CrashHandler()
     handler.install()
     # Load last used settings (if any)

@@ -14,6 +14,9 @@ pictures (plant_export.seed_pil):
                         fade, 1 in 2, 1 in 4, … 1 in 32 by the F6
   hybrid_line_picture   (the Keep the Hybrid Alive aim) the line kept going
                         through a hybrid found in each generation
+  diagram_four_generations  (Four Generations) two selfed lines, thirty
+                        plants in each generation: the hidden white
+                        shows in the purple line, the white line stays white
   diagram_dihybrid      two traits (seed shape and colour): the four kinds
                         the hybrid passes on, the sixteen combinations of
                         its own peas, 9 : 3 : 3 : 1
@@ -553,4 +556,73 @@ def diagram_hybrid_fade(app, parent, bg):
     except Exception:
         import logging
         logging.debug("hybrid fade diagram", exc_info=True)
+        return None
+
+
+def diagram_four_generations(app, parent, bg):
+    """Two lines, each pollinating itself for four generations, thirty
+    plants in each (eight drawn): a purple starter carrying white hidden,
+    whose families show white now and then, and a white one that stays
+    white. The ringed plant's own seeds make the next generation."""
+    try:
+        import missions as _ms
+        SIB = getattr(_ms, "GENS_SIBLINGS", 30)
+        W, H, S, DX = 680, 372, 22, 27
+        c = tk.Canvas(parent, width=W, height=H, bg=bg, highlightthickness=0, bd=0)
+        fb = ("Segoe UI", 12, "bold")
+        f = ("Segoe UI", 11)
+        it = ("Segoe UI", 10, "italic")
+        RING = "#c8962e"
+        c.create_text(14, 18, text=f"{SIB} plants in every generation", font=fb, fill=INK,
+                      anchor="w")
+        c.create_text(14, 40, text=("every plant pollinates itself; the ringed one's own "
+                                    "seeds grow the next generation"), font=it, fill=MUTED,
+                      anchor="w")
+        ys = (104, 164, 224, 284)
+        c.create_text(30, 72, text="gen.", font=("Segoe UI", 10, "bold"), fill=MUTED)
+        for g, y in enumerate(ys, 1):
+            c.create_text(30, y, text=str(g), font=fb, fill=MUTED)
+        P, Wh = "purple", "white"
+        lines = (
+            (66, "purple starter, white hidden in it",
+             ([P] * 8, [P, P, Wh, P, P, Wh, P, P], [P, P, P, Wh, P, P, P, P], [P] * 8),
+             (None, 3, 1, None), "white shows up in its families"),
+            (376, "white starter", ([Wh] * 8,) * 4, (None, 2, 5, None),
+             "white hides nothing: always white"),
+        )
+        curves = []
+        for x0, head, rows, rings, foot in lines:
+            c.create_image(x0 + 10, 72, image=_icon("flower_color",
+                                                    "purple" if "purple" in head else "white",
+                                                    18))
+            c.create_text(x0 + 24, 72, text=head, font=f, fill=INK, anchor="w")
+            mid = x0 + 10 + 3.5 * DX
+            prev = None
+            for g, (y, forms, rk) in enumerate(zip(ys, rows, rings), 1):
+                if g == 1:
+                    xs = [mid]
+                    forms = forms[:1]
+                    rk = 0
+                else:
+                    xs = [x0 + 10 + i * DX for i in range(8)]
+                    c.create_text(xs[-1] + 20, y, text=f"\u2026 \u00d7{SIB}", font=f,
+                                  fill=MUTED, anchor="w")
+                if prev is not None:
+                    curves.append((prev[0], prev[1] + S / 2 + 6, mid, y - S / 2 - 5, False))
+                for x, fm in zip(xs, forms):
+                    c.create_image(x, y, image=_icon("flower_color", fm, S))
+                if rk is not None and g < len(ys):
+                    r = S / 2 + 4
+                    x = xs[rk]
+                    c.create_oval(x - r, y - r, x + r, y + r, outline=RING, width=2.2)
+                    prev = (x, y)
+            c.create_text(x0, 322, text=foot, font=it, fill=MUTED, anchor="w")
+        c.create_text(14, H - 18, text=(f"One plant a generation may never show the hidden "
+                                         f"colour; among {SIB}, it has nowhere to hide."),
+                      font=it, fill=INK, anchor="w")
+        _smooth_lines(c, curves, W, H)
+        return c
+    except Exception:
+        import logging
+        logging.debug("four generations diagram", exc_info=True)
         return None

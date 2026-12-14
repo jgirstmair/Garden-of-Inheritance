@@ -296,9 +296,10 @@ def lines_pil(lines, w, h, colour, width=1.3, ss=3):
 
 def curve_svg(x1, y1, x2, y2, stroke, dashed=False, width=1.2):
     (cx1, cy1), (cx2, cy2) = curve_ctrl(x1, y1, x2, y2)
+    dash = ' stroke-dasharray="4 3"' if dashed else ""     # (no backslash in the f-string: Python 3.10)
     return (f'<path d="M{x1:.1f} {y1:.1f} C{cx1:.1f} {cy1:.1f} {cx2:.1f} {cy2:.1f} '
             f'{x2:.1f} {y2:.1f}" fill="none" stroke="{stroke}" stroke-width="{width}" '
-            f'stroke-linecap="round"{" stroke-dasharray=\"4 3\"" if dashed else ""}/>')
+            f'stroke-linecap="round"{dash}/>')
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +328,7 @@ def _layout(spec):
         top_g = []
     elif spec["selfed_from"]:
         out.append(("img", 360, 34, key, mom["form"], P, False))
-        T(360, 66, f"#{mom['id']}  {mom['text']}", 11, False, INK, "center", "L")
+        T(360, 66, f"plant {mom['id']}  {mom['text']}", 11, False, INK, "center", "L")
         T(360 + 70, 34, "(pollinated itself)", 9, False, MUTED, "w")
         gs = sorted(set(mom["geno"] or ()), key=lambda a: (a != spec["dom"], a))
         top_g = [(360 + (i - (len(gs) - 1) / 2) * 50, a, "m") for i, a in enumerate(gs)]
@@ -337,7 +338,7 @@ def _layout(spec):
                 continue
             if who["form"]:
                 out.append(("img", x, 34, key, who["form"], P, False))
-            T(x, 66, f"#{who['id']}  {who['text']}", 11, False, INK, "center", "L")
+            T(x, 66, f"plant {who['id']}  {who['text']}", 11, False, INK, "center", "L")
         T(360, 34, "×", 16, True, INK, "center")
         top_g = []
         for x, who, tag in ((260, mom, "m"), (460, dad, "f")):
@@ -354,7 +355,7 @@ def _layout(spec):
     for x in f1:
         out.append(("img", x, 196, key, pl["form"], P, x == f1[0]))
         T(x, 228, pl["text"], 13, True, INK, "center", "L")
-    T(f1[0], 244, f"#{pl['id']}", 10, False, MUTED, "center")
+    T(f1[0], 244, f"plant {pl['id']}", 10, False, MUTED, "center")
     T(385, 196, "×", 16, True, INK, "center")
     T(385, 172, "(its own pollen)", 9, False, MUTED, "center")
     # lines from the parents' elements that made it

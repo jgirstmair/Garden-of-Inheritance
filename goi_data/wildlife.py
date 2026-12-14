@@ -1355,7 +1355,7 @@ class WildlifeManager:
         except Exception:
             icon_drop = 3
 
-        icx = ts // 2 + water_thick // 2
+        icx = ts // 2                       # (the plant is centred on the plot)
         icy = ts // 2 - health_thick // 2 - icon_lift + icon_drop
 
         # Half-dimensions of the wildlife image — need to stay inside canvas bounds
@@ -1463,7 +1463,7 @@ class WildlifeManager:
             except Exception:
                 icon_drop = 3
             pw, ph = pil.size
-            x0 = ts // 2 + water_thick // 2 - pw // 2
+            x0 = ts // 2 - pw // 2
             y0 = ts // 2 - health_thick // 2 - icon_lift + icon_drop - ph // 2
             tl = getattr(tile, "_icon_topleft", None)
             if tl:

@@ -515,6 +515,10 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
     law1_trait_name = ""
     law1_dominant_value = ""  # the phenotype value that is dominant
     law1_all_valid = []       # all (trait_key, dominant_value) pairs that qualify
+    # trait_key -> the pool of hybrids (F1) this plant's cross belongs to,
+    # whether or not it unlocks yet: {"form", "parents", "n", "families",
+    # "impure"} — shown in the TIE's Pooled Ratio tab
+    law1_pool = {}
 
     law2_discovered = False
     law2_reason = ""
@@ -526,6 +530,10 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
     # (yet) unlock: {"dom_value", "rec_value", "dom", "rec", "total"} — the
     # law wizard explains with them what is still missing
     law2_near = {}
+    # trait_key -> the pooled F2 of this plant's kind of cross, whether or
+    # not it unlocks yet: {"dom_value", "rec_value", "dom", "rec", "total",
+    # "fams": {(mother, father): {"dom", "rec", "unknown"}}} (TIE's tab)
+    law2_pool = {}
     law2_all_valid_ratios = {}  # trait_key -> ratio_str for the qualifying traits
 
     law3_discovered = False
@@ -534,6 +542,10 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
     law3_trait_pair = ()
     law3_all_valid_pairs = []   # all (tk1, tk2) pairs that pass the chi-square test
     law3_all_valid_pairs_ratios = {}  # frozenset({tk1,tk2}) -> ratio string
+    # frozenset({tk1, tk2}) -> the pooled dihybrid F2 of this plant's family,
+    # whether or not it unlocks yet: {"traits", "dom", "counts" (DD, Dr, rD,
+    # rr), "total", "chi2" (None while a combination is missing)}
+    law3_pool = {}
 
     trait_to_locus = {
         "flower_color":  "A",
@@ -689,6 +701,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 # forms is set aside whole (its parents weren't pure)
                 from collections import Counter as _Ctr
                 fams = {}
+                _fam_dir = {}           # family -> (mother, father) as first seen
                 for _cid, csnap in arch_plants.items():
                     if isinstance(csnap, dict) and not csnap.get("alive", True):
                         continue
@@ -712,13 +725,24 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                         continue
                     sv = _l1_shown(csnap, tk)
                     if sv:
-                        fams.setdefault(tuple(sorted((str(smid), str(sfid)))), _Ctr())[sv] += 1
+                        _fk = tuple(sorted((str(smid), str(sfid))))
+                        fams.setdefault(_fk, _Ctr())[sv] += 1
+                        _fam_dir.setdefault(_fk, (str(smid), str(sfid)))
                 same_pheno_total = 0
+                _clean_fams = 0
                 for fam, cnt in fams.items():
                     if len(cnt) > 1:
                         law1_impure.setdefault(tk, []).append(fam)
                         continue
                     same_pheno_total += cnt.get(cv, 0)
+                    if cnt.get(cv, 0):
+                        _clean_fams += 1
+                law1_pool[tk] = {"form": cv, "parents": (mv, fv), "n": same_pheno_total,
+                                 "families": _clean_fams,
+                                 "impure": list(law1_impure.get(tk, [])),
+                                 # one row per family: (mother, father, {form: n})
+                                 "fams": [(_fam_dir.get(f_, f_)[0], _fam_dir.get(f_, f_)[1],
+                                           dict(c_)) for f_, c_ in fams.items()]}
 
                 if same_pheno_total < LAW1_MIN_F1:
                     continue
@@ -734,7 +758,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 law1_all_valid = [(t, c) for t, c, *_ in dominant_candidates]
                 trait_label = tk.replace("_", " ")
                 law1_reason = (
-                    f"Observed in cross #{mid} × #{fid} for trait '{trait_label}': "
+                    f"Observed in cross {mid} × {fid} for trait '{trait_label}': "
                     f"parents {mv} × {fv} → offspring {cv} "
                     f"in {sib_count} hybrids (F1) of clean crosses, pooled — every parent "
                     f"proved first that it breeds true."
@@ -846,7 +870,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 notes.setdefault("impure", []).append(tuple(sorted((str(a), str(b)))))
         return ok
 
-    def _f2_peas(fam_ok, need_keys):
+    def _f2_peas(fam_ok, need_keys, with_family=False):
         """Seed shape / colour of the F2, counted as Mendel did: on the peas
         the hybrids (F1) bore by themselves (their own pollen, or a sister
         hybrid's of the same family) — not on grandchildren sown, which
@@ -866,7 +890,11 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                         continue            # crossed with an outsider: not the F2
                 vals = tuple(str(r.get(k, "") or "").strip().lower() for k in need_keys)
                 if all(vals):
-                    yield vals
+                    if with_family:
+                        dd = str(d) if d not in (None, "") else str(f1id)
+                        yield vals, (str(f1id), dd)
+                    else:
+                        yield vals
 
     def _lucky_parents():
         """{trait: [(pid, form)]} — parents that PASSED the visible proof
@@ -971,7 +999,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             dom_pheno = _l1_shown(parent_snap, tk) or str(parent_traits.get(tk, "")).strip().lower()
             counts = {"dom": 0, "rec": 0}
             total = 0
-
+            _l2fams = {}
             for _cid2, csnap2 in arch_plants.items():
                 if isinstance(csnap2, dict) and not csnap2.get("alive", True):
                     continue
@@ -1009,15 +1037,18 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
 
                 # classify phenotype (only what the player has seen)
                 ph = _l1_shown(csnap2, tk)
+                _fr = _l2fams.setdefault((str(smid2), str(sfid2)), {"dom": 0, "rec": 0, "unknown": 0})
                 if not ph:
+                    _fr["unknown"] += 1
                     continue
-
                 total += 1
                 if ph == dom_pheno:
                     counts["dom"] += 1
+                    _fr["dom"] += 1
                 else:
                     counts["rec"] += 1
                     counts["rec_value"] = ph
+                    _fr["rec"] += 1
 
             if tk in _SEED_TK:
                 # seed shape / colour: on the hybrids' own peas (see _f2_peas)
@@ -1035,13 +1066,20 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                         return False
                 counts = {"dom": 0, "rec": 0}
                 total = 0
-                for (ph,) in _f2_peas(_fam_ok2, (tk,)):
+                _l2fams = {}
+                for (ph,), _fk in _f2_peas(_fam_ok2, (tk,), with_family=True):
                     total += 1
+                    _fr = _l2fams.setdefault(_fk, {"dom": 0, "rec": 0, "unknown": 0})
                     if ph == dom_pheno:
                         counts["dom"] += 1
+                        _fr["dom"] += 1
                     else:
                         counts["rec"] += 1
                         counts["rec_value"] = ph
+                        _fr["rec"] += 1
+            law2_pool[tk] = {"dom_value": dom_pheno, "rec_value": counts.get("rec_value", ""),
+                             "dom": counts["dom"], "rec": counts["rec"], "total": total,
+                             "fams": _l2fams}
 
             if total and (tk not in law2_near or total > law2_near[tk]["total"]):
                 law2_near[tk] = {"dom_value": dom_pheno, "rec_value": counts.get("rec_value", ""),
@@ -1223,6 +1261,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 continue
 
             combo_counts = Counter()
+            _l3fams = {}
             dom1 = _l1_shown(parent_snap, tk1) or str((parent_traits or {}).get(tk1, "")).strip().lower()
             dom2 = _l1_shown(parent_snap, tk2) or str((parent_traits or {}).get(tk2, "")).strip().lower()
 
@@ -1257,6 +1296,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 a = "D" if ph1 == dom1 else "r"
                 b = "D" if ph2 == dom2 else "r"
                 combo_counts[(a, b)] += 1
+                _l3fams.setdefault((str(smid2), str(sfid2)), Counter())[a + b] += 1
 
             if tk1 in _SEED_TK and tk2 in _SEED_TK:
                 # both on the hybrids' own peas (see _f2_peas)
@@ -1270,11 +1310,27 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                     except Exception:
                         return False
                 combo_counts = Counter()
-                for ph1, ph2 in _f2_peas(_fam_ok3, (tk1, tk2)):
-                    combo_counts[("D" if ph1 == dom1 else "r", "D" if ph2 == dom2 else "r")] += 1
+                _l3fams = {}
+                for (ph1, ph2), _fk in _f2_peas(_fam_ok3, (tk1, tk2), with_family=True):
+                    _k = ("D" if ph1 == dom1 else "r", "D" if ph2 == dom2 else "r")
+                    combo_counts[_k] += 1
+                    _l3fams.setdefault(_fk, Counter())[_k[0] + _k[1]] += 1
 
             needed_keys = [("D","D"), ("D","r"), ("r","D"), ("r","r")]
             total = sum(combo_counts.values())
+            try:
+                _chi = None
+                if total > 0 and all(combo_counts[k] for k in needed_keys):
+                    _exp = {("D","D"): 9, ("D","r"): 3, ("r","D"): 3, ("r","r"): 1}
+                    _chi = sum((combo_counts[k] - _exp[k] * total / 16.0) ** 2
+                               / (_exp[k] * total / 16.0) for k in needed_keys)
+                law3_pool[frozenset({tk1, tk2})] = {
+                    "traits": (tk1, tk2), "dom": (dom1, dom2),
+                    "counts": {a + b: int(combo_counts[(a, b)]) for a, b in needed_keys},
+                    "total": int(total), "chi2": _chi,
+                    "fams": {k_: dict(v_) for k_, v_ in _l3fams.items()}}
+            except Exception:
+                pass
             if total < LAW3_MIN_N:
                 continue
             if any(combo_counts[k] == 0 for k in needed_keys):
@@ -1314,7 +1370,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                 law3_all_valid_pairs_ratios[frozenset({tk1, tk2})] = law3_ratio_str
 
                 try:
-                    cross_label = f"selfed F1 plant #{mid}" if str(mid) == str(fid) else f"F1 cross #{mid}×{fid}"
+                    cross_label = f"selfed F1 plant {mid}" if str(mid) == str(fid) else f"F1 cross {mid} × {fid}"
                 except Exception:
                     cross_label = "F1 cross #?"
 
@@ -1397,7 +1453,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             new.append("law1")
             if toast and hasattr(app, "_toast"):
                 try:
-                    app._toast(f"Law 1 (Dominance) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 1 (Dominance) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -1408,7 +1464,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             new.append("law2")
             if toast and hasattr(app, "_toast"):
                 try:
-                    app._toast(f"Law 2 (Segregation) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 2 (Segregation) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -1419,7 +1475,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
             new.append("law3")
             if toast and hasattr(app, "_toast"):
                 try:
-                    app._toast(f"Law 3 (Independent Assortment) discovered from plant #{pid}!", level="info")
+                    app._toast(f"Law 3 (Independent Assortment) discovered from plant {pid}!", level="info")
                 except Exception:
                     pass
 
@@ -1502,7 +1558,7 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
                     if toast and hasattr(app, "_toast"):
                         try:
                             app._toast(
-                                f"{res['law_name']} discovered from plant #{pid}! "
+                                f"{res['law_name']} discovered from plant {pid}! "
                                 f"({res['ratio_str']})", level="info")
                         except Exception:
                             pass
@@ -1521,6 +1577,10 @@ def test_mendelian_laws(app, archive=None, pid=None, allow_credit=True, toast=Tr
         "lucky": _lucky_parents(),
         "law1_unproven": law1_unproven,
         "law1_impure": law1_impure,
+        "law1_pool": law1_pool,
+        "law2_pool": law2_pool,
+        "law3_pool": law3_pool,
+        "revealed": bool(revealed),
         "law2_unproven": law2_unproven,
         "law3_unproven": law3_unproven,
         "law1_reason": law1_reason if law1_discovered else "",
@@ -1619,6 +1679,10 @@ class TraitInheritanceExplorer(_TIEBase):
         return self.CARD
 
     def _on_canvas_node_click(self, event=None, source_canvas=None):
+        # the tutorial: the family tree is only shown (no other plant picked
+        # from it — one plant at a time is enough to begin with)
+        if getattr(self.app, "_tutorial_active", False):
+            return
         c = source_canvas if source_canvas is not None else getattr(event, "widget", None) or self.canvas
         # Whatever lies on top (allele letters, the picture, the ring):
         # every item of a node carries its "node_<id>" tag. Canvas (scrolled)
@@ -1656,7 +1720,7 @@ class TraitInheritanceExplorer(_TIEBase):
 
     # ── Sections (as in the Inspect window) ─────────────────────────────────
     _SECTION_LIST = (("plant", "Traits"), ("archive", "Archive"), ("tree", "Family tree"),
-                     ("pods", "Pod Seeds"), ("punnett", "Punnett Square"), ("ratio", "Trait Ratio"),
+                     ("pods", "Pod Seeds"), ("ratio", "Pooled Ratio"), ("punnett", "Punnett Square"),
                      ("diagram", "Inheritance"))
     _SECTION_TAB = {"pods": 0, "punnett": 1, "ratio": 2, "diagram": 3}
     _SECTIONS_DEFAULT = {"plant": False, "archive": False, "tree": True, "tab": 0}
@@ -1739,7 +1803,7 @@ class TraitInheritanceExplorer(_TIEBase):
                 except Exception:
                     pass
             on = self._section_on(key)
-            # Pod Seeds / Punnett Square / Trait Ratio (one view at a time)
+            # Pod Seeds / Punnett Square / Pooled Ratio (one view at a time)
             # are green when open, the other sections brown
             on_bg = "#4f7d3a" if key in self._SECTION_TAB else "#8a7a52"
             try:
@@ -1768,7 +1832,7 @@ class TraitInheritanceExplorer(_TIEBase):
 
     def set_sections(self, **kw):
         """Opens / closes sections (the tutorial): plant, archive, tree
-        (True/False) and tab (0 Pod Seeds, 1 Punnett Square, 2 Trait Ratio,
+        (True/False) and tab (0 Pod Seeds, 1 Punnett Square, 2 Pooled Ratio,
         None = none of them)."""
         st = dict(self._sections)
         st.update(kw)
@@ -1781,7 +1845,7 @@ class TraitInheritanceExplorer(_TIEBase):
         self.set_sections(tab=int(idx))
 
     def _active_tab(self):
-        """0 Pod Seeds, 1 Punnett Square, 2 Trait Ratio; -1 when that part
+        """0 Pod Seeds, 1 Punnett Square, 2 Pooled Ratio; -1 when that part
         of the window is closed (then it is not drawn at all)."""
         st = getattr(self, "_sections", None)
         if st is not None and st.get("tab") is None:
@@ -2130,7 +2194,7 @@ class TraitInheritanceExplorer(_TIEBase):
 
         # ── Section buttons (as in the Inspect window): each one opens or
         # closes its part of the window, which then fits itself to what is
-        # open. Pod Seeds / Punnett Square / Trait Ratio show one at a time
+        # open. Pod Seeds / Punnett Square / Pooled Ratio show one at a time
         # (clicking the open one closes it). Remembered for next time.
         self._sections = self._load_sections()
         secbar = tk.Frame(self, bg=self.BG)
@@ -2172,7 +2236,7 @@ class TraitInheritanceExplorer(_TIEBase):
         trait_bar.pack(fill="x", padx=self.PAD, pady=(0, 2))
         self._trait_bar = trait_bar
         tk.Label(trait_bar, text="Trait shown:", bg=self.BG, fg=self.MUTED,
-                 font=("Segoe UI", 10, "bold")).pack(side="left", padx=(0, 8))
+                 font=("Segoe UI", 12, "bold")).pack(side="left", padx=(0, 8))
         # value = internal mode name; text = Genotype Viewer name and order
         _modes = [("Seed shape", "Seed shape"), ("Seed color", "Seed color"),
                   ("Flowers", "Flower color"), ("Height", "Plant height"),
@@ -2200,7 +2264,7 @@ class TraitInheritanceExplorer(_TIEBase):
             _bg = "#f3c98b" if hi else self.BG
             rb = tk.Radiobutton(trait_bar, text=_txt, variable=self.trait_mode, value=label,
                                 bg=_bg, fg=self.FG, selectcolor=self.CARD, activebackground=_bg,
-                                indicatoron=True, font=("Segoe UI", 10, "bold" if hi else "normal"),
+                                indicatoron=True, font=("Segoe UI", 12, "bold" if hi else "normal"),
                                 padx=(4 if hi else 1),
                                 command=lambda: self._refresh_views())
             rb.pack(side="left", padx=(0, 6))
@@ -2344,7 +2408,7 @@ class TraitInheritanceExplorer(_TIEBase):
         self.canvas.bind("<Button-4>",   lambda e: self.canvas.yview_scroll(-1, "units"))
         self.canvas.bind("<Button-5>",   lambda e: self.canvas.yview_scroll( 1, "units"))
 
-        # ── Tab switcher pane (right — Pod Seeds / Punnett Square / Trait Ratio) ──
+        # ── Tab switcher pane (right — Pod Seeds / Punnett Square / Pooled Ratio) ──
         tabs_pane = tk.Frame(right_split, bg=self.PANEL, highlightthickness=0)
         right_split.add(tabs_pane, width=700)
         self._tabs_pane = tabs_pane
@@ -2391,7 +2455,7 @@ class TraitInheritanceExplorer(_TIEBase):
                      foreground=[("active", "#ffffff"), ("!active", "#3b2a1a")],
                      relief=[("active", "flat"), ("!active", "flat")])
 
-        # Holds which of Pod Seeds / Punnett Square / Trait Ratio is chosen;
+        # Holds which of Pod Seeds / Punnett Square / Pooled Ratio is chosen;
         # its own tab row is not shown (the section buttons do that now).
         self.tie_notebook = ttk.Notebook(tabs_pane, style="TIE.TNotebook")
         self.tie_notebook.bind("<<NotebookTabChanged>>", lambda e: self._on_tab_event())
@@ -2437,14 +2501,14 @@ class TraitInheritanceExplorer(_TIEBase):
                 self._render_siblings(pid_)
         self._toggle_pods_size = _toggle_pods_size     # (its button is made with the Pod Seeds view)
 
-        # Ratio font-size toggle — also lives in the shared toolbar, shown only on Trait Ratio tab
+        # Ratio font-size toggle — also lives in the shared toolbar, shown only on Pooled Ratio tab
         self._ratio_font_large = False
         self._ratio_size_btn = tk.Button(
             shared_toolbar, text="＋",
             bg="#e0dccf", fg=self.FG, relief="flat", bd=0,
             font=("Segoe UI", 11, "bold"), padx=8, pady=0,
             command=lambda: self._toggle_ratio_font_size())
-        # Packed/unpacked by _on_tab_changed; shown only on Trait Ratio tab
+        # Packed/unpacked by _on_tab_changed; shown only on Pooled Ratio tab
 
         # ── Content switcher — each tab's body frame lives here ───────────────
         tab_content = tk.Frame(tabs_pane, bg=self.PANEL)
@@ -2462,30 +2526,37 @@ class TraitInheritanceExplorer(_TIEBase):
 
         # Grid layout: col 0 = pods canvas, col 1 = v-scrollbar
         pods_body.columnconfigure(0, weight=1)
-        pods_body.rowconfigure(1, weight=1)
+        pods_body.rowconfigure(2, weight=1)
 
-        # Row 0: the page arrows (only when there is more than one page)
+        # Row 0: whose pods these are (»Pods of plant 131: plant 228 and its
+        # 61 siblings grew from these«), and the switch to the selected
+        # plant's own pods and back (_update_pods_caption)
+        self._pods_caption = tk.Frame(pods_body, bg=self.PANEL)
+        self._pods_caption.grid(row=0, column=0, sticky="we", pady=(2, 0))
+        self._pods_own = None          # plant id whose own pods are shown, or None
+
+        # Row 1: the page arrows (only when there is more than one page)
         # and the Minimize / Maximize button, on one line
         pods_head = tk.Frame(pods_body, bg=self.PANEL)
-        pods_head.grid(row=0, column=0, sticky="w", pady=(2, 4))
+        pods_head.grid(row=1, column=0, sticky="w", pady=(2, 4))
         self._pods_head = pods_head
         self.pods_nav_frame = tk.Frame(pods_head, bg=self.PANEL)
         self._pods_size_btn = tk.Button(
             pods_head, text=("Maximize" if getattr(self, "_pods_icon_small", False)
                              else "Minimize"),
             bg="#e0dccf", fg=self.FG, relief="flat", bd=0,
-            font=("Segoe UI", 10, "bold"), padx=10, pady=1,
+            font=("Segoe UI", 11, "bold"), padx=10, pady=1,
             command=self._toggle_pods_size)
         self._pods_size_btn.pack(side="left")
 
         # Vertical scrollbar for pods (col 1)
         _pods_vscroll = tk.Scrollbar(pods_body, orient="vertical")
-        _pods_vscroll.grid(row=0, column=1, rowspan=2, sticky="ns")
+        _pods_vscroll.grid(row=0, column=1, rowspan=3, sticky="ns")
 
-        # Pods canvas row 1, col 0
+        # Pods canvas row 2, col 0
         self.pods_scroll_canvas = tk.Canvas(pods_body, bg=self.PANEL, highlightthickness=0,
                                              yscrollcommand=_pods_vscroll.set)
-        self.pods_scroll_canvas.grid(row=1, column=0, sticky="nsew")
+        self.pods_scroll_canvas.grid(row=2, column=0, sticky="nsew")
         _pods_vscroll.config(command=self.pods_scroll_canvas.yview)
         self.pods_hscroll = None
 
@@ -2520,8 +2591,8 @@ class TraitInheritanceExplorer(_TIEBase):
         cross_outer = tk.Frame(tab_content, bg=self.PANEL)
         self._tab_frames.append(cross_outer)
 
-        # ── Tab 2: Trait Ratio ────────────────────────────────────────────────
-        self.tie_notebook.add(tk.Frame(self.tie_notebook, bg=self.PANEL, height=1), text="  Trait Ratio  ")
+        # ── Tab 2: Pooled Ratio ────────────────────────────────────────────────
+        self.tie_notebook.add(tk.Frame(self.tie_notebook, bg=self.PANEL, height=1), text="  Pooled Ratio  ")
         ratio_tab_body = tk.Frame(tab_content, bg=self.PANEL)
         self._tab_frames.append(ratio_tab_body)
 
@@ -2545,7 +2616,7 @@ class TraitInheritanceExplorer(_TIEBase):
             tk.Radiobutton(cross_ctrl, text=_cm, variable=self._cross_mode, value=_cv,
                            bg=self.PANEL, fg=self.FG, selectcolor=self.CARD,
                            activebackground=self.PANEL, activeforeground=self.FG,
-                           font=("Segoe UI", 10),
+                           font=("Segoe UI", 11),
                            command=lambda: self.after(10, self._on_cross_settings_changed)
                            ).pack(side="left", padx=(10, 0))
 
@@ -2563,13 +2634,13 @@ class TraitInheritanceExplorer(_TIEBase):
         else:
             self._cross_best_btn = tk.Button(
                 cross_ctrl, text="\u27f3 Best fit", bg="#e0dccf", fg=self.FG,
-                relief="flat", bd=0, font=("Segoe UI", 9), padx=10,
+                relief="flat", bd=0, font=("Segoe UI", 11), padx=10,
                 command=self._cross_auto_detect)
         self._cross_best_btn.pack(side="left", padx=(16, 0))
         # what »Best fit« found (or didn't): shown right here, as the game's
         # message bar is hidden behind this window
         self._cross_note = tk.Label(cross_ctrl, text="", bg=self.PANEL, fg="#7a5a20",
-                                    font=("Segoe UI", 10, "italic"), wraplength=380,
+                                    font=("Segoe UI", 12, "italic"), wraplength=380,
                                     justify="left")
         self._cross_note.pack(side="left", padx=(10, 0))
 
@@ -2920,12 +2991,12 @@ class TraitInheritanceExplorer(_TIEBase):
                     if m_id == f_id and m_id not in EMPTY_PID:
                         # selfing
                         if is_leaf:
-                            cross_info = f"(this plant, selfed from #{m_id})"
+                            cross_info = f"(this plant, selfed from plant {m_id})"
                         else:
-                            cross_info = f"(selfed from #{m_id})"
+                            cross_info = f"(selfed from plant {m_id})"
                     else:
                         # proper cross
-                        cross_info = f"(♀#{m_id} × ♂#{f_id})"
+                        cross_info = f"(♀{m_id} × ♂{f_id})"
                 elif is_leaf:
                     cross_info = "(this plant)"
 
@@ -2955,11 +3026,11 @@ class TraitInheritanceExplorer(_TIEBase):
                 if have_cross:
                     if node["geno_m"]:
                         lines_local.append(
-                            f"{indent}   ♀#{m_id} alleles: {node['geno_m']}"
+                            f"{indent}   ♀{m_id} alleles: {node['geno_m']}"
                         )
                     if node["geno_f"]:
                         lines_local.append(
-                            f"{indent}   ♂#{f_id} alleles: {node['geno_f']}"
+                            f"{indent}   ♂{f_id} alleles: {node['geno_f']}"
                         )
 
                 # connector downwards, except for last (leaf)
@@ -2984,7 +3055,7 @@ class TraitInheritanceExplorer(_TIEBase):
             except Exception: return (1, str(k))
         for ks in sorted(keys, key=_key):
             self._all_ids.append(ks); self._ids.append(ks)
-            self.listbox.insert("end", f"#{ks}")
+            self.listbox.insert("end", f"Plant {ks}")
         if not self._ids:
             self.listbox.insert("end", "(archive empty)")
 
@@ -3190,7 +3261,7 @@ class TraitInheritanceExplorer(_TIEBase):
             snap = self._get_snap(pid)
         if not snap:
             try:
-                messagebox.showerror("Export traits", f"No archive snapshot found for plant #{pid}.")
+                messagebox.showerror("Export traits", f"No archive snapshot found for plant {pid}.")
             except Exception:
                 pass
             return
@@ -3233,7 +3304,7 @@ class TraitInheritanceExplorer(_TIEBase):
                 pass
             return
         try:
-            self.app._toast(f"Plant #{pid} exported: {os.path.basename(out_path)}", level="info")
+            self.app._toast(f"Plant {pid} exported: {os.path.basename(out_path)}", level="info")
         except Exception:
             pass
         try:
@@ -3428,7 +3499,7 @@ class TraitInheritanceExplorer(_TIEBase):
             traits = {}
         return {k: v for k, v in traits.items() if not self._trait_hidden(snap, k)}
 
-    def _unsown_seed_snaps(self, mid, fid, planted):
+    def _unsown_seed_snaps(self, mid, fid, planted, any_donor=False):
         """Harvested seeds of the cross mid × fid that were not sown, as
         small snapshots {id, traits (seed colour/shape), source_pod_index,
         _unsown}. Pod contents come from app.archive["pod_seeds"]; sown
@@ -3442,6 +3513,8 @@ class TraitInheritanceExplorer(_TIEBase):
             return []
         fid = mid if fid in (None, "", -1) else fid
         selfed = str(mid) == str(fid)
+        if any_donor:                       # (a plant's own pods, whatever pollen)
+            selfed = True
 
         def _n(v):
             return str(v or "").strip().lower()
@@ -3451,7 +3524,8 @@ class TraitInheritanceExplorer(_TIEBase):
         for bearer, other in bearers:
             for r in store.get(str(bearer)) or []:
                 d = r.get("donor")
-                ok = (selfed and (d in (None, "") or str(d) == str(bearer))) or \
+                ok = any_donor or \
+                     (selfed and (d in (None, "") or str(d) == str(bearer))) or \
                      (not selfed and d not in (None, "") and str(d) == str(other))
                 if ok:
                     by_pod[str(r.get("pod"))].append(r)
@@ -3479,6 +3553,97 @@ class TraitInheritanceExplorer(_TIEBase):
                             "traits": {"seed_color": r.get("seed_color"),
                                        "seed_shape": r.get("seed_shape")}})
         return out
+
+    def _inline(self, parent, parts, font, fg, bg, click=None, padx=0, pady=0):
+        """A line of text with plant numbers shown as the plant-number icon
+        and the number: parts are strings and ("id", n) items. With `click`
+        it is a flat button (the whole line reacts)."""
+        row = tk.Frame(parent, bg=bg, padx=padx, pady=pady,
+                       cursor=("hand2" if click else ""))
+        try:
+            import plant_id as _pidm
+            ph = _pidm.photo(row, 16)
+        except Exception:
+            ph = None
+        widgets = [row]
+        for part in parts:
+            if isinstance(part, tuple) and part and part[0] == "id":
+                if ph is not None:
+                    il = tk.Label(row, image=ph, bg=bg, bd=0, padx=0)
+                    il.image = ph
+                    il.pack(side="left")
+                    widgets.append(il)
+                    t = str(part[1])
+                else:
+                    t = f"plant {part[1]}"
+            else:
+                t = str(part)
+            if t:
+                lb = tk.Label(row, text=t, bg=bg, fg=fg, font=font, bd=0, padx=0)
+                lb.pack(side="left")
+                widgets.append(lb)
+        if click:
+            for w in widgets:
+                w.bind("<Button-1>", lambda e: click())
+        return row
+
+    def _update_pods_caption(self, pid, sel, mid, fid, pods, own):
+        """Above the pods: whose pods they are, and the switch between the
+        pods the plant grew from and the pods it bore itself. Plant numbers
+        with the plant-number icon (plant_id.py)."""
+        cap = getattr(self, "_pods_caption", None)
+        if cap is None:
+            return
+        for w in cap.winfo_children():
+            w.destroy()
+
+        def g(s_, k):
+            return s_.get(k) if isinstance(s_, dict) else getattr(s_, k, None)
+        n = sum(len(v) for v in (pods or {}).values())
+        P = ("id", pid)
+        if own:
+            parts = ([P, f"'s own pods: the {n} pea{'s' if n != 1 else ''} it bore "
+                         "(harvested, sown or not)."] if n else [P, "'s own pods."])
+            btn_parts, target = ["\u25c0  Back to the pods ", P, " grew from"], None
+        else:
+            m, f = g(sel, "mother_id"), g(sel, "father_id")
+            if getattr(self, "_starter_pod", False) or m in (None, "", -1):
+                parts = [P, " is a starting plant: nobody knows the pod it came from."]
+            else:
+                src = ([" (its own pollen)"] if f in (None, "", -1) or str(f) == str(m)
+                       else [" (pollen from ", ("id", f), ")"])
+                sibs = max(0, n - 1)
+                parts = (["Pods of ", ("id", m)] + src +
+                         [": ", P, f" and its {sibs} sibling{'s' if sibs != 1 else ''} "
+                                   "grew from these."])
+            has_own = False
+            try:
+                store = (getattr(self.app, "archive", {}) or {}).get("pod_seeds") or {}
+                has_own = bool(store.get(str(pid)))
+            except Exception:
+                pass
+            if not has_own:
+                plants = (getattr(self.app, "archive", {}) or {}).get("plants", {}) or {}
+                has_own = any(str(g(c_, "mother_id")) == str(pid) for c_ in plants.values())
+            btn_parts, target = (["Show the own pods of ", P], str(pid)) if has_own else (None, None)
+        self._inline(cap, parts, ("Segoe UI", 11), self.FG, self.PANEL).pack(side="left", anchor="w")
+        # the switch sits in the row below, beside Minimize (room enough there)
+        old = getattr(self, "_pods_own_btn", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+            self._pods_own_btn = None
+        if btn_parts and getattr(self, "_pods_head", None) is not None:
+            def _go(t=target):
+                self._pods_own = t
+                self._pods_page = 0
+                self._render_siblings(pid)
+            self._pods_own_btn = self._inline(self._pods_head, btn_parts,
+                                              ("Segoe UI", 11, "bold"), self.FG, "#d9e6c3",
+                                              click=_go, padx=10, pady=1)
+            self._pods_own_btn.pack(side="left", padx=(10, 0))
 
     def _unknown_icon(self, px, h=None):
         """A grey "?" picture, px wide and h (default px) tall — the size of
@@ -3769,8 +3934,8 @@ class TraitInheritanceExplorer(_TIEBase):
         self.preview_pid = str(pid)
         self._cross_pid = None
         def g(k, default=None): return snap.get(k, default) if isinstance(snap, dict) else getattr(snap, k, default)
-        self.lbl_left_title.config(text=f"Plant {g('generation','F?')} #{g('id', pid)}")
-        self.lbl_left_parents.config(text=f"Parents: ♀ #{g('mother_id','?')}  |  ♂ #{g('father_id','?')}")
+        self._set_title_id(g('id', pid), g('generation', 'F?'))
+        self.lbl_left_parents.config(text=f"Parents: ♀ {g('mother_id','?')}  |  ♂ {g('father_id','?')}")
         self._render_traits(snap)
 
         root_id = getattr(self, "current_pid", None)
@@ -3779,7 +3944,7 @@ class TraitInheritanceExplorer(_TIEBase):
         self._draw_canvas_family(tgt)
         # Update the active right-side tab to the clicked node — was previously
         # only wired up for Pod Seeds, so clicking a lineage node while on
-        # Punnett Square or Trait Ratio left those tabs showing stale content
+        # Punnett Square or Pooled Ratio left those tabs showing stale content
         # until you switched tabs (or picked from the list) to force a redraw.
         try:
             tab_idx = self._active_tab()
@@ -3789,7 +3954,7 @@ class TraitInheritanceExplorer(_TIEBase):
             self._render_siblings(g('id', pid))
         elif tab_idx == 1:  # Punnett Square
             self._render_cross_tab(g('id', pid))
-        elif tab_idx == 2:  # Trait Ratio
+        elif tab_idx == 2:  # Pooled Ratio
             self._render_ratio_tab(g('id', pid))
         elif tab_idx == 3:  # Inheritance
             self._render_diagram_tab(g('id', pid))
@@ -4152,7 +4317,7 @@ class TraitInheritanceExplorer(_TIEBase):
                 rb = tk.Radiobutton(bar, text="Flower position", variable=self.trait_mode,
                                     value="Flower position", bg=self.BG, fg=self.FG,
                                     selectcolor=self.CARD, activebackground=self.BG,
-                                    indicatoron=True, font=("Segoe UI", 10),
+                                    indicatoron=True, font=("Segoe UI", 11),
                                     command=lambda: self._refresh_views())
                 rb.pack(side="left", padx=(0, 6))
                 rbs["Flower position"] = rb
@@ -4209,7 +4374,7 @@ class TraitInheritanceExplorer(_TIEBase):
 
             if tab_idx == 0 and pid is not None:    # Pod Seeds
                 self._render_siblings(pid)
-            elif tab_idx == 2 and root_id is not None:  # Trait Ratio
+            elif tab_idx == 2 and root_id is not None:  # Pooled Ratio
                 self._render_ratio_tab(root_id)
             elif tab_idx == 3 and pid is not None:  # Inheritance
                 self._render_diagram_tab(pid)
@@ -4697,9 +4862,19 @@ class TraitInheritanceExplorer(_TIEBase):
                                 self._img_refs.append(im)
                         except Exception:
                             pass
-                        c.create_text(x + r1 + 4, y, anchor="w",
-                                      text=f"#{pid_str}", fill=self.FG,
-                                      font=self.NODE_LABEL_FONT,
+                        _lx = x + r1 + 4
+                        try:
+                            import plant_id as _pid
+                            _ph = _pid.photo(c, 16)
+                        except Exception:
+                            _ph = None
+                        if _ph is not None:
+                            c.create_image(_lx, y, anchor="w", image=_ph,
+                                           tags=(f"node_{pid_str}", "node"))
+                            _lx += 17
+                        c.create_text(_lx, y, anchor="w",
+                                      text=(str(pid_str) if _ph is not None else f"plant {pid_str}"),
+                                      fill=self.FG, font=self.NODE_LABEL_FONT,
                                       tags=(f"node_{pid_str}", "node"))
                         # Tracked here (rather than only via the "node_{pid}"
                         # canvas tag) so the fast-reuse path above can update
@@ -5780,6 +5955,13 @@ class TraitInheritanceExplorer(_TIEBase):
         _sib_trait_key = trait_map.get(mode, 'flower_color')
 
         mid, fid = g(sel, "mother_id"), g(sel, "father_id")
+        # »Show plant N's own pods«: the pods it bore (any pollen), not the
+        # ones it grew from
+        _own = (not is_combo) and getattr(self, "_pods_own", None) == str(pid)
+        if not is_combo and not _own:
+            self._pods_own = None
+        if _own:
+            mid, fid = g(sel, "id"), None
 
         # Build pods -> list of children snapshots (include the selected one if it matches)
         # Building `pods` means scanning EVERY plant in the archive
@@ -5818,7 +6000,7 @@ class TraitInheritanceExplorer(_TIEBase):
         if _seed_mode:
             try:
                 _planted = [sn for lst in pods.values() for _c, sn in lst]
-                _extra = self._unsown_seed_snaps(mid, fid, _planted)
+                _extra = self._unsown_seed_snaps(mid, fid, _planted, any_donor=_own)
             except Exception:
                 _extra = []
             if _extra:
@@ -5851,10 +6033,13 @@ class TraitInheritanceExplorer(_TIEBase):
         else:
             self._starter_pod = False
 
+        if not is_combo:
+            self._update_pods_caption(pid, sel, mid, fid, pods, _own)
         if not pods:
             _clear_pod_row()
             pods_row_frame._msg_lbl = tk.Label(
-                pods_row_frame, text="No siblings found for this plant.", bg=self.PANEL,
+                pods_row_frame, text=(f"Plant {pid} has no harvested pods yet." if _own else
+                                      "No siblings found for this plant."), bg=self.PANEL,
                 fg=self.MUTED, font=("Segoe UI", 11))
             pods_row_frame._msg_lbl.pack(anchor="w", padx=12, pady=16)
             # Reveal canvas so the message is visible
@@ -5870,7 +6055,7 @@ class TraitInheritanceExplorer(_TIEBase):
 
         # --- render pods left-to-right with pagination (max 7 per page) ---
         grand_counter = Counter()
-        highlight_id = str(pid)
+        highlight_id = None if _own else str(pid)
 
         PODS_PER_PAGE = 4
         def _pod_sort(x):
@@ -5884,8 +6069,9 @@ class TraitInheritanceExplorer(_TIEBase):
         if not hasattr(self, '_pods_page'): self._pods_page = 0
         # A newly selected plant: open the page with its own pod (it is
         # highlighted there); paging by hand afterwards stays as it is.
-        if str(getattr(self, "_pods_page_for", None)) != str(pid):
-            self._pods_page_for = str(pid)
+        _page_key = f"{pid}#own" if _own else str(pid)
+        if str(getattr(self, "_pods_page_for", None)) != _page_key:
+            self._pods_page_for = _page_key
             for _i, _k in enumerate(ordered_keys):
                 if any(str(_c) == str(pid) for _c, _sn in pods[_k]):
                     self._pods_page = _i // PODS_PER_PAGE
@@ -5968,7 +6154,7 @@ class TraitInheritanceExplorer(_TIEBase):
                               state="normal" if cur > 0 else "disabled")
                     _prev_btn.pack(side="left", padx=(0, 6))
                 _page_lbl = tk.Label(nav, text=f"{cur + 1} / {total_pages}",
-                         bg=self.PANEL, fg=self.FG, font=("Segoe UI", 10))
+                         bg=self.PANEL, fg=self.FG, font=("Segoe UI", 11))
                 _page_lbl.pack(side="left")
                 if _is_mac:
                     _next_btn = ttk.Button(nav, text="\u25b6", style="Nav.TButton",
@@ -6537,7 +6723,7 @@ class TraitInheritanceExplorer(_TIEBase):
                 else:
                     tk.Label(cell, text=val_name,
                              bg=self.PANEL, fg=self.MUTED,
-                             font=("Segoe UI", _fs(9))).pack()
+                             font=("Segoe UI", _fs(11))).pack()
                 tk.Label(cell, text=str(count),
                          bg=self.PANEL, fg=self.FG,
                          font=("Segoe UI", cnt_fs, "bold")).pack(pady=(2, 0))
@@ -6545,19 +6731,19 @@ class TraitInheritanceExplorer(_TIEBase):
         if unknown:
             tk.Label(grp, text=f"{total} known of {total + unknown}",
                      bg=self.PANEL, fg=self.FG,
-                     font=("Segoe UI", _fs(10), "bold")).pack(pady=(4, 0))
+                     font=("Segoe UI", _fs(11), "bold")).pack(pady=(4, 0))
             tk.Label(grp, text=f"{unknown} not yet discovered",
                      bg=self.PANEL, fg=self.MUTED,
-                     font=("Segoe UI", _fs(9))).pack()
+                     font=("Segoe UI", _fs(11))).pack()
         for nt in notes or ():
             tk.Label(grp, text=nt, bg=self.PANEL, fg=self.MUTED,
-                     font=("Segoe UI", _fs(9)), wraplength=160,
+                     font=("Segoe UI", _fs(11)), wraplength=160,
                      justify="center").pack(pady=(2, 0))
 
         for lp in law_parts:
             tk.Label(grp, text=lp,
                      bg=self.PANEL, fg=self.MUTED,
-                     font=("Segoe UI", _fs(10), "italic")).pack(pady=(4, 0))
+                     font=("Segoe UI", _fs(12), "italic")).pack(pady=(4, 0))
 
     def _collect_segregation_contributors(self, pid, tkey):
         """Replicate the Law 2 family-signature filter for `tkey`.
@@ -6717,7 +6903,7 @@ class TraitInheritanceExplorer(_TIEBase):
         return dom_pheno, rec_pheno, total_dom, total_rec, families
 
     def _toggle_ratio_font_size(self):
-        """Toggle Trait Ratio tab between normal and enlarged font sizes."""
+        """Toggle Pooled Ratio tab between normal and enlarged font sizes."""
         self._ratio_font_large = not getattr(self, "_ratio_font_large", False)
         self._ratio_size_btn.config(
             text="－" if self._ratio_font_large else "＋")
@@ -6808,7 +6994,8 @@ class TraitInheritanceExplorer(_TIEBase):
         _idg.draw_tk(holder, spec, self.CARD).pack(padx=8, pady=8)
 
     def _render_ratio_tab(self, pid):
-        """Populate the Trait Ratio tab: direct siblings → contributing families (with totals) → pooled ratio."""
+        """Populate the Pooled Ratio tab: the pool this plant belongs to (its
+        family marked in the pool's table), and the 9 : 3 : 3 : 1 pool."""
         frame = self.ratio_tab_frame
         if not pid:
             for w in frame.winfo_children():
@@ -6905,281 +7092,775 @@ class TraitInheritanceExplorer(_TIEBase):
 
         SEP_BG     = "#e0dccf"
         HDR_FONT   = ("Segoe UI", _fs(11), "bold")
-        NOTE_FONT  = ("Segoe UI", _fs(10))
+        NOTE_FONT  = ("Segoe UI", _fs(11))
         GREEN_NOTE = "#4f7a2a"
 
         def _sep():
             tk.Frame(inner, height=1, bg=SEP_BG).pack(fill="x", padx=12, pady=8)
 
-        # Collect pooled data up front (needed by both families and pooled sections)
-        self._seg_unknown = 0
-        dom_pheno, rec_pheno, sci_dom, sci_rec, families = \
-            self._collect_segregation_contributors(pid, tkey)
-        _pool_unknown = int(getattr(self, "_seg_unknown", 0) or 0)
-        sci_total = sci_dom + sci_rec
+        # This plant's own family, then the pool it belongs to — counted by
+        # the »Unlock Laws« wizard's own rules (test_mendelian_laws), so the
+        # numbers here always match it: a hybrid (F1) of two proven true
+        # breeders → the pooled hybrids (Law of Dominance); otherwise the
+        # pooled 3 : 1 of the grandchildren (Law of Segregation). The
+        # plant's family is marked in the pool's table, or — not pooled —
+        # shown in one line with the reason.
+        fam = self._own_family(pid, mid, fid, tkey, plants)
+        pools = self._law_pools(pid)
+        if mid in (None, "", -1) and fid in (None, "", -1):
+            self._starter_note(inner, NOTE_FONT, HDR_FONT)
+        elif self._is_f1_for(mid, fid, tkey):
+            self._render_f1_pool(inner, pid, tkey, mid, fid, pools, _fs, HDR_FONT,
+                                 NOTE_FONT, GREEN_NOTE, _rfs, fam=fam)
+        else:
+            self._render_seg_pool(inner, pid, tkey, mid, fid, pools, fam, _fs, HDR_FONT,
+                                  NOTE_FONT, GREEN_NOTE, _rfs, g, plants)
 
-        # ── Section 1: Direct siblings (same parents only) ────────────────
-        sec1 = tk.Frame(inner, bg=self.PANEL)
-        sec1.pack(fill="x", padx=12, pady=(12, 4))
+        # a grandchild (F2) of a double cross: the 9 : 3 : 3 : 1 pool
+        try:
+            self._render_dihybrid_pool(inner, pid, tkey, pools, _fs, HDR_FONT, NOTE_FONT,
+                                       GREEN_NOTE, _rfs, _sep, fam=fam)
+        except Exception:
+            import logging
+            logging.debug("dihybrid pool", exc_info=True)
 
-        tk.Label(sec1, text="Ratio from direct siblings",
-                 bg=self.PANEL, fg=self.FG, font=HDR_FONT).pack(anchor="w")
-        tk.Label(sec1,
-                 text=(f"Plants sharing exactly the same parents:  ♀ #{mid}  ×  ♂ #{fid}.  "
-                       "May differ from the pooled ratio below."),
-                 bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT,
+    MARK_BG = "#f3e2ad"          # this plant's family in a pool's table (gold, as its ring in the tree)
+
+    def _family_table(self, sec2, families, dom_lbl, rec_lbl, sci_dom, sci_rec, sci_total,
+                      _fs, n_fam=None, value_cols=None, totals=None, with_ratio=True):
+        """The table of the families pooled (Pooled Ratio tab): one row per
+        parent pair, then the totals. A row with "aside": True (its family
+        showed both forms) is listed but not counted; the row with "mark":
+        True is this plant's own family (gold, first, »◀ this plant«); "more":
+        its plants that haven't shown the trait yet (»+n« beside N).
+        value_cols: [(header, key)] (default: the two forms, "dom" / "rec");
+        totals: {key: n} for them."""
+        if n_fam is None:
+            n_fam = sum(1 for f in families if not f.get("aside"))
+        if value_cols is None:
+            value_cols = [(dom_lbl, "dom"), (rec_lbl, "rec")]
+            totals = {"dom": sci_dom, "rec": sci_rec}
+        totals = totals or {}
+        families = sorted(families, key=lambda f: (not f.get("mark"), bool(f.get("aside")),
+                                                   -int(f.get("n", 0) or 0)))
+        try:
+            import plant_id as _pidm
+            _pid_ph = _pidm.photo(sec2, 16)
+        except Exception:
+            _pid_ph = None
+        tbl = tk.Frame(sec2, bg=self.PANEL)
+        tbl.pack(fill="x")
+        COLS = [("Mother", "w", 70), ("Father", "w", 70), ("Gen ♀/♂", "w", 80)]
+        COLS += [(h, "e", 58 if len(value_cols) > 2 else 70) for h, _k in value_cols]
+        COLS += [("N", "e", 56)]
+        if with_ratio:
+            COLS += [("Ratio", "e", 84)]
+        COLS += [("", "w", 10)]                         # (»◀ this plant«)
+        HDR_ROW_FONT = ("Segoe UI", _fs(11), "bold")
+        DATA_ROW_FONT = ("Consolas", _fs(11))
+        MARK_FONT = ("Consolas", _fs(11), "bold")
+        TOT_ROW_FONT = ("Segoe UI", _fs(11), "bold")
+        for ci, (_h, _a, minw) in enumerate(COLS):
+            tbl.columnconfigure(ci, minsize=minw, weight=0)
+        hdr_bg = "#e8dfc9"
+        for ci, (hdr_txt, anc, _m) in enumerate(COLS):
+            tk.Label(tbl, text=hdr_txt, bg=hdr_bg, fg=self.MUTED, font=HDR_ROW_FONT,
+                     anchor=anc, padx=6, pady=4).grid(row=0, column=ci, sticky="ew")
+
+        def _ratio(d, r):
+            if r > 0:
+                return f"{d / r:.2f}:1".replace(".", ",")
+            return "all dom." if d > 0 else "—"
+        for ri, fam in enumerate(families):
+            mark = bool(fam.get("mark"))
+            row_bg = self.MARK_BG if mark else (self.CARD if ri % 2 == 0 else "#fbf7ee")
+            n_txt = str(fam.get("n", 0))
+            if fam.get("more"):
+                n_txt += f" +{fam['more']}"
+            vals = [str(fam["mid"]), str(fam["fid"]), f"{fam['mid_gen']} / {fam['fid_gen']}"]
+            vals += [str(fam.get(k, 0)) for _h, k in value_cols]
+            vals += [n_txt]
+            if with_ratio:
+                vals += ["set aside" if fam.get("aside") else
+                         _ratio(int(fam.get("dom", 0)), int(fam.get("rec", 0)))]
+            vals += ["◀ this plant" if mark else ""]
+            for ci, (val, (_h, anc, _m)) in enumerate(zip(vals, COLS)):
+                _kw = {}
+                if ci in (0, 1) and _pid_ph is not None:      # Mother, Father: plant numbers
+                    _kw = {"image": _pid_ph, "compound": "left"}
+                last = ci == len(COLS) - 1
+                lb = tk.Label(tbl, text=val, bg=(self.PANEL if last else row_bg),
+                              fg=(self.MUTED if fam.get("aside") else
+                                  ("#8a6a10" if last else self.FG)),
+                              font=(("Segoe UI", _fs(10), "bold") if last else
+                                    (MARK_FONT if mark else DATA_ROW_FONT)),
+                              anchor=anc, padx=6, pady=3, **_kw)
+                lb.grid(row=ri + 1, column=ci, sticky="ew")
+                if mark and fam.get("more") and val == n_txt and ci == len(value_cols) + 3:
+                    try:
+                        import sys as _sys
+                        _tt = getattr(_sys.modules.get(type(self.app).__module__), "_attach_tooltip",
+                                      None)
+                        if _tt is not None:
+                            _tt(lb, f"{fam['more']} plant{'s' if fam['more'] != 1 else ''} of "
+                                    "this family haven't shown the trait yet")
+                    except Exception:
+                        pass
+        last_data_row = len(families) + 1
+        tk.Frame(tbl, height=1, bg="#d9cdb4").grid(row=last_data_row, column=0,
+                                                    columnspan=len(COLS) - 1, sticky="ew",
+                                                    pady=(2, 0))
+        tot_vals = ["Total", "", f"{n_fam} fam."]
+        tot_vals += [str(totals.get(k, 0)) for _h, k in value_cols]
+        tot_vals += [str(sci_total)]
+        if with_ratio:
+            tot_vals += [_ratio(int(totals.get("dom", 0)), int(totals.get("rec", 0)))]
+        for ci, (val, (_h, anc, _m)) in enumerate(zip(tot_vals, COLS)):
+            tk.Label(tbl, text=val, bg="#e8dfc9", fg="#3b2a1a", font=TOT_ROW_FONT,
+                     anchor=anc, padx=6, pady=5).grid(row=last_data_row + 1, column=ci,
+                                                      sticky="ew")
+
+    # ── The law pools of the Pooled Ratio tab (see _render_ratio_tab) ──────
+    _POOL_FORMS = {"seed_shape": ("round", "wrinkled"), "seed_color": ("yellow", "green"),
+                   "flower_color": ("purple", "white"), "plant_height": ("tall", "short"),
+                   "pod_color": ("green", "yellow"), "pod_shape": ("inflated", "constricted"),
+                   "flower_position": ("axial", "terminal")}
+
+    def _law_pools(self, pid):
+        """test_mendelian_laws for this plant, without crediting anything:
+        its law1_pool / law3_pool / *_unproven / lucky. Kept while nothing
+        in the garden changed (switching the trait doesn't recount)."""
+        try:
+            arch = getattr(self.app, "archive", None) or {}
+            plants = arch.get("plants", {}) or {}
+            sig = (str(pid), len(plants),
+                   sum(len(v or ()) for v in (arch.get("pod_seeds") or {}).values()),
+                   sum(len(s.get("revealed_traits") or {}) for s in plants.values()
+                       if isinstance(s, dict)),
+                   bool(getattr(self.app, "_genotype_revealed", False)))
+            c = getattr(self, "_pools_cache", None)
+            if c and c[0] == sig:
+                return c[1]
+            res = test_mendelian_laws(self.app, archive=arch, pid=pid, allow_credit=False,
+                                      toast=False)
+            res = res if isinstance(res, dict) else {}
+            self._pools_cache = (sig, res)
+            return res
+        except Exception:
+            import logging
+            logging.debug("law pools", exc_info=True)
+            return {}
+
+    def _pool_form(self, snap, tkey):
+        try:
+            return str(self._visible_traits(snap).get(tkey, "") or "").strip().lower()
+        except Exception:
+            return ""
+
+    def _is_f1_for(self, mid, fid, tkey):
+        """Is the selected plant a hybrid (F1) for tkey: from a cross whose
+        two parents showed contrasting forms of it?"""
+        if mid in (None, "", -1) or fid in (None, "", -1) or str(mid) == str(fid):
+            return False
+        ms, fs = self._get_snap(mid), self._get_snap(fid)
+        if not (ms and fs):
+            return False
+        a, b = self._pool_form(ms, tkey), self._pool_form(fs, tkey)
+        return bool(a and b and a != b)
+
+    def _pool_help(self, parent, title, criteria, foot):
+        win = tk.Toplevel(parent)
+        win.title(title)
+        win.resizable(False, False)
+        win.configure(bg=self.PANEL)
+        try:
+            win.transient(self.root)
+            win.grab_set()
+        except Exception:
+            pass
+        pad = tk.Frame(win, bg=self.PANEL, padx=18, pady=14)
+        pad.pack(fill="both", expand=True)
+        tk.Label(pad, text=title, bg=self.PANEL, fg=self.FG,
+                 font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 8))
+        for i, c in enumerate(criteria, 1):
+            tk.Label(pad, text=f"{i}.  {c}", bg=self.PANEL, fg=self.MUTED,
+                     font=("Segoe UI", 11), wraplength=400, justify="left").pack(anchor="w", pady=(0, 6))
+        tk.Label(pad, text=foot, bg=self.PANEL, fg="#4f7a2a", font=("Segoe UI", 11),
+                 wraplength=400, justify="left").pack(anchor="w", pady=(4, 0))
+        tk.Button(pad, text="Close", command=win.destroy,
+                  font=("Segoe UI", 11)).pack(anchor="e", pady=(10, 0))
+
+    def _pool_head(self, sec, title, credit, NOTE_FONT, HDR_FONT, GREEN, note):
+        hdr = tk.Frame(sec, bg=self.PANEL)
+        hdr.pack(fill="x")
+        tk.Label(hdr, text=title, bg=self.PANEL, fg=self.FG, font=HDR_FONT).pack(side="left")
+        if credit:
+            tk.Label(hdr, text="  \u2713 " + credit, bg=self.PANEL, fg=GREEN,
+                     font=NOTE_FONT).pack(side="left", padx=(4, 0))
+        tk.Label(sec, text=note, bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT,
                  wraplength=460, justify="left").pack(anchor="w", pady=(2, 4))
 
+    def _pool_n_row(self, sec, text, help_fn, NOTE_FONT):
+        row = tk.Frame(sec, bg=self.PANEL)
+        row.pack(anchor="w", pady=(4, 2))
+        tk.Label(row, text=text, bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT).pack(side="left")
+        tk.Button(row, text="?", command=help_fn, font=("Segoe UI", 11, "bold"),
+                  bg="#e0dccf", fg=self.MUTED, activebackground="#d0c8b7",
+                  activeforeground=self.FG, relief="flat", bd=0, padx=5, pady=0,
+                  cursor="hand2").pack(side="left", padx=(8, 0))
+
+    def _pool_say(self, sec, text, NOTE_FONT, fg=None, bold=False):
+        f = (NOTE_FONT[0], NOTE_FONT[1], "bold") if bold else NOTE_FONT
+        tk.Label(sec, text=text, bg=self.PANEL, fg=fg or self.MUTED, font=f,
+                 wraplength=460, justify="left").pack(anchor="w", pady=(2, 2))
+
+    # ── This plant's own family (Pooled Ratio tab) ───────────────────────
+    def _own_family(self, pid, mid, fid, tkey, plants):
+        """The plant's family — its parents' offspring — for tkey:
+        {"counts": {form: n}, "unknown": n not shown yet, "unsown": harvested
+        peas never sown (seed traits), "key": (mother, father) sorted}. Also
+        kept as self._family_counts (the tutorial reads it)."""
         counter = Counter()
-        _sib_snaps = []
+        snaps = []
         for cid, csnap in (plants.items() if isinstance(plants, dict) else []):
             cm = (csnap.get("mother_id") if isinstance(csnap, dict)
                   else getattr(csnap, "mother_id", None))
             cf = (csnap.get("father_id") if isinstance(csnap, dict)
                   else getattr(csnap, "father_id", None))
             same = ((mid is not None and fid is not None and cm == mid and cf == fid) or
-                    (mid is not None and fid is None  and cm == mid) or
-                    (mid is None and fid is not None  and cf == fid))
-            if same:
-                def _g2(s, k):
-                    t = s.get("traits", {}) if isinstance(s, dict) else getattr(s, "traits", {}) or {}
-                    return t.get(k) or (s.get(k) if isinstance(s, dict) else getattr(s, k, None))
-                _sib_snaps.append(csnap)
-                if self._trait_hidden(csnap, tkey):
-                    val = "?"
-                else:
-                    val = str(_g2(csnap, tkey) or "unknown").lower()
-                counter[val] += 1
-        # Seed colour / shape: harvested seeds that were never sown count too
-        _sib_notes = []
-        if tkey in SEED_TRAITS:
+                    (mid is not None and fid is None and cm == mid) or
+                    (mid is None and fid is not None and cf == fid))
+            if not same or mid in (None, "", -1):
+                continue
+            snaps.append(csnap)
+            if self._trait_hidden(csnap, tkey):
+                counter["?"] += 1
+                continue
+            t = (csnap.get("traits", {}) if isinstance(csnap, dict)
+                 else getattr(csnap, "traits", {})) or {}
+            counter[str(t.get(tkey) or "unknown").lower()] += 1
+        unsown = 0
+        if tkey in SEED_TRAITS and mid not in (None, "", -1):
             try:
-                _extra = self._unsown_seed_snaps(mid, fid, _sib_snaps)
+                extra = self._unsown_seed_snaps(mid, fid, snaps)
             except Exception:
-                _extra = []
-            for sn in _extra:
+                extra = []
+            for sn in extra:
                 counter[str(sn["traits"].get(tkey) or "unknown").lower()] += 1
-            if _extra:
-                _sib_notes.append(f"incl. {len(_extra)} harvested seed"
-                                  f"{'s' if len(_extra) != 1 else ''} not sown")
-        _sib_unknown = counter.pop("?", 0)
+            unsown = len(extra)
+        unknown = counter.pop("?", 0)
+        counter.pop("unknown", None)
         try:
             self._family_counts = (str(pid), tkey, dict(counter))
         except Exception:
             pass
-        sib_total = sum(counter.values())
-        sib_ordered = sorted(counter.items(), key=lambda kv: (-kv[1], str(kv[0])))
-        self._render_ratio_box(sec1, tkey, sib_ordered, sib_total, [],
-                               compact=True, title="Sibling ratio", font_scale=_rfs,
-                               unknown=_sib_unknown, notes=_sib_notes, plants=_sib_snaps)
+        return {"counts": dict(counter), "unknown": unknown, "unsown": unsown,
+                "key": tuple(sorted((str(mid), str(fid)))), "snaps": snaps}
 
-        _sep()
+    def _forms_text(self, tkey, counts):
+        pr = list(self._POOL_FORMS.get(tkey) or ())
+        for f_ in counts:
+            if f_ not in pr:
+                pr.append(f_)
+        return " · ".join(f"{int(counts.get(f_, 0))} {f_}" for f_ in pr if f_)
 
-        # ── Section 2: Contributing families + totals row ─────────────────
-        sec2 = tk.Frame(inner, bg=self.PANEL)
-        sec2.pack(fill="x", padx=12, pady=(0, 4))
+    def _family_note(self, sec, tkey, mid, fid, fam, NOTE_FONT, reason=None):
+        """This plant's family when it isn't in the pool's table: its
+        numbers in one framed line, and why it isn't pooled."""
+        box = tk.Frame(sec, bg=self.MARK_BG, padx=10, pady=6)
+        box.pack(fill="x", pady=(4, 6))
+        n = sum(fam["counts"].values())
+        sexes = (f"♀ {mid} × ♂ {fid}" if str(mid) != str(fid)
+                 else f"plant {mid}, self-pollinated")
+        line = f"This plant's family   {sexes}   " + (self._forms_text(tkey, fam["counts"])
+                                                     if n else "nothing shown yet")
+        line += f"   N = {n}"
+        if fam.get("unknown"):
+            line += f"  (+{fam['unknown']} not shown yet)"
+        tk.Label(box, text=line, bg=self.MARK_BG, fg=self.FG,
+                 font=(NOTE_FONT[0], NOTE_FONT[1], "bold"), wraplength=520,
+                 justify="left").pack(anchor="w")
+        if fam.get("unsown"):
+            tk.Label(box, text=f"incl. {fam['unsown']} harvested pea"
+                               f"{'s' if fam['unsown'] != 1 else ''} not sown",
+                     bg=self.MARK_BG, fg=self.MUTED, font=NOTE_FONT).pack(anchor="w")
+        if reason:
+            tk.Label(box, text="Not pooled: " + reason, bg=self.MARK_BG, fg=self.FG,
+                     font=NOTE_FONT, wraplength=520, justify="left").pack(anchor="w", pady=(3, 0))
 
-        tk.Label(sec2, text="Ratio from contributing families",
-                 bg=self.PANEL, fg=self.FG, font=HDR_FONT).pack(anchor="w")
-        tk.Label(sec2,
-                 text="All qualifying Aa \u00d7 Aa parent pairs that share the same grandparent cross type, pooled across families.",
-                 bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT,
-                 wraplength=460, justify="left").pack(anchor="w", pady=(2, 4))
+    def _not_pooled_reason(self, tkey, mid, fid, fam, pools):
+        """Why this plant's family counts for no 3 : 1 pool, in a sentence."""
+        name = TRAIT_LABELS.get(tkey, tkey).lower().replace("color", "colour")
+        try:
+            proof = LAW1_PROOF_MIN
+        except Exception:
+            proof = 15
+        counts = {f_: n for f_, n in fam["counts"].items() if n}
+        if not counts:
+            return f"no plant of this family has shown its {name} yet."
+        nt = (pools.get("law2_unproven") or {}).get(tkey) or {}
+        for gp, f_, n_, mixed in nt.get("unproven", []):
+            if mixed:
+                return (f"its grandparent plant {gp} ({f_}) does not breed true: its own "
+                        "offspring show both forms.")
+            return (f"its grandparent plant {gp} ({f_}) hasn't proven yet that it breeds true "
+                    f"({n_} of {proof} own offspring seen).")
+        for a_, b_ in nt.get("impure", []):
+            return f"the hybrids of plants {a_} × {b_} show both forms: that cross wasn't clean."
+        if len(counts) == 1:
+            form = next(iter(counts))
+            if str(mid) == str(fid):
+                return (f"plant {mid} pollinated itself and all its offspring are {form}: a "
+                        "line that breeds true. It counts once crossed with a plant of the "
+                        "other form.")
+            return (f"both parents showed {form}, and so do all their offspring: this cross "
+                    "shows neither dominance nor 3 : 1.")
+        return ("its parents aren't hybrids (F1) of a clean cross of two proven true "
+                "breeders, so its numbers can't count for 3 : 1.")
 
-        if not families:
-            tk.Label(sec2,
-                     text="No qualifying families found for this trait.",
-                     bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT).pack(anchor="w", pady=6)
+    def _gen_of(self, i):
+        s_ = self._get_snap(i)
+        if s_ is None:
+            return "?"
+        return (s_.get("generation", "?") if isinstance(s_, dict)
+                else getattr(s_, "generation", "?"))
+
+    def _render_f1_pool(self, inner, pid, tkey, mid, fid, pools, _fs, HDR_FONT, NOTE_FONT,
+                        GREEN, rfs, fam=None):
+        """The hybrids (F1) of clean crosses, pooled as the wizard pools them
+        for the Law of Dominance — for this trait only: the families' table
+        (this plant's family marked), the pooled count and the verdict."""
+        try:
+            need, proof = LAW1_MIN_F1, LAW1_PROOF_MIN
+        except Exception:
+            need, proof = 16, 15
+        sec = tk.Frame(inner, bg=self.PANEL)
+        sec.pack(fill="x", padx=12, pady=(10, 16))
+        name = TRAIT_LABELS.get(tkey, tkey).lower().replace("color", "colour")
+        fm = self._pool_form(self._get_snap(mid), tkey)
+        ff = self._pool_form(self._get_snap(fid), tkey)
+        pool = (pools.get("law1_pool") or {}).get(tkey)
+        unp = (pools.get("law1_unproven") or {}).get(tkey) or []
+        par = {str(mid), str(fid)}
+        lucky = [(pp, f_) for pp, f_ in ((pools.get("lucky") or {}).get(tkey) or [])
+                 if str(pp) in par]
+        fkey = tuple(sorted(par))
+        impure = [tuple(x) for x in ((pools.get("law1_impure") or {}).get(tkey) or [])]
+        in_pool = bool(pool) and any(tuple(sorted((str(m_), str(f_)))) == fkey
+                                     for m_, f_, _c in (pool.get("fams") or []))
+        counts = in_pool and not unp and not lucky and fkey not in impure
+        self._pool_head(sec, "Pooled hybrids (F1)",
+                        "counts toward the Law of Dominance" if counts else "", NOTE_FONT,
+                        HDR_FONT, GREEN,
+                        (f"This plant is a hybrid for {name}: its parents flowered {fm} "
+                         f"× {ff}." if tkey == "flower_color" else
+                         f"This plant is a hybrid for {name}: its parents were {fm} × {ff}.")
+                        + " The hybrids of all crosses between two proven true breeders are "
+                          "pooled, family by family.")
+
+        def _help():
+            self._pool_help(sec, "Which plants count toward the pooled hybrids?", [
+                "The plant's two parents show contrasting forms of this trait.",
+                "Each parent proved first that it breeds true: it pollinated itself and showed "
+                f"at least {proof} offspring, all like it (seed shape or colour: its own "
+                "harvested peas), or it grew by selfing from a plant that did.",
+                "The family's hybrids all show one form. A family showing both forms is set "
+                "aside: a parent wasn't pure after all.",
+            ], f"The hybrids of all such crosses count together: {need} in the same form "
+               "unlock the Law of Dominance in »Unlock Laws«.")
+
+        if pools.get("revealed"):
+            self._pool_say(sec, "The genotypes were revealed in this garden: no plant counts "
+                                "toward a law any more.", NOTE_FONT)
+            return
+        # why this plant's own cross doesn't count (if it doesn't)
+        reason = None
+        if unp:
+            pp, f_, n_, mixed = unp[0]
+            reason = (f"plant {pp} ({f_}) does not breed true: its own offspring show both forms."
+                      if mixed else
+                      f"plant {pp} ({f_}) hasn't proven yet that it breeds true ({n_} of "
+                      f"{proof} own offspring seen).")
+            if len(unp) > 1:
+                pp2, f2, n2, mx2 = unp[1]
+                reason += (f" Nor has plant {pp2} ({f2}) yet ({n2} of {proof})." if not mx2 else
+                           f" Plant {pp2} ({f2}) doesn't breed true either.")
+        elif lucky:
+            who = ", ".join(f"plant {pp} ({f_})" for pp, f_ in lucky)
+            reason = (f"fortune's trick: {who} passed its test of true breeding, yet carries the "
+                      "other form hidden. Raise more of its hybrids and the hidden form will show.")
+        elif fkey in impure:
+            reason = "its hybrids show both forms: a parent wasn't pure after all."
+        elif not in_pool:
+            reason = "this cross isn't one of two proven true breeders."
+        if fam is not None and not in_pool:
+            self._family_note(sec, tkey, mid, fid, fam, NOTE_FONT, reason)
+        elif reason and fam is not None:
+            self._pool_say(sec, "Not pooled: " + reason, NOTE_FONT, fg=self.FG)
+        if not pool:
+            self._pool_n_row(sec, f"N = 0   ({need} needed)", _help, NOTE_FONT)
+            return
+        n, form = int(pool.get("n", 0) or 0), pool.get("form") or ""
+        k = int(pool.get("families", 0) or 0)
+        self._f1_family_table(sec, pool, tkey, _fs, NOTE_FONT, HDR_FONT, fam=fam,
+                              in_pool=in_pool)
+        self._pool_n_row(sec, f"N = {n}   ({need} needed)", _help, NOTE_FONT)
+        if n > 0:
+            self._render_ratio_box(sec, tkey, [(form, n)], n, [], compact=True,
+                                   title="Pooled hybrids", font_scale=rfs)
+        tail = f" from {k} clean cross{'es' if k != 1 else ''}" if k else ""
+        if n >= need:
+            self._pool_say(sec, f"✓ {n} hybrids{tail}, all {form}: enough for the Law of "
+                                "Dominance.", NOTE_FONT, fg=GREEN, bold=True)
         else:
-            n_fam   = len(families)
-            dom_lbl = (dom_pheno or "dominant").title()
-            rec_lbl = (rec_pheno or "recessive").title()
+            self._pool_say(sec, f"{n} hybrids{tail}, all {form}: {need - n} more needed.",
+                           NOTE_FONT, fg=self.FG)
 
-            tk.Label(sec2,
-                     text=(f"{sci_total} plants across {n_fam} parent pair"
-                           f"{'s' if n_fam != 1 else ''} qualify for the pooled ratio:"),
-                     bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT).pack(anchor="w", pady=(2, 6))
+    def _f1_family_table(self, sec, pool, tkey, _fs, NOTE_FONT, HDR_FONT, fam=None,
+                         in_pool=False):
+        """The crosses pooled for the Law of Dominance, one row per family:
+        its hybrids in each form; this plant's family marked; a family
+        showing both forms is listed but set aside."""
+        rows = []
+        dom = pool.get("form") or ""
+        pr = self._POOL_FORMS.get(tkey) or ()
+        other = next((x for x in pr if x != dom), None)
+        if other is None:
+            other = next((f for f in (pool.get("parents") or ()) if f and f != dom), "other")
+        tot_d = tot_r = 0
+        for m_, f_, cnt in pool.get("fams") or []:
+            d_ = int(cnt.get(dom, 0) or 0)
+            r_ = int(sum(v for kk, v in cnt.items() if kk != dom) or 0)
+            aside = len([v for v in cnt.values() if v]) > 1
+            mark = fam is not None and tuple(sorted((str(m_), str(f_)))) == fam["key"]
+            rows.append({"mid": m_, "fid": f_, "mid_gen": self._gen_of(m_),
+                         "fid_gen": self._gen_of(f_), "dom": d_, "rec": r_, "n": d_ + r_,
+                         "aside": aside, "mark": mark,
+                         "more": (fam.get("unknown", 0) if mark else 0)})
+            if not aside:
+                tot_d += d_
+                tot_r += r_
+        if not rows:
+            return
+        n_fam = sum(1 for r in rows if not r["aside"])
+        tk.Label(sec, text=(f"{tot_d + tot_r} hybrids across {n_fam} parent pair"
+                            f"{'s' if n_fam != 1 else ''}"
+                            + ("" if in_pool or fam is None else " (other families)") + ":"),
+                 bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT).pack(anchor="w", pady=(4, 6))
+        self._family_table(sec, rows, str(dom).title(), str(other).title(), tot_d, tot_r,
+                           tot_d + tot_r, _fs, n_fam=n_fam)
 
-            # ── table — use grid so every row shares the same column widths ──
-            tbl = tk.Frame(sec2, bg=self.PANEL)
-            tbl.pack(fill="x")
+    def _render_seg_pool(self, inner, pid, tkey, mid, fid, pools, fam, _fs, HDR_FONT,
+                         NOTE_FONT, GREEN, rfs, g, plants):
+        """The grandchildren (F2) of clean crosses, pooled as the wizard pools
+        them for the Law of Segregation (3 : 1): the families' table (this
+        plant's family marked), the pooled count, the ratio and the verdict.
+        Not pooled: this plant's family in one line, and why."""
+        try:
+            need, lo, hi = LAW2_MIN_N, LAW2_DOM_FRAC_MIN, LAW2_DOM_FRAC_MAX
+        except Exception:
+            need, lo, hi = 65, 0.677, 0.796
+        sec = tk.Frame(inner, bg=self.PANEL)
+        sec.pack(fill="x", padx=12, pady=(10, 16))
+        pool = (pools.get("law2_pool") or {}).get(tkey)
+        fams = (pool or {}).get("fams") or {}
+        in_pool = any(tuple(sorted((str(a_), str(b_)))) == fam["key"] for a_, b_ in fams)
+        note = ("Grandchildren of a clean cross: their parents are hybrids (F1) of two proven "
+                "true breeders. The families of the same kind of cross are pooled.")
+        if tkey in SEED_TRAITS:
+            note += " Seed shape and colour are counted on the hybrids' own peas, sown or not."
+        self._pool_head(sec, "Pooled 3 : 1 (F2)",
+                        "counts toward the Law of Segregation" if in_pool else "", NOTE_FONT,
+                        HDR_FONT, GREEN, note)
 
-            # Column definitions: (header, anchor, min-width-px, stretch)
-            # col 0-2: identifiers (left-aligned), col 3-6: numbers (right-aligned)
-            COLS = [
-                ("Mother",    "w", 70,  False),
-                ("Father",    "w", 70,  False),
-                ("Gen ♀/♂",  "w", 90,  False),
-                (dom_lbl,     "e", 70,  False),
-                (rec_lbl,     "e", 70,  False),
-                ("N",         "e", 50,  False),
-                ("Ratio",     "e", 90,  False),
-            ]
+        def _help():
+            self._pool_help(sec, "Which plants count toward the pooled 3 : 1?", [
+                "The plant's parents are hybrids (F1) for this trait: each comes from a cross of "
+                "a plant of the one form with a plant of the other.",
+                "Those grandparents proved first that they breed true, and their hybrids all "
+                "looked alike (a clean cross).",
+                "The plant shows the trait (seed shape or colour: every pea the hybrids bore "
+                "by themselves counts, sown or not).",
+            ], f"At least {need} grandchildren, about three in four of them in the dominant "
+               "form, unlock the Law of Segregation in »Unlock Laws«.")
 
-            HDR_ROW_FONT  = ("Segoe UI",  _fs(10), "bold")
-            DATA_ROW_FONT = ("Consolas",  _fs(11))
-            TOT_ROW_FONT  = ("Segoe UI",  _fs(11), "bold")
-
-            # configure column weights so the last column fills available space
-            for ci, (_, _, minw, stretch) in enumerate(COLS):
-                tbl.columnconfigure(ci, minsize=minw, weight=1 if stretch else 0)
-
-            # header row
-            hdr_bg = "#e8dfc9"
-            for ci, (hdr_txt, anc, _, _) in enumerate(COLS):
-                tk.Label(tbl, text=hdr_txt, bg=hdr_bg, fg=self.MUTED,
-                         font=HDR_ROW_FONT, anchor=anc,
-                         padx=6, pady=4
-                         ).grid(row=0, column=ci, sticky="ew", padx=(0, 0))
-
-            # data rows
-            for ri, fam in enumerate(families):
-                row_bg = self.CARD if ri % 2 == 0 else "#fbf7ee"
-                if fam["rec"] > 0:
-                    ratio_str = f"{fam['dom'] / fam['rec']:.2f}:1".replace(".", ",")
-                elif fam["dom"] > 0:
-                    ratio_str = "all dom."
-                else:
-                    ratio_str = "—"
-                gen_str = f"{fam['mid_gen']} / {fam['fid_gen']}"
-                row_vals = [
-                    f"#{fam['mid']}",
-                    f"#{fam['fid']}",
-                    gen_str,
-                    str(fam["dom"]),
-                    str(fam["rec"]),
-                    str(fam["n"]),
-                    ratio_str,
-                ]
-                for ci, (val, (_, anc, _, _)) in enumerate(zip(row_vals, COLS)):
-                    tk.Label(tbl, text=val, bg=row_bg, fg=self.FG,
-                             font=DATA_ROW_FONT, anchor=anc,
-                             padx=6, pady=3
-                             ).grid(row=ri + 1, column=ci, sticky="ew")
-
-            last_data_row = len(families) + 1
-
-            # thin white separator spanning all columns
-            sep = tk.Frame(tbl, height=1, bg="#d9cdb4")
-            sep.grid(row=last_data_row, column=0, columnspan=len(COLS),
-                     sticky="ew", pady=(2, 0))
-
-            # totals row
-            tot_ratio_str = "—"
-            if sci_rec > 0:
-                tot_ratio_str = f"{sci_dom / sci_rec:.2f}:1".replace(".", ",")
-            elif sci_dom > 0:
-                tot_ratio_str = "all dom."
-
-            tot_bg  = "#e8dfc9"
-            tot_vals = [
-                "Total",
-                "",
-                f"{n_fam} fam.",
-                str(sci_dom),
-                str(sci_rec),
-                str(sci_total),
-                tot_ratio_str,
-            ]
-            for ci, (val, (_, anc, _, _)) in enumerate(zip(tot_vals, COLS)):
-                tk.Label(tbl, text=val, bg=tot_bg, fg="#3b2a1a",
-                         font=TOT_ROW_FONT, anchor=anc,
-                         padx=6, pady=5
-                         ).grid(row=last_data_row + 1, column=ci, sticky="ew")
-
-        _sep()
-
-        # ── Section 3: Pooled Ratio (the grand result, used by Law Wizard) ─
-        sec3 = tk.Frame(inner, bg=self.PANEL)
-        sec3.pack(fill="x", padx=12, pady=(0, 16))
-
-        hdr3 = tk.Frame(sec3, bg=self.PANEL)
-        hdr3.pack(fill="x")
-        tk.Label(hdr3, text="Pooled Ratio",
-                 bg=self.PANEL, fg=self.FG, font=HDR_FONT).pack(side="left")
-        tk.Label(hdr3, text="  \u2713 counts toward unlocking Mendelian laws",
-                 bg=self.PANEL, fg=GREEN_NOTE, font=NOTE_FONT).pack(side="left", padx=(4, 0))
-
-        # N = x line with ? button
-        n_row = tk.Frame(sec3, bg=self.PANEL)
-        n_row.pack(anchor="w", pady=(4, 2))
-        tk.Label(n_row, text=(f"N = {sci_total}" + (f"  ({sci_total} known of {sci_total + _pool_unknown})"
-                                                    if _pool_unknown else "")),
-                 bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT).pack(side="left")
-
-        def _show_pool_help():
-            win = tk.Toplevel(sec3)
-            win.title("What counts toward the Pooled Ratio?")
-            win.resizable(False, False)
-            win.configure(bg=self.PANEL)
-            try:
-                win.transient(self.root)
-                win.grab_set()
-            except Exception:
-                pass
-            pad = tk.Frame(win, bg=self.PANEL, padx=18, pady=14)
-            pad.pack(fill="both", expand=True)
-            tk.Label(pad, text="Which plants count toward the Pooled Ratio?",
-                     bg=self.PANEL, fg=self.FG,
-                     font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 8))
-            criteria = [
-                "1.  The plant's mother and father are both heterozygous (Aa) for this trait \u2014 "
-                "meaning each parent shows the dominant form but carries the recessive allele.",
-                "2.  Both parents trace back to the same grandparent-cross type: "
-                "one fully dominant grandparent (AA) crossed with one fully recessive grandparent (aa).",
-                "3.  The plant itself has a recorded phenotype for this trait.",
-            ]
-            for c in criteria:
-                tk.Label(pad, text=c, bg=self.PANEL, fg=self.MUTED,
-                         font=NOTE_FONT, wraplength=400, justify="left").pack(anchor="w", pady=(0, 6))
-            tk.Label(pad,
-                     text="Plants meeting all three criteria form the scientifically valid F2 generation "
-                          "needed to detect Mendel\u2019s Law of Segregation and Law of Independent Assortment.",
-                     bg=self.PANEL, fg=GREEN_NOTE,
-                     font=NOTE_FONT, wraplength=400, justify="left").pack(anchor="w", pady=(4, 0))
-            tk.Button(pad, text="Close", command=win.destroy,
-                      font=NOTE_FONT).pack(anchor="e", pady=(10, 0))
-
-        help_btn = tk.Button(n_row, text="?", command=_show_pool_help,
-                             font=("Segoe UI", 9, "bold"),
-                             bg="#e0dccf", fg=self.MUTED,
-                             activebackground="#d0c8b7", activeforeground=self.FG,
-                             relief="flat", bd=0, padx=5, pady=0, cursor="hand2")
-        help_btn.pack(side="left", padx=(8, 0))
-
-        if sci_total > 0 and dom_pheno:
-            sci_ordered = []
-            if sci_dom > 0: sci_ordered.append((dom_pheno, sci_dom))
-            if sci_rec > 0: sci_ordered.append((rec_pheno, sci_rec))
-            sci_law_parts = []
+        if pools.get("revealed"):
+            self._pool_say(sec, "The genotypes were revealed in this garden: no plant counts "
+                                "toward a law any more.", NOTE_FONT)
+            return
+        if not in_pool:
+            self._family_note(sec, tkey, mid, fid, fam, NOTE_FONT,
+                              self._not_pooled_reason(tkey, mid, fid, fam, pools))
+        if not pool or not fams:
+            return
+        dom = pool.get("dom_value") or ""
+        pr = self._POOL_FORMS.get(tkey) or ()
+        rec = pool.get("rec_value") or next((x for x in pr if x != dom), "recessive")
+        rows, more_all = [], 0
+        for (a_, b_), c_ in fams.items():
+            mark = tuple(sorted((str(a_), str(b_)))) == fam["key"]
+            d_, r_ = int(c_.get("dom", 0)), int(c_.get("rec", 0))
+            more_all += int(c_.get("unknown", 0) or 0)
+            if d_ + r_ == 0 and not mark:
+                continue
+            rows.append({"mid": a_, "fid": b_, "mid_gen": self._gen_of(a_),
+                         "fid_gen": self._gen_of(b_), "dom": d_, "rec": r_, "n": d_ + r_,
+                         "mark": mark, "more": int(c_.get("unknown", 0) or 0)})
+        total, d_all, r_all = int(pool.get("total", 0)), int(pool.get("dom", 0)), int(pool.get("rec", 0))
+        if rows:
+            tk.Label(sec, text=(f"{total} grandchildren across {len(rows)} parent pair"
+                                f"{'s' if len(rows) != 1 else ''}"
+                                + ("" if in_pool else " (other families)") + ":"),
+                     bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT).pack(anchor="w", pady=(4, 6))
+            self._family_table(sec, rows, str(dom).title(), str(rec).title(), d_all, r_all,
+                               total, _fs)
+        self._pool_n_row(sec, f"N = {total}" + (f" +{more_all}" if more_all else "")
+                              + f"   ({need} needed)", _help, NOTE_FONT)
+        if total > 0:
+            ordered = [(dom, d_all)] + ([(rec, r_all)] if r_all else [])
+            law_parts = []
             try:
                 _l2r = g("law2_ratio"); _l2t = g("law2_trait")
-                _l3r = g("law3_ratio"); _l3t = g("law3_traits")
-                if _l2r: sci_law_parts.append(
-                    f"Segregation: {_l2r}" + (f"  ({_l2t})" if _l2t else ""))
-                if _l3r: sci_law_parts.append(
-                    f"Assortment: {_l3r}"  + (f"  ({_l3t})" if _l3t else ""))
+                if _l2r:
+                    law_parts.append(f"Segregation: {_l2r}" + (f"  ({_l2t})" if _l2t else ""))
             except Exception:
                 pass
-            self._render_ratio_box(sec3, tkey, sci_ordered, sci_total,
-                                   sci_law_parts, compact=True, title="Pooled Ratio",
-                                   font_scale=_rfs,
+            self._render_ratio_box(sec, tkey, ordered, total, law_parts, compact=True,
+                                   title="Pooled 3 : 1", font_scale=rfs,
                                    plants=list(plants.values()) if isinstance(plants, dict) else None)
             # a pooled ratio of exactly 3.00 : 1 over more than 100 plants is
             # an achievement (see GardenApp._on_pooled_ratio)
             try:
                 _hook = getattr(self.app, "_on_pooled_ratio", None)
                 if _hook is not None:
-                    _hook(tkey, int(sci_dom), int(sci_rec))
+                    _hook(tkey, int(d_all), int(r_all))
             except Exception:
                 pass
+            frac = d_all / float(total)
+            close = lo <= frac <= hi
+            if total >= need and close:
+                self._pool_say(sec, f"✓ {d_all} : {r_all}, close to 3 : 1, with enough "
+                                    "plants: enough for the Law of Segregation.", NOTE_FONT,
+                               fg=GREEN, bold=True)
+            elif total < need:
+                self._pool_say(sec, f"{total} grandchildren so far"
+                                    + (", close to 3 : 1" if close else "")
+                                    + f": {need - total} more needed.", NOTE_FONT, fg=self.FG)
+            else:
+                self._pool_say(sec, "Not close to 3 : 1 yet: more plants even it out.",
+                               NOTE_FONT, fg=self.FG)
+
+    def _starter_note(self, inner, NOTE_FONT, HDR_FONT):
+        sec = tk.Frame(inner, bg=self.PANEL)
+        sec.pack(fill="x", padx=12, pady=(10, 16))
+        tk.Label(sec, text="A starting plant", bg=self.PANEL, fg=self.FG,
+                 font=HDR_FONT).pack(anchor="w")
+        tk.Label(sec, text=("Its parents aren't known, so it has no family to count. Its own "
+                            "offspring show up in a pool when you select one of them."),
+                 bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT, wraplength=460,
+                 justify="left").pack(anchor="w", pady=(2, 4))
+
+    def _render_dihybrid_pool(self, inner, pid, tkey, pools, _fs, HDR_FONT, NOTE_FONT, GREEN,
+                              rfs, _sep, fam=None):
+        """The grandchildren (F2) of a double cross, pooled as the wizard
+        pools them for the Law of Independent Assortment: this trait together
+        with a second one (only those that qualify for this plant)."""
+        lp = pools.get("law3_pool") or {}
+        lu = pools.get("law3_unproven") or {}
+        pairs = [k for k in set(lp) | set(lu) if tkey in k and len(k) == 2]
+        if not pairs or pools.get("revealed"):
+            return
+        order = list(TRAIT_ORDER)
+        partners = sorted({next(iter(set(k) - {tkey})) for k in pairs},
+                          key=lambda t: order.index(t) if t in order else 99)
+        try:
+            need, chi_max = LAW3_MIN_N, LAW3_CHI2_MAX
+        except Exception:
+            need, chi_max = 80, 4.0
+        _sep()
+        sec = tk.Frame(inner, bg=self.PANEL)
+        sec.pack(fill="x", padx=12, pady=(0, 16))
+        lbl = lambda t: TRAIT_LABELS.get(t, t).lower().replace("color", "colour")
+        self._pool_head(sec, "Pooled dihybrid ratio (F2)",
+                        "counts toward the Law of Independent Assortment", NOTE_FONT, HDR_FONT,
+                        GREEN, "Grandchildren of a cross of two true breeders that differed in "
+                               "two traits, pooled across families of the same kind of cross. "
+                               "Do the two traits combine freely, 9 : 3 : 3 : 1?")
+        pick = tk.Frame(sec, bg=self.PANEL)
+        pick.pack(anchor="w", pady=(2, 4))
+        tk.Label(pick, text=f"{TRAIT_LABELS.get(tkey, tkey).replace('color', 'colour')} "
+                            "together with:", bg=self.PANEL, fg=self.FG,
+                 font=NOTE_FONT).pack(side="left")
+        names = {lbl(t).capitalize(): t for t in partners}
+        mem = getattr(self, "_dihyb_partner", None)
+        if not isinstance(mem, dict):
+            mem = self._dihyb_partner = {}
+        cur = mem.get(tkey) if mem.get(tkey) in partners else partners[0]
+        var = tk.StringVar(value=lbl(cur).capitalize())
+        body = tk.Frame(sec, bg=self.PANEL)
+
+        def _help():
+            self._pool_help(sec, "Which plants count toward the dihybrid ratio?", [
+                "The plant's parents are hybrids for both traits, from crosses of the same kind "
+                "(the same two forms of each trait crossed).",
+                "Their own parents (the grandparents) proved first that they breed true for "
+                "both traits, and those hybrids all looked alike.",
+                "The plant shows both traits (seed shape and colour together: counted on the "
+                "hybrids' own peas).",
+            ], f"At least {need} plants, all four combinations seen, and the numbers close "
+               "enough to 9 : 3 : 3 : 1 unlock the Law of Independent Assortment in "
+               "\u00bbUnlock Laws\u00ab.")
+
+        def _fill(*_a):
+            for w in body.winfo_children():
+                w.destroy()
+            partner = names.get(var.get(), cur)
+            mem[tkey] = partner
+            key = frozenset({tkey, partner})
+            pool = lp.get(key)
+            if pool is None:
+                nt = lu.get(key) or {}
+                self._pool_n_row(body, "This family doesn't count yet:", _help, NOTE_FONT)
+                seen = set()
+                for gp, f_, n_, mixed in nt.get("unproven", []):
+                    if (gp, f_) in seen:
+                        continue
+                    seen.add((gp, f_))
+                    try:
+                        pm = LAW1_PROOF_MIN
+                    except Exception:
+                        pm = 15
+                    self._pool_say(body, (f"\u2022 Grandparent {gp} ({f_}): its own offspring "
+                                          "show both forms \u2014 it does not breed true.")
+                                   if mixed else
+                                   (f"\u2022 Grandparent {gp} ({f_}) hasn't proven yet that it "
+                                    f"breeds true: {n_} of {pm} own offspring seen."),
+                                   NOTE_FONT, fg=self.FG)
+                for a_, b_ in sorted(set(nt.get("impure", []))):
+                    self._pool_say(body, f"\u2022 The hybrids of plants {a_} \u00d7 {b_} show both "
+                                         "forms: that family isn't clean.", NOTE_FONT, fg=self.FG)
+                return
+            t1, t2 = pool["traits"]
+            d1, d2 = pool["dom"]
+            cnt = dict(pool.get("counts") or {})
+            if t1 != tkey:                      # this tab's trait first
+                t1, t2, d1, d2 = t2, t1, d2, d1
+                cnt = {"DD": cnt.get("DD", 0), "Dr": cnt.get("rD", 0),
+                       "rD": cnt.get("Dr", 0), "rr": cnt.get("rr", 0)}
+
+            def _other(t, d):
+                pr = self._POOL_FORMS.get(t) or ()
+                return next((x for x in pr if x != d), "?")
+            forms = {"D": {1: d1, 2: d2}, "r": {1: _other(t1, d1), 2: _other(t2, d2)}}
+            total = int(pool.get("total", 0) or 0)
+            # the families pooled, this plant's marked
+            pf = pool.get("fams") or {}
+            if pf:
+                swap = pool["traits"][0] != tkey
+                cols = [(f"{forms[c_[0]][1]}\n{forms[c_[1]][2]}", c_) for c_ in ("DD", "Dr", "rD", "rr")]
+                rows = []
+                for (a_, b_), c0 in pf.items():
+                    c2 = {k_: int(c0.get(k_, 0) or 0) for k_ in ("DD", "Dr", "rD", "rr")}
+                    if swap:
+                        c2["Dr"], c2["rD"] = c2["rD"], c2["Dr"]
+                    mark = fam is not None and tuple(sorted((str(a_), str(b_)))) == fam["key"]
+                    rows.append(dict(c2, mid=a_, fid=b_, mid_gen=self._gen_of(a_),
+                                     fid_gen=self._gen_of(b_), n=sum(c2.values()), mark=mark))
+                tk.Label(body, text=(f"{total} grandchildren across {len(rows)} parent pair"
+                                     f"{'s' if len(rows) != 1 else ''}:"),
+                         bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT).pack(anchor="w", pady=(2, 6))
+                self._family_table(body, rows, "", "", 0, 0, total, _fs, value_cols=cols,
+                                   totals=cnt, with_ratio=False)
+            self._pool_n_row(body, f"N = {total}   ({need} needed)", _help, NOTE_FONT)
+            row = tk.Frame(body, bg=self.PANEL)
+            row.pack(anchor="w", padx=(12, 0), pady=(6, 2))
+            self._img_refs = getattr(self, "_img_refs", [])
+            missing = []
+            for i, code in enumerate(("DD", "Dr", "rD", "rr")):
+                if i:
+                    tk.Label(row, text=":", bg=self.PANEL, fg=self.FG,
+                             font=("Segoe UI", _fs(12), "bold")).pack(side="left", padx=4)
+                f1_, f2_ = forms[code[0]][1], forms[code[1]][2]
+                cell = tk.Frame(row, bg=self.PANEL)
+                cell.pack(side="left", padx=4)
+                pics = tk.Frame(cell, bg=self.PANEL)
+                pics.pack()
+                for t, v in ((t1, f1_), (t2, f2_)):
+                    dummy = {"traits": {t: v}}
+                    if t == "pod_color":
+                        dummy["traits"]["pod_shape"] = "inflated"
+                    if t == "pod_shape":
+                        dummy["traits"]["pod_color"] = "green"
+                    try:
+                        im = self._icon_for_snap(t, dummy, sx=1, sy=1, target_px=_fs(34))
+                    except Exception:
+                        im = None
+                    if im is not None:
+                        self._img_refs.append(im)
+                        c = tk.Canvas(pics, width=im.width(), height=im.height(),
+                                      bg=self.PANEL, highlightthickness=0)
+                        c.pack(side="left")
+                        c.create_image(0, 0, anchor="nw", image=im)
+                    else:
+                        tk.Label(pics, text=v, bg=self.PANEL, fg=self.MUTED,
+                                 font=("Segoe UI", _fs(11))).pack(side="left")
+                n_ = int(cnt.get(code, 0) or 0)
+                tk.Label(cell, text=str(n_), bg=self.PANEL, fg=self.FG,
+                         font=("Segoe UI", _fs(11), "bold")).pack()
+                tk.Label(cell, text=f"{f1_} \u00b7 {f2_}", bg=self.PANEL, fg=self.MUTED,
+                         font=("Segoe UI", _fs(11))).pack()
+                if not n_:
+                    missing.append(f"{f1_} \u00b7 {f2_}")
+            if total:
+                sc = " : ".join(f"{16.0 * int(cnt.get(c_, 0) or 0) / total:.1f}".replace(".", ",")
+                                for c_ in ("DD", "Dr", "rD", "rr"))
+                self._pool_say(body, f"Scaled to 16:  {sc}   (9 : 3 : 3 : 1 expected)",
+                               NOTE_FONT, fg=self.FG)
+            chi = pool.get("chi2")
+            if not total:
+                self._pool_say(body, "No grandchildren of this kind of cross show both traits "
+                                     "yet.", NOTE_FONT)
+            elif missing:
+                self._pool_say(body, "Not yet: " + " and ".join(missing)
+                               + (" hasn't" if len(missing) == 1 else " haven't")
+                               + " appeared.", NOTE_FONT, fg=self.FG)
+            elif chi is not None and chi <= chi_max:
+                if total >= need:
+                    self._pool_say(body, "\u2713 Close to 9 : 3 : 3 : 1, with enough plants: "
+                                         "enough for the Law of Independent Assortment.",
+                                   NOTE_FONT, fg=GREEN, bold=True)
+                else:
+                    self._pool_say(body, f"Close to 9 : 3 : 3 : 1 so far: {need - total} more "
+                                         "needed.", NOTE_FONT, fg=self.FG)
+            else:
+                self._pool_say(body, "Not close to 9 : 3 : 3 : 1 yet"
+                               + (f": {need - total} more needed, and more plants even it out."
+                                  if total < need else ": more plants even it out."),
+                               NOTE_FONT, fg=self.FG)
+
+        if len(partners) > 1:
+            om = tk.OptionMenu(pick, var, *names.keys(), command=lambda _v: _fill())
+            om.configure(font=NOTE_FONT, bg="#e8dfc9", activebackground="#d0c8b7",
+                         relief="flat", highlightthickness=0, bd=0)
+            om.pack(side="left", padx=(6, 0))
         else:
-            msg = ("Not enough data for this trait in the verified pool yet." if tkey in
-                   {"flower_color", "pod_color", "seed_color", "seed_shape", "plant_height"}
-                   else "This trait has no single-locus mapping; a pooled ratio cannot be calculated.")
-            tk.Label(sec3, text=msg,
-                     bg=self.PANEL, fg=self.MUTED, font=NOTE_FONT,
-                     wraplength=460, justify="left").pack(anchor="w", pady=6)
+            tk.Label(pick, text=lbl(cur), bg=self.PANEL, fg=self.FG,
+                     font=(NOTE_FONT[0], NOTE_FONT[1], "bold")).pack(side="left", padx=(6, 0))
+        body.pack(fill="x")
+        _fill()
+
+    def _set_title_id(self, pid, gen):
+        """The title: the plant-number icon, the number and the generation."""
+        try:
+            import plant_id as _pid
+            ph = _pid.photo(self.lbl_left_title, 16)
+        except Exception:
+            ph = None
+        if ph is not None:
+            self.lbl_left_title.config(image=ph, compound="left", text=f" {pid}   {gen}")
+            self.lbl_left_title.image = ph
+        else:
+            self.lbl_left_title.config(text=f"Plant {pid}   {gen}")
 
     def _switch_tab_frame(self, tab_idx):
         """Show only the content frame for tab_idx, hide all others."""
@@ -7213,7 +7894,7 @@ class TraitInheritanceExplorer(_TIEBase):
         Tab indices (notebook only — lineage is always visible in fixed left pane):
             0 = Pod Seeds
             1 = Punnett Square
-            2 = Trait Ratio
+            2 = Pooled Ratio
         """
         pid = getattr(self, "current_pid", None)
         if pid is None:
@@ -7231,7 +7912,7 @@ class TraitInheritanceExplorer(_TIEBase):
                 self._shared_toolbar.pack(side="top", fill="x",
                                           padx=self.PAD, pady=(6, 4),
                                           before=self._tab_content)
-                # Trait Ratio: its text-size button
+                # Pooled Ratio: its text-size button
                 self._ratio_size_btn.pack(side="left", padx=(12, 0))
         except Exception:
             pass
@@ -7248,7 +7929,7 @@ class TraitInheritanceExplorer(_TIEBase):
         elif tab_idx == 1:  # Punnett Square
             self._on_cross_settings_changed(_skip_render=True)
             self._render_cross_tab(getattr(self, "_cross_pid", None) or pods_pid)
-        elif tab_idx == 2:  # Trait Ratio
+        elif tab_idx == 2:  # Pooled Ratio
             self._render_ratio_tab(pods_pid)
         elif tab_idx == 3:  # Inheritance
             self._render_diagram_tab(pods_pid)
@@ -7348,7 +8029,7 @@ class TraitInheritanceExplorer(_TIEBase):
             # that left a large, genuinely empty gap between the tree's
             # real rightmost node and wherever the pane border actually
             # sat, AND ate into the space available for notebook_w
-            # (Pod Seeds/Punnett/Trait Ratio) since total_w below is a
+            # (Pod Seeds/Punnett/Pooled Ratio) since total_w below is a
             # fixed budget — the bloated lineage pane was quietly
             # stealing room that should have gone to those tabs instead,
             # which is also why pod cards were showing cut off at the
@@ -7421,7 +8102,7 @@ class TraitInheritanceExplorer(_TIEBase):
                     head_h = 34
                 notebook_h = row_h + head_h + HEADER_H + 40
             elif tab_idx == 2:
-                # Trait Ratio: as wide and tall as its own content. (It used
+                # Pooled Ratio: as wide and tall as its own content. (It used
                 # to take the Pod Seeds' size and the window's last width —
                 # the pod cards of every page counted, and the width only
                 # ever grew: a huge window the first time it was opened.)
@@ -7631,8 +8312,8 @@ class TraitInheritanceExplorer(_TIEBase):
         if not snap:
             self._clear_render(); return
         def g(k, default=None): return snap.get(k, default) if isinstance(snap, dict) else getattr(snap, k, default)
-        self.lbl_left_title.config(text=f"Plant {g('generation','F?')} #{g('id', pid)}")
-        self.lbl_left_parents.config(text=f"Parents: ♀ #{g('mother_id','?')}  |  ♂ #{g('father_id','?')}")
+        self._set_title_id(g('id', pid), g('generation', 'F?'))
+        self.lbl_left_parents.config(text=f"Parents: ♀ {g('mother_id','?')}  |  ♂ {g('father_id','?')}")
         pass  # parents_right removed
         self._render_traits(snap)
         # Lineage is always visible — always draw it
@@ -7645,7 +8326,7 @@ class TraitInheritanceExplorer(_TIEBase):
             self._render_siblings(g('id', pid))
         elif tab_idx == 1:  # Punnett Square
             self._render_cross_tab(g('id', pid))
-        elif tab_idx == 2:  # Trait Ratio
+        elif tab_idx == 2:  # Pooled Ratio
             self._render_ratio_tab(g('id', pid))
         elif tab_idx == 3:  # Inheritance
             self._render_diagram_tab(g('id', pid))
@@ -7944,8 +8625,8 @@ class TraitInheritanceExplorer(_TIEBase):
                 _tr = self._cross_t1.get()
                 if self._cross_mode.get() == "Dihybrid":
                     _tr += " × " + self._cross_t2.get()
-                self._cross_say(f"Best fit: #{found_pid} and its siblings ({_tr.lower()}). The "
-                           f"family tree still shows #{getattr(self, 'current_pid', '?')}.",
+                self._cross_say(f"Best fit: plant {found_pid} and its siblings ({_tr.lower()}). The "
+                           f"family tree still shows plant {getattr(self, 'current_pid', '?')}.",
                            level="info")
             except Exception:
                 pass

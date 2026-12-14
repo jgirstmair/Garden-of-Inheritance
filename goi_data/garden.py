@@ -289,7 +289,7 @@ class GardenEnvironment:
                             except Exception:
                                 pass
                             if hasattr(plant, "schedule_death"):
-                                plant.schedule_death(f"Plant #{getattr(plant, 'id', '?')} died of old age.")
+                                plant.schedule_death(f"Plant {getattr(plant, 'id', '?')} died of old age.")
                             else:
                                 plant.alive = False
                 except Exception:

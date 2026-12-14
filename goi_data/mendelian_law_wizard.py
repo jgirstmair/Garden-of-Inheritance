@@ -46,12 +46,12 @@ class MendelianLawWizard(tk.Toplevel):
     BTN_PRIMARY   = "#7D3C1A"   # terracotta primary action
     BTN_PRIMARY_FG= "#FAF4E0"   # cream text on primary button
 
-    FONT          = ("Segoe UI", 10)
-    FONT_BOLD     = ("Segoe UI", 10, "bold")
+    FONT          = ("Segoe UI", 11)
+    FONT_BOLD     = ("Segoe UI", 11, "bold")
     FONT_HEADING  = ("Segoe UI", 12, "bold")
     FONT_TITLE    = ("Segoe UI", 14, "bold")
-    FONT_SMALL    = ("Segoe UI", 9)
-    FONT_TINY     = ("Segoe UI", 8)
+    FONT_SMALL    = ("Segoe UI", 11)
+    FONT_TINY     = ("Segoe UI", 10)
 
     # ── law definitions ───────────────────────────────────────────────────────
     LAWS = [
@@ -1175,10 +1175,10 @@ class MendelianLawWizard(tk.Toplevel):
             parts = []
             for pid_, form_, seen_, mixed_ in unp:
                 if mixed_:
-                    parts.append(f"#{pid_} ({form_}) has shown the other form among its own "
+                    parts.append(f"Plant {pid_} ({form_}) has shown the other form among its own "
                                  "offspring: it does not breed true")
                 else:
-                    parts.append(f"#{pid_} ({form_}) has not yet shown that it breeds true: "
+                    parts.append(f"Plant {pid_} ({form_}) has not yet shown that it breeds true: "
                                  f"{seen_} of its own offspring seen, {_PM} needed, all {form_}")
             why = ("For " + name(sel_trait) + ", a parent isn't proven yet:\n\u2022 "
                    + "\n\u2022 ".join(parts) + "\n\n")
@@ -1477,13 +1477,13 @@ class MendelianLawWizard(tk.Toplevel):
                         continue
                     seen_.add((gp, ff))
                     if mixed:
-                        lines_.append(f"\u2022 Grandparent #{gp} ({ff}): its own offspring show both "
+                        lines_.append(f"\u2022 Grandparent {gp} ({ff}): its own offspring show both "
                                       f"forms \u2014 it does not breed true.")
                     else:
-                        lines_.append(f"\u2022 Grandparent #{gp} ({ff}): has not proven yet that it "
+                        lines_.append(f"\u2022 Grandparent {gp} ({ff}): has not proven yet that it "
                                       f"breeds true ({n_}/{_PM} of its own offspring seen).")
                 for a_, b_ in sorted(set(_nt.get("impure", []))):
-                    lines_.append(f"\u2022 The hybrids of #{a_} \u00d7 #{b_} show both forms: "
+                    lines_.append(f"\u2022 The hybrids of plants {a_} \u00d7 {b_} show both forms: "
                                   f"that family isn't clean.")
                 self._show_result(False,
                     "This line isn't a clean experiment yet.\n\n"
@@ -1521,7 +1521,7 @@ class MendelianLawWizard(tk.Toplevel):
                     from traitinheritanceexplorer import LAW1_PROOF_MIN as _PMx
                 except Exception:
                     _PMx = 15
-                who = ", ".join(f"#{pp} ({ff})" for pp, ff, _t in _lk[:3])
+                who = ", ".join(f"plant {pp} ({ff})" for pp, ff, _t in _lk[:3])
                 self._show_result(False,
                     "Fortune played a trick on you, Gregor!\n\n"
                     f"{who} passed its test: {_PMx} of its own offspring, all alike. And yet it "
@@ -1554,10 +1554,10 @@ class MendelianLawWizard(tk.Toplevel):
                     lines_ = []
                     for pp, ff, n_, mixed in unp:
                         if mixed:
-                            lines_.append(f"\u2022 #{pp} ({ff}): its own offspring show both forms "
+                            lines_.append(f"\u2022 Plant {pp} ({ff}): its own offspring show both forms "
                                           f"\u2014 it does not breed true. Its crosses can't count.")
                         else:
-                            lines_.append(f"\u2022 #{pp} ({ff}): has not proven yet that it breeds "
+                            lines_.append(f"\u2022 Plant {pp} ({ff}): has not proven yet that it breeds "
                                           f"true ({n_}/{_PM} of its own offspring seen).")
                     self._show_result(False,
                         "This cross isn't a clean experiment yet.\n\n"
@@ -1570,7 +1570,7 @@ class MendelianLawWizard(tk.Toplevel):
                     return
                 imp = (res.get("law1_impure") or {}).get(tk_) or []
                 if imp:
-                    fam_ = ", ".join(f"#{a} \u00d7 #{b}" for a, b in imp)
+                    fam_ = ", ".join(f"plants {a} \u00d7 {b}" for a, b in imp)
                     extra_ = ("\n\nThe hybrids of " + fam_ + " show both forms: a parent did "
                               "not breed true after all, so that family is set aside. ")
                 else:
