@@ -626,3 +626,40 @@ def diagram_four_generations(app, parent, bg):
         import logging
         logging.debug("four generations diagram", exc_info=True)
         return None
+
+
+def diagram_crow_waves(app, parent, bg):
+    """Crow Patrol: the ten waves, a column of crows each (1, 2, ... 10),
+    55 crows in all."""
+    try:
+        import missions as _ms
+        from PIL import ImageTk
+    except Exception:
+        return None
+    S = 15                                   # one crow
+    DY = 14                                  # (stacked a little overlapping)
+    im = _ms.crow_pil("glide", S)
+    if im is None:
+        return None
+    ph = ImageTk.PhotoImage(im)
+    ph2 = ImageTk.PhotoImage(im.transpose(0))  # (facing the other way)
+    waves = getattr(_ms, "CROW_WAVES", 10)
+    colw = max(im.width + 8, 30)
+    top, lab = 22, 22
+    W = colw * waves + 70
+    H = top + S + DY * (waves - 1) + 6 + lab
+    c = tk.Canvas(parent, width=W, height=H, bg=bg, highlightthickness=0)
+    c._imgs = [ph, ph2]
+    c.create_text(4, 4, text=f"the crows, wave by wave: {waves * (waves + 1) // 2} in all",
+                  anchor="nw",
+                  font=("Segoe UI", 12, "italic"), fill=MUTED)
+    base = top + S + DY * (waves - 1)
+    for n in range(1, waves + 1):
+        x = 40 + (n - 1) * colw + colw // 2
+        for k in range(n):
+            c.create_image(x + (3 if k % 2 else -3), base - k * DY, anchor="s",
+                           image=ph if k % 2 else ph2)
+        c.create_text(x, base + 6, text=str(n), anchor="n",
+                      font=("Segoe UI", 12, "bold"), fill=INK)
+    c.create_text(4, base + 6, text="wave", anchor="nw", font=("Segoe UI", 11), fill=MUTED)
+    return c

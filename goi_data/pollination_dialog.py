@@ -265,7 +265,8 @@ class PollinationDialog(tk.Toplevel):
             try:
                 from emasculation_dialog import draw_flower_labels
                 draw_flower_labels(self.canvas, self.scale_factor, self.canvas_width,
-                                   self.canvas_height, names=("Stigma", "Ovary"))
+                                   self.canvas_height, names=("Stigma", "Style", "Ovary"))
+                self.canvas.tag_raise("part_label")       # (the lines above all)
                 if self.cursor_icon:
                     self.canvas.tag_raise(self.cursor_icon)
             except Exception as e:
@@ -327,7 +328,7 @@ class PollinationDialog(tk.Toplevel):
         # Add 5 more anthers
         additional_anthers = []
         for x, y in original_anther_coords:
-            offset_distance = random.uniform(10, 25)
+            offset_distance = random.uniform(12, 22)
             offset_angle = random.uniform(0, 2 * math.pi)
             jitter_x = random.uniform(-2, 2)
             jitter_y = random.uniform(-2, 2)
@@ -335,8 +336,14 @@ class PollinationDialog(tk.Toplevel):
             new_y = y + offset_distance * math.sin(offset_angle) + jitter_y
             additional_anthers.append((new_x, new_y))
         
-        # Combine all anthers
+        from emasculation_dialog import (filament_bases, pistil_overlay, filament_ctrl,
+                                         FILAMENT_BEND, ANTHER_SPREAD)
+        # Combine all anthers, spread a little (as in the other windows)
         all_anther_coords = original_anther_coords + additional_anthers
+        _mx = sum(p[0] for p in all_anther_coords) / len(all_anther_coords)
+        _my = sum(p[1] for p in all_anther_coords) / len(all_anther_coords)
+        all_anther_coords = [(_mx + (x - _mx) * ANTHER_SPREAD, _my + (y - _my) * ANTHER_SPREAD)
+                             for x, y in all_anther_coords]
         
         # Scale coordinates
         scaled_coords = [
@@ -344,9 +351,8 @@ class PollinationDialog(tk.Toplevel):
             for x, y in all_anther_coords
         ]
         
-        # Center point for stalks
-        center_x = 334 * self.scale_factor
-        center_y = 417 * self.scale_factor
+        # Where the filaments start: along the ovary, behind the pistil
+        bases = filament_bases(scaled_coords, self.scale_factor)
         
         # Anther dimensions
         anther_width = int(32 * self.scale_factor)
@@ -357,62 +363,41 @@ class PollinationDialog(tk.Toplevel):
         # Create 10 anthers (visual only)
         for i, (x, y) in enumerate(scaled_coords):
             is_additional = i >= 5
+            center_x, center_y = bases[i]
             
-            # Calculate control point for curve
-            dx = x - center_x
-            dy = y - center_y
+            # The middle of the filament: bent like a banana (filament_ctrl)
             
-            if is_additional:
-                perp_x = -dy * 0.10
-                perp_y = dx * 0.10
-            else:
-                perp_x = -dy * 0.15
-                perp_y = dx * 0.15
+            ctrl_x, ctrl_y = filament_ctrl(center_x, center_y, x, y,
             
-            ctrl_x = (center_x + x) / 2 + perp_x
-            ctrl_y = (center_y + y) / 2 + perp_y
+                                           FILAMENT_BEND * (0.8 if is_additional else 1.0))
             
-            # Create curved stalk
-            if is_additional:
-                stalk_width = max(4, int(6 * self.scale_factor))
-            else:
-                stalk_width = max(6, int(8 * self.scale_factor))
+            # The filament (as in the other flower windows)
+            from emasculation_dialog import filament_lines
+            filament_lines(self.canvas, center_x, center_y, ctrl_x, ctrl_y, x, y,
+                           self.scale_factor, thin=is_additional, tags="anther_visual")
             
-            self.canvas.create_line(
-                center_x, center_y, 
-                ctrl_x, ctrl_y,
-                x, y,
-                fill="#000000",
-                width=stalk_width,
-                smooth=True,
-                splinesteps=20,
-                capstyle="round",
-                tags="anther_visual"
-            )
-            
-            # Create anther body
-            _body = self.canvas.create_oval(
-                x - anther_width // 2,
-                y - anther_height // 2,
-                x + anther_width // 2,
-                y + anther_height // 2,
-                fill="#f4d03f",
-                outline="#ff8c00",
-                width=max(4, int(5 * self.scale_factor)),
-                tags="anther_visual"
-            )
-            
-            # Add pollen dot
-            pollen_size = max(3, int(4 * self.scale_factor))
-            _dot = self.canvas.create_oval(
-                x - pollen_size, y - pollen_size,
-                x + pollen_size, y + pollen_size,
-                fill="#ffeb3b",
-                outline="",
-                tags="anther_visual"
-            )
+            # The anther (as in the other flower windows)
+            import math as _m
+            from emasculation_dialog import anther_shape
+            _tag = f"anther_visual_pollen_{len(self._anthers)}"
+            _body, _sacs = anther_shape(self.canvas, x, y, _m.atan2(y - ctrl_y, x - ctrl_x),
+                                        self.scale_factor, tags="anther_visual",
+                                        pollen_tags=("anther_visual", _tag))
+            _dot = _tag                              # (both sacs: one tag)
             self._anthers.append({"x": x, "y": y, "body": _body, "dot": _dot,
                                   "r": max(anther_width, anther_height) * 0.45})
+        # the pistil over the filaments (they start behind it)
+        try:
+            ov = pistil_overlay(self.flower_image_path, (self.canvas_width, self.canvas_height))
+            if ov is not None:
+                self._pistil_photo = ImageTk.PhotoImage(ov)
+                self.canvas.create_image(self.canvas_width // 2, self.canvas_height // 2,
+                                         image=self._pistil_photo, tags="anther_visual")
+                for a in self._anthers:
+                    self.canvas.tag_raise(a["body"])
+                    self.canvas.tag_raise(a["dot"])
+        except Exception as e:
+            print(f"Could not lay the pistil over the filaments: {e}")
     
     def _create_stigma_target(self):
         """Create the invisible clickable stigma target area."""
@@ -447,35 +432,31 @@ class PollinationDialog(tk.Toplevel):
         
         print(f"Created stigma target at ({stigma_x:.1f}, {stigma_y:.1f}) - invisible until hover")
     
-    def _start_stigma_pulse(self, radius=17, grow=0.45, n=14, ms=70):
-        """Lets the stigma grow slightly and shrink again (a magnified copy
-        of that spot of the picture, soft at its edge), until pollen is on it."""
-        img = getattr(self, "_flower_pil", None)
-        if img is None:
-            return
+    def _start_stigma_pulse(self, radius=22, n=12, gap=0.4, step_deg=3, ms=45):
+        """A dashed ring round the stigma that slowly turns (like the
+        dashed boxes of the tutorial), until pollen is on it. Its dashes
+        are arcs of their own, moved along at each step (Tk's dash
+        patterns are drawn solid on Windows for thick lines)."""
         try:
-            from PIL import ImageDraw, ImageFilter
-            sx, sy = int(self.stigma_scaled_x), int(self.stigma_scaled_y)
-            r = int(radius)
-            patch = img.convert("RGBA").crop((sx - r, sy - r, sx + r, sy + r))
-            frames = []
-            for i in range(n):
-                f = 1.0 + grow * (0.5 - 0.5 * math.cos(2 * math.pi * i / n))
-                size = max(2, int(round(2 * r * f)))
-                big = patch.resize((size, size), Image.Resampling.LANCZOS)
-                mask = Image.new("L", (size, size), 0)
-                ImageDraw.Draw(mask).ellipse((2, 2, size - 3, size - 3), fill=255)
-                mask = mask.filter(ImageFilter.GaussianBlur(max(1, size // 10)))
-                big.putalpha(Image.composite(big.getchannel("A"), mask, mask))
-                frames.append(ImageTk.PhotoImage(big))
-        except Exception as e:
-            print(f"Stigma pulse unavailable: {e}")
+            sx, sy = float(self.stigma_scaled_x), float(self.stigma_scaled_y)
+        except Exception:
             return
-        self._pulse_frames = frames
-        self._pulse_item = self.canvas.create_image(sx, sy, image=frames[0], tags="stigma_pulse")
+        r = max(12.0, radius * getattr(self, "scale_factor", 1.0) + 6)
+        box = (sx - r, sy - r, sx + r, sy + r)
+        seg = 360.0 / n
+        ext = seg * (1.0 - gap)
+        self._ring_arcs = []
+        for k in range(n):
+            a0 = k * seg
+            under = self.canvas.create_arc(*box, start=a0, extent=ext, style="arc",
+                                           outline="#ffffff", width=5, tags="stigma_pulse")
+            over = self.canvas.create_arc(*box, start=a0, extent=ext, style="arc",
+                                          outline="#b0306a", width=3, tags="stigma_pulse")
+            self._ring_arcs.append((under, over, a0))
+        self.canvas.tag_raise("part_label")           # (the names' lines above it)
         if self.cursor_icon:
             self.canvas.tag_raise(self.cursor_icon)
-        self._pulse_i = 0
+        self._ring_turn = 0.0
 
         def _step():
             self._pulse_job = None
@@ -490,8 +471,15 @@ class PollinationDialog(tk.Toplevel):
                 except Exception:
                     pass
                 return
-            self._pulse_i = (self._pulse_i + 1) % len(self._pulse_frames)
-            self.canvas.itemconfig(self._pulse_item, image=self._pulse_frames[self._pulse_i])
+            # clockwise (Tk counts the angles anticlockwise)
+            self._ring_turn = (self._ring_turn - step_deg) % 360.0
+            try:
+                for under, over, a0 in self._ring_arcs:
+                    st = (a0 + self._ring_turn) % 360.0
+                    self.canvas.itemconfigure(under, start=st)
+                    self.canvas.itemconfigure(over, start=st)
+            except Exception:
+                return
             self._pulse_job = self.after(ms, _step)
 
         self._pulse_job = self.after(ms, _step)

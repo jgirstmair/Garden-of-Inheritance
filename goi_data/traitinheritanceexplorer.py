@@ -2585,6 +2585,7 @@ class TraitInheritanceExplorer(_TIEBase):
         self.sibs_inner = self.pods_row   # compat: _render_siblings clears this
         self.pods_ratio_frame = self.sibs_inner
         self._pods_page = 0
+        self._pods_first_page = True      # a new window opens on page 1 (see _render_siblings)
 
         # ── Tab 1: Punnett Square ─────────────────────────────────────────────
         self.tie_notebook.add(tk.Frame(self.tie_notebook, bg=self.PANEL, height=1), text="  Punnett Square  ")
@@ -3610,7 +3611,7 @@ class TraitInheritanceExplorer(_TIEBase):
             if getattr(self, "_starter_pod", False) or m in (None, "", -1):
                 parts = [P, " is a starting plant: nobody knows the pod it came from."]
             else:
-                src = ([" (its own pollen)"] if f in (None, "", -1) or str(f) == str(m)
+                src = ([" (selfed)"] if f in (None, "", -1) or str(f) == str(m)
                        else [" (pollen from ", ("id", f), ")"])
                 sibs = max(0, n - 1)
                 parts = (["Pods of ", ("id", m)] + src +
@@ -6070,7 +6071,12 @@ class TraitInheritanceExplorer(_TIEBase):
         # A newly selected plant: open the page with its own pod (it is
         # highlighted there); paging by hand afterwards stays as it is.
         _page_key = f"{pid}#own" if _own else str(pid)
-        if str(getattr(self, "_pods_page_for", None)) != _page_key:
+        if getattr(self, "_pods_first_page", False):
+            # (the window just opened: page 1, whatever plant it shows)
+            self._pods_first_page = False
+            self._pods_page_for = _page_key
+            self._pods_page = 0
+        elif str(getattr(self, "_pods_page_for", None)) != _page_key:
             self._pods_page_for = _page_key
             for _i, _k in enumerate(ordered_keys):
                 if any(str(_c) == str(pid) for _c, _sn in pods[_k]):

@@ -22,6 +22,7 @@ entry to MISSIONS, and an achievement of the same key to
 GardenApp.ACHIEVEMENTS (group "Missions").
 """
 
+import math
 import tkinter as tk
 
 # (trait key, name, dominant form, recessive form)
@@ -1869,6 +1870,13 @@ def time_blocked(app):
     Season in the Garden, the counting question of The Hidden Form Breeds
     True): Fast Forward, the hour button and a faster speed are refused,
     and the question comes back at once."""
+    if crow_time_blocked(app):
+        try:
+            import random as _r
+            app._toast(_r.choice(CROW_NO_HURRY), level="info")
+        except Exception:
+            pass
+        return True
     try:
         season = season_pending(app) is not None
         count = (not season) and wrinkled_pending(app)
@@ -3000,6 +3008,690 @@ def build_weevil_garden(app):
                    "(1 sec = 1 hour)", level="info")
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# EASY (bonus) — Crow Patrol (sown peas in a pattern, and ever more crows)
+# ---------------------------------------------------------------------------
+# A fresh spring garden with the same number of sown peas every time, laid
+# out in a pattern of its own (rings, stars, waves, a spiral, a heart ...,
+# never the same twice in a row). Then the crows come in waves: one, then
+# two, three ... up to ten at once, each after a pea of its own. A click
+# scares a crow off. The score is the number of peas left after the tenth
+# wave: always out of the same number, so every attempt is comparable.
+
+CROW_KEY = "mission_crows"
+CROW_WAVES = 10
+CROW_PASS_SHARE = 0.5            # peas to save (of all sown) to pass
+CROW_WAVE_PAUSE_MS = 2600        # between two waves
+CROW_STAY_S = (1.0, 2.6)         # how long a crow looks round before it digs
+
+
+def crow_patrol(app):
+    """True while Crow Patrol runs."""
+    return (getattr(app, "_active_mission", None) == CROW_KEY
+            and not getattr(app, "_tutorial_active", False))
+
+
+def _cparams(app):
+    par = getattr(app, "_active_mission_params", None)
+    if not isinstance(par, dict):
+        par = {}
+        app._active_mission_params = par
+    return par
+
+
+def _crow_peas_for(rows, cols):
+    """How many peas are sown (the same for every attempt in a garden of
+    this size)."""
+    return max(12, min(40, int(round(rows * cols * 0.32))))
+
+
+def _crow_need(par):
+    return int(-(-int(par.get("total", 0) or 0) * CROW_PASS_SHARE // 1))
+
+
+def setup_crows(app):
+    return {"wave": 0, "total": 0, "left": 0, "taken": 0, "scared": 0,
+            "finished": False, "pattern": ""}
+
+
+# -- the patterns -----------------------------------------------------------
+
+def _pat_rings(rows, cols, rng):
+    R = max(1.6, (rows - 1) / 2.0 - rng.uniform(0.0, 0.7))
+    step = 2 * R + rng.uniform(1.0, 2.2)
+    n = max(1, int((cols + 1) // step))
+    x0 = (cols - 1) / 2.0 - (n - 1) * step / 2.0
+    cy = (rows - 1) / 2.0
+    out = set()
+    for i in range(n):
+        cx = x0 + i * step
+        for r in range(rows):
+            for c in range(cols):
+                if abs(math.hypot(c - cx, r - cy) - R) <= 0.55:
+                    out.add((r, c))
+        if rng.random() < 0.5:
+            out.add((int(round(cy)), int(round(cx))))        # (a pea in the middle)
+    return out
+
+
+def _pat_stars(rows, cols, rng):
+    """Starbursts: rays in eight directions."""
+    L = max(2, (rows - 1) // 2)
+    step = 2 * L + rng.choice((2, 3))
+    n = max(1, (cols + 1) // step)
+    x0 = (cols - 1) / 2.0 - (n - 1) * step / 2.0
+    cy = (rows - 1) // 2
+    out = set()
+    for i in range(n):
+        cx = int(round(x0 + i * step))
+        out.add((cy, cx))
+        for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            for k in range(1, L + 1):
+                out.add((cy + dr * k, cx + dc * k))
+    return out
+
+
+def _pat_diamonds(rows, cols, rng):
+    R = max(2, (rows - 1) // 2)
+    step = 2 * R + rng.choice((0, 1, 2))
+    n = max(1, (cols + 1) // max(1, step))
+    x0 = (cols - 1) / 2.0 - (n - 1) * step / 2.0
+    cy = (rows - 1) // 2
+    out = set()
+    for i in range(n):
+        cx = int(round(x0 + i * step))
+        for r in range(rows):
+            for c in range(cols):
+                d = abs(r - cy) + abs(c - cx)
+                if d == R or d == R - 2 or d == 0:
+                    out.add((r, c))
+    return out
+
+
+def _pat_waves(rows, cols, rng):
+    A = (rows - 1) / 2.0 - rng.uniform(0.3, 1.0)
+    P = rng.uniform(6.0, 10.0)
+    phi = rng.uniform(0, 2 * math.pi)
+    cy = (rows - 1) / 2.0
+    out = set()
+    for shift in (0.0, math.pi):
+        prev = None
+        for c in range(cols):
+            r = int(round(cy + A * math.sin(2 * math.pi * c / P + phi + shift)))
+            out.add((r, c))
+            if prev is not None:                # (no gaps where it climbs)
+                for rr in range(min(prev, r) + 1, max(prev, r)):
+                    out.add((rr, c))
+            prev = r
+    return out
+
+
+def _pat_spiral(rows, cols, rng):
+    cy, cx = (rows - 1) / 2.0, (cols - 1) / 2.0
+    sx = cols / float(max(1, rows))             # (stretched to the garden's width)
+    turns = rng.uniform(2.2, 2.8)
+    rmax = (rows - 1) / 2.0
+    out = set()
+    sgn = rng.choice((-1, 1))
+    for i in range(1200):
+        t = turns * 2 * math.pi * i / 1200.0
+        rad = rmax * i / 1200.0
+        out.add((int(round(cy + rad * math.sin(t))), int(round(cx + sgn * sx * 0.9 * rad * math.cos(t)))))
+    return out
+
+
+def _pat_hearts(rows, cols, rng):
+    """Hearts: (x² + y² − 1)³ − x²y³ ≤ 0."""
+    h = rows / 2.0
+    w = h * 1.15
+    step = 2 * w + rng.uniform(0.5, 1.5)
+    n = max(1, int((cols + 1) // step))
+    x0 = (cols - 1) / 2.0 - (n - 1) * step / 2.0
+    cy = (rows - 1) / 2.0
+
+    def inside(c, r, cx):
+        x = (c - cx) / (w * 0.85)
+        y = (cy - r) / (h * 0.85) + 0.15
+        return (x * x + y * y - 1) ** 3 - x * x * y ** 3 <= 0
+
+    out = set()
+    for i in range(n):
+        cx = x0 + i * step
+        for r in range(rows):
+            for c in range(cols):
+                if inside(c, r, cx):
+                    out.add((r, c))
+    return out
+
+
+def _pat_smileys(rows, cols, rng):
+    R = (rows - 1) / 2.0
+    step = 2 * R + rng.uniform(2.0, 3.5)
+    n = max(1, int((cols + 1) // step))
+    x0 = (cols - 1) / 2.0 - (n - 1) * step / 2.0
+    cy = (rows - 1) / 2.0
+    out = set()
+    for i in range(n):
+        cx = x0 + i * step
+        for r in range(rows):
+            for c in range(cols):
+                d = math.hypot(c - cx, r - cy)
+                if abs(d - R) <= 0.5:
+                    out.add((r, c))
+        e = max(1, int(round(R * 0.45)))
+        out.add((int(round(cy - e)), int(round(cx - e))))     # eyes
+        out.add((int(round(cy - e)), int(round(cx + e))))
+        for dc in range(-e, e + 1):                             # the smile
+            out.add((int(round(cy + e - (abs(dc) == e))), int(round(cx + dc))))
+    return out
+
+
+def _pat_zigzag(rows, cols, rng):
+    out = set()
+    amp = rows - 1
+    for line, off in ((0, 0), (1, rng.choice((2, 3)))):
+        for c in range(cols):
+            k = (c + off) % (2 * amp)
+            r = k if k <= amp else 2 * amp - k
+            if line:
+                r = amp - r
+            out.add((r, c))
+    return out
+
+
+def _pat_frames(rows, cols, rng):
+    out = set()
+    for inset in (0, 2):
+        r0, r1, c0, c1 = inset, rows - 1 - inset, inset, cols - 1 - inset
+        if r0 > r1 or c0 > c1:
+            continue
+        for c in range(c0, c1 + 1):
+            out.add((r0, c))
+            out.add((r1, c))
+        for r in range(r0, r1 + 1):
+            out.add((r, c0))
+            out.add((r, c1))
+    return out
+
+
+def _pat_flowers(rows, cols, rng):
+    """Little flowers: a pea in the middle and four (or eight) round it."""
+    out = set()
+    diag = rng.random() < 0.5
+    for r0 in range(1, rows - 1, 3):
+        for c0 in range(1 + (r0 // 3) % 2 * 2, cols - 1, 4):
+            out.add((r0, c0))
+            for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+                out.add((r0 + dr, c0 + dc))
+            if diag and rng.random() < 0.3:
+                out.add((r0 + 1, c0 + 1))
+    return out
+
+
+def _pat_arrows(rows, cols, rng):
+    """Chevrons »»» (or «««)."""
+    out = set()
+    cy = (rows - 1) // 2
+    right = rng.random() < 0.5
+    gap = rng.choice((3, 4))
+    for c0 in range(-cy, cols, gap):
+        for r in range(rows):
+            d = abs(r - cy)
+            out.add((r, c0 + (cy - d if right else d)))
+    return out
+
+
+def _pat_checker(rows, cols, rng):
+    out = set()
+    par = rng.choice((0, 1))
+    band = rng.choice((1, 2))
+    for r in range(band, rows - band):
+        for c in range(cols):
+            if (r + c) % 2 == par:
+                out.add((r, c))
+    return out
+
+
+CROW_PATTERNS = {
+    "rings": ("rings", _pat_rings),
+    "stars": ("starbursts", _pat_stars),
+    "diamonds": ("diamonds", _pat_diamonds),
+    "waves": ("two waves", _pat_waves),
+    "spiral": ("a spiral", _pat_spiral),
+    "hearts": ("hearts", _pat_hearts),
+    "smileys": ("smiling faces", _pat_smileys),
+    "zigzag": ("a zigzag", _pat_zigzag),
+    "frames": ("two frames", _pat_frames),
+    "flowers": ("little flowers", _pat_flowers),
+    "arrows": ("arrows", _pat_arrows),
+    "checker": ("a chessboard", _pat_checker),
+}
+
+
+def _fit_count(cells, n, rows, cols, blocked, rng):
+    """Exactly n cells. Too many: the pea with the most neighbours goes,
+    one at a time (dense spots thin out, lines become dotted lines, the
+    shape stays). Too few: a pea is added next to the pattern where it is
+    least crowded."""
+    have = {c for c in cells if 0 <= c[0] < rows and 0 <= c[1] < cols and c not in blocked}
+
+    def crowd(cell):
+        r, c = cell
+        return sum((r + dr, c + dc) in have for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+                   if dr or dc)
+
+    while len(have) > n:
+        cand = list(have)
+        rng.shuffle(cand)
+        have.remove(max(cand, key=crowd))
+    while len(have) < n:
+        ring = list({(r + dr, c + dc) for r, c in have
+                     for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0))
+                     if 0 <= r + dr < rows and 0 <= c + dc < cols
+                     and (r + dr, c + dc) not in have and (r + dr, c + dc) not in blocked})
+        if not ring:
+            ring = [(r, c) for r in range(rows) for c in range(cols)
+                    if (r, c) not in have and (r, c) not in blocked]
+            if not ring:
+                break
+        rng.shuffle(ring)
+        have.add(min(ring, key=crowd))
+    return sorted(have)
+
+
+def crow_pattern(rows, cols, n, blocked=(), last=None, rng=None):
+    """(key, name, cells): a pattern for this garden, not `last`, with
+    exactly n cells (fewer only if the garden has no room)."""
+    import random as _r
+    rng = rng or _r.Random()
+    keys = [k for k in CROW_PATTERNS if k != last
+            and not (k == "spiral" and rows < 9)] or list(CROW_PATTERNS)
+    rng.shuffle(keys)
+    blocked = set(blocked)
+    for key in keys:
+        name, fn = CROW_PATTERNS[key]
+        cells = None
+        for _try in range(8):               # (its sizes and spacings are random)
+            try:
+                cc = {c for c in fn(rows, cols, rng) if 0 <= c[0] < rows and 0 <= c[1] < cols}
+            except Exception:
+                break
+            # too thin or far too full for this garden: try again
+            if 0.85 * n <= len(cc - blocked) <= 2.0 * n:
+                cells = cc
+                break
+        if cells is None:
+            continue
+        if rng.random() < 0.5:                                  # mirrored
+            cells = {(r, cols - 1 - c) for r, c in cells}
+        if rng.random() < 0.5:
+            cells = {(rows - 1 - r, c) for r, c in cells}
+        return key, name, _fit_count(cells, n, rows, cols, blocked, rng)
+    # (a tiny garden: anywhere)
+    free = [(r, c) for r in range(rows) for c in range(cols) if (r, c) not in blocked]
+    rng.shuffle(free)
+    return "scatter", "a scatter", free[:n]
+
+
+def _crow_best_path(app):
+    import os
+    p = _records_path(app)
+    return os.path.join(os.path.dirname(p), "crow_patrol.json") if p else None
+
+
+def crow_best(app):
+    """{"best": peas saved, "total": of, "tries": n} (best result so far)."""
+    import json
+    p = _crow_best_path(app)
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _crow_save_best(app, saved, total, pattern):
+    import json, os
+    p = _crow_best_path(app)
+    if not p:
+        return False
+    d = crow_best(app)
+    new = int(saved) > int(d.get("best", -1) if d.get("total") == total else -1)
+    d["tries"] = int(d.get("tries", 0) or 0) + 1
+    d["last_pattern"] = pattern
+    if new:
+        d.update({"best": int(saved), "total": int(total)})
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+    except Exception:
+        pass
+    return new
+
+
+def build_crow_garden(app):
+    """Crow Patrol: a sunny April morning, and the peas sown in a pattern."""
+    import random, sys
+    mod = sys.modules.get(type(app).__module__)
+    rows = getattr(mod, "ROWS", 7)
+    cols = getattr(mod, "TILES_PER_ROW", 10)
+    try:
+        if getattr(app, "active_plot_index", 0) != 0:
+            app._switch_to_plot(0)
+    except Exception:
+        pass
+    try:
+        g = app.garden
+        g.day = 15
+        g.month, g.day_of_month, g.year = 4, 15, 1856
+        g.clock_hour = 9
+        g.weather = "☀️"
+        g.temp = 13.0
+        try:
+            g.target_temps = g._generate_day_temperatures()
+        except Exception:
+            pass
+        app._bg_current_season = app._bg_last_season = "spring"
+        app._last_temp_check_hour = 9
+    except Exception:
+        pass
+    blocked = set()
+    for i, t in enumerate(app.tiles):
+        if getattr(t, "special_object", None) or getattr(t, "plant", None) is not None:
+            blocked.add((i // cols, i % cols))
+    n = _crow_peas_for(rows, cols)
+    key, name, cells = crow_pattern(rows, cols, n, blocked,
+                                    last=crow_best(app).get("last_pattern"))
+    from plant import Plant
+    sown = 0
+    for r, c in cells:
+        idx = r * cols + c
+        try:
+            t = app.tiles[idx]
+            traits = dict(app._starter_traits_for_next_seed())
+            geno = mod.infer_genotype_from_traits(traits, random)
+            p = Plant(id=app._next_id(), env=app.garden, stage=1, generation="F0",
+                      traits=traits)
+            p.genotype = dict(geno)
+            p.germination_delay = 30         # (they stay peas while the crows come)
+            p.health, p.water = 100, 75
+            t.plant = p
+            app._force_tile_soil(idx)
+            sown += 1
+        except Exception:
+            import logging
+            logging.exception("Crow Patrol: sowing failed")
+    par = _cparams(app)
+    par.update({"total": sown, "left": sown, "pattern": key, "pattern_name": name,
+                "wave": 0, "taken": 0, "scared": 0, "finished": False})
+    try:
+        app.render_all()
+    except Exception:
+        pass
+    # real time: the peas stay peas (and no hurrying the clock, see time_blocked)
+    try:
+        app._set_day_length(mod.SPEED_REAL_TIME_SECS)
+    except Exception:
+        pass
+    try:
+        app._toast(f"{sown} peas sown as {name}. Here come the crows: click them away!",
+                   level="info")
+    except Exception:
+        pass
+    _crow_schedule(app, 3500, lambda: _crow_wave(app, 1))
+
+
+def _crow_schedule(app, ms, fn):
+    old = getattr(app, "_crow_job", None)
+    if old is not None:
+        try:
+            app.root.after_cancel(old)
+        except Exception:
+            pass
+
+    def run():
+        app._crow_job = None
+        fn()
+    try:
+        app._crow_job = app.root.after(ms, run)
+    except Exception:
+        app._crow_job = None
+
+
+def _crow_peas(app):
+    """The plots of Crow Patrol's garden that still hold a sown pea."""
+    out = []
+    for t in app.tiles:
+        p = getattr(t, "plant", None)
+        if (p is not None and getattr(p, "alive", True)
+                and int(getattr(p, "stage", 0) or 0) == 1):
+            out.append(t)
+    return out
+
+
+_NUM_WORDS = {1: "one crow", 2: "two crows", 3: "three crows", 4: "four crows",
+              5: "five crows", 6: "six crows", 7: "seven crows", 8: "eight crows",
+              9: "nine crows", 10: "ten crows"}
+
+
+def _crow_wave(app, n):
+    """Wave n: n crows, one after the other, each after a pea of its own."""
+    if not crow_patrol(app):
+        return
+    try:
+        if n == 1 and getattr(app, "birds", None) is not None:
+            app.birds.remove_all()              # (none left over from before)
+    except Exception:
+        pass
+    par = _cparams(app)
+    if par.get("finished"):
+        return
+    if not getattr(app, "running", True):
+        _crow_schedule(app, 700, lambda: _crow_wave(app, n))    # (paused: waits)
+        return
+    birds = getattr(app, "birds", None)
+    if birds is None:
+        return
+    import random
+    par["wave"] = n
+    peas = _crow_peas(app)
+    random.shuffle(peas)
+    targets = peas[:n]
+    state = {"open": len(targets)}
+    app._crow_wave_state = state
+    try:
+        app._toast(f"Wave {n} of {CROW_WAVES}: {_NUM_WORDS.get(n, f'{n} crows')}! "
+                   f"Peas left: {par.get('left', 0)} of {par.get('total', 0)}.",
+                   level="warn" if n >= 6 else "info")
+    except Exception:
+        pass
+    if not targets:
+        _crow_wave_done(app, n)
+        return
+
+    def one_done():
+        state["open"] -= 1
+        if _cparams(app) is not par:
+            return                                  # (an earlier attempt's crow)
+        if state["open"] <= 0 and getattr(app, "_crow_wave_state", None) is state:
+            _crow_wave_done(app, n)
+
+    def send(tile):
+        if not crow_patrol(app) or par.get("finished") or _cparams(app) is not par:
+            return                                  # (finished, or a new attempt)
+        p = tile.plant
+        if p is None:
+            one_done()
+            return
+        col = str((getattr(p, "traits", None) or {}).get("seed_color", "yellow")).lower()
+        done = {"x": False}
+
+        def took(t=tile, pl=p):
+            if done["x"] or _cparams(app) is not par:
+                return
+            done["x"] = True
+            _crow_take_pea(app, t, pl)
+            one_done()
+
+        def safe(reason):
+            if done["x"]:
+                return
+            done["x"] = True
+            if reason == "scared":
+                par["scared"] = int(par.get("scared", 0) or 0) + 1
+            one_done()
+        birds.swarm_visit({"tile": tile, "pea": col if col in ("yellow", "green") else "yellow",
+                           "on_take": took, "on_safe": safe}, stay=CROW_STAY_S)
+
+    delay = 0
+    for t in targets:
+        try:
+            app.root.after(delay, lambda _t=t: send(_t))
+        except Exception:
+            pass
+        delay += random.randint(350, 900)
+
+
+def _crow_take_pea(app, tile, p):
+    par = _cparams(app)
+    if getattr(tile, "plant", None) is not p:
+        return
+    p.alive = False
+    p.taken_by_crow = True
+    tile.plant = None
+    try:
+        if p in app.garden.plants:
+            app.garden.plants.remove(p)
+    except Exception:
+        pass
+    try:
+        tile._render_state = None
+        tile.render()
+    except Exception:
+        pass
+    par["taken"] = int(par.get("taken", 0) or 0) + 1
+    par["left"] = len(_crow_peas(app))
+
+
+def _crow_release_peas(app):
+    """After Crow Patrol (done, failed or abandoned): the peas left in the
+    ground come up like any sown pea, in a few days (during the waves
+    they were held back, see build_crow_garden)."""
+    import random
+    for t in _crow_peas(app):
+        p = t.plant
+        try:
+            if int(getattr(p, "germination_delay", 0) or 0) > 3:
+                p.germination_delay = random.randint(1, 3)
+                p.days_since_planting = 0
+        except Exception:
+            pass
+
+
+def _crow_wave_done(app, n):
+    par = _cparams(app)
+    par["left"] = len(_crow_peas(app))
+    if n >= CROW_WAVES:
+        par["finished"] = True
+        if par["left"] >= int(par.get("total", 0) or 0) > 0:
+            # every pea saved: an achievement of its own
+            try:
+                par["all_saved_new"] = bool(app._award_achievement("crows_all"))
+            except Exception:
+                par["all_saved_new"] = False
+        _crow_release_peas(app)
+        _crow_save_best(app, par["left"], par.get("total", 0), par.get("pattern", ""))
+        try:
+            check_all(app)
+        except Exception:
+            pass
+        return
+    _crow_schedule(app, CROW_WAVE_PAUSE_MS, lambda: _crow_wave(app, n + 1))
+
+
+def _crow_resume(app):
+    """(A garden saved and loaded during the waves: they go on.)"""
+    par = _cparams(app)
+    if par.get("finished") or getattr(app, "_crow_job", None) is not None:
+        return
+    st = getattr(app, "_crow_wave_state", None)
+    if st is not None and st.get("open", 0) > 0 and getattr(app, "birds", None) \
+            and app.birds.birds:
+        return                                          # a wave is under way
+    if not par.get("total"):
+        return
+    _crow_schedule(app, 2000, lambda: _crow_wave(app, max(1, int(par.get("wave", 0) or 0))))
+
+
+# Said when the player tries to hurry the clock during Crow Patrol
+CROW_NO_HURRY = (
+    "No time for that, Gregor: the crows won't wait while you fiddle with the clock. Shoo!",
+    "Hurrying the clock won't scare a single crow, Gregor. Waving your arms might!",
+    "The crows are not fooled by a faster clock, Gregor. Keep them off your peas!",
+    "Eyes on the peas, Gregor, not on the clock! A crow is already eyeing one.",
+)
+
+
+def crow_time_blocked(app):
+    """While the crows come: no faster clock (the peas would sprout)."""
+    return crow_patrol(app) and not _cparams(app).get("finished")
+
+
+def check_crows(app):
+    par = _cparams(app) if crow_patrol(app) else (
+        getattr(app, "_active_mission_params", None) or {})
+    total = int(par.get("total", 0) or 0)
+    left = int(par.get("left", 0) or 0)
+    wave = int(par.get("wave", 0) or 0)
+    need = _crow_need(par)
+    fin = bool(par.get("finished"))
+    items = [(f"Crow waves: {min(wave if fin else max(0, wave - 1), CROW_WAVES)}/{CROW_WAVES}", fin),
+             (f"Peas saved: {left} of {total} (at least {need})", fin and left >= need)]
+    best = crow_best(app)
+    if fin:
+        prog = Progress(left >= need, items, "")
+        prog.failed = left < need
+        return prog
+    if crow_patrol(app):
+        try:
+            _crow_resume(app)
+        except Exception:
+            pass
+    hint = (f"Wave {wave} of {CROW_WAVES}: click a crow to scare it off before it digs up a pea."
+            if wave else "The crows are coming: click a crow to scare it off.")
+    if best.get("total") == total and best.get("best") is not None:
+        hint += f" Your best: {best['best']} of {total} peas saved."
+    return Progress(False, items, hint)
+
+
+def crow_congrats(app):
+    par = _cparams(app)
+    left, total = int(par.get("left", 0) or 0), int(par.get("total", 0) or 0)
+    best = crow_best(app)
+    rec = (" A new best!" if best.get("best") == left and best.get("total") == total else
+           f" Your best so far: {best.get('best')} of {total}." if best.get("total") == total else "")
+    if total and left >= total:
+        return ("Ten waves of crows, and not a single pea lost! Not one crow got past you, "
+                "Gregor: the boys who scare the birds from the fields could learn from you. "
+                "And now your peas may grow."
+                + ("\n\n\u2605  Achievement unlocked: Not a Pea Lost"
+                   if par.get("all_saved_new") else ""))
+    return (f"Ten waves of crows, and {left} of {total} peas still in the ground!{rec} "
+            "In Mendel's day boys were paid to scare the birds from the fields: "
+            "you would have earned your penny, Gregor. And the peas you saved may grow now.")
+
+
+def crow_failed(app):
+    par = _cparams(app)
+    left, total = int(par.get("left", 0) or 0), int(par.get("total", 0) or 0)
+    return (f"The crows had a feast, Gregor: only {left} of {total} peas are left, and at "
+            f"least {_crow_need(par)} had to be saved. Try again: the peas will lie in a "
+            "new pattern, but there are just as many. (The ones left may grow in the "
+            "meantime.)")
 
 
 # ---------------------------------------------------------------------------
@@ -7828,6 +8520,35 @@ def ex_weevils(app, parent, bg):
     return f
 
 
+def crow_pil(pose="stand", h=48, pea=None, flip=False):
+    """A crow of birds.py as a PIL picture, h pixels tall (cropped to it)."""
+    try:
+        import birds as _b
+        from PIL import Image
+        big = _b._draw_pose(pose, _b.CROW, K=4, pea=pea)
+        bb = big.getbbox()
+        if bb:
+            big = big.crop(bb)
+        k = h / float(big.height)
+        im = big.resize((max(1, int(big.width * k)), max(1, int(h))), Image.LANCZOS)
+        return im.transpose(Image.FLIP_LEFT_RIGHT) if flip else im
+    except Exception:
+        return None
+
+
+def ex_crows(app, parent, bg):
+    """Crows coming in, one digging, one off with a pea."""
+    f = _ex_frame(parent, bg)
+    h = int((_EX_SIZE or 44) * 0.6)            # (the crows half as tall as they were)
+    parts = [("p", crow_pil("glide", int(h * 0.8))),
+             ("p", crow_pil("flap_down", int(h * 0.85), flip=True)),
+             ("p", crow_pil("peck", h)),
+             ("p", crow_pil("stand", h, pea="yellow", flip=True))]
+    _ex_row(f, bg, parts).pack()
+    _caption(f, bg, "one crow, then two, … up to ten at once: click them away, save the peas")
+    return f
+
+
 def ex_hybrid_alive(app, parent, bg):
     """The line kept alive: in each generation the ringed plant, a hybrid
     found by its own offspring, gives the next one (mission_diagrams)."""
@@ -7923,7 +8644,7 @@ EXAMPLES = {
     "mission_contrast": ex_contrast, "mission_self_generations": ex_self_generations,
     "mission_season": ex_season, "mission_wrinkled": ex_wrinkled,
     "mission_mixed_pod": ex_mixed_pod, "mission_just_in_time": ex_just_in_time,
-    "mission_weevils": ex_weevils,
+    "mission_weevils": ex_weevils, CROW_KEY: ex_crows,
     "mission_islands": ex_islands, "mission_reciprocal": ex_reciprocal,
     "mission_dominance": ex_dominance,
     "mission_three_to_one": ex_three_to_one, "mission_test_cross": ex_test_cross,
@@ -8080,6 +8801,36 @@ MISSIONS = [
         "achievement": "Weevil Patrol",
         "congrats": (f"{WEEVIL_NEED} weevils caught! Not one of your crosses will be spoiled "
                      "by them. Keeping your experiments clean is half the work, Gregor."),
+    },
+    {
+        "key": CROW_KEY,
+        "tier": "easy",
+        "bonus": True,              # (a game: the Law of Dominance doesn't wait for it)
+        "title": "Crow Patrol",
+        "short": "Crow Patrol",
+        "aim": ("Freshly sown peas, laid out in a pattern, and hungry crows: first one, then "
+                f"two, up to {CROW_WAVES} at once. Scare them off and save at least half "
+                "of the peas."),
+        "background": (
+            "Crows and rooks follow the sower: a freshly sown pea lies just under the "
+            "soil, and a crow finds it at once. In Mendel's day boys were paid a few "
+            "kreuzer to keep the birds off the newly sown fields."),
+        "steps": [
+            "The new garden starts on a sunny April morning, the peas already sown in a "
+            "pattern (a new one every time, always with the same number of peas).",
+            f"The crows come in {CROW_WAVES} waves: one crow, then two, three ... up to "
+            f"{CROW_WAVES}. Each one is after a pea of its own.",
+            "Click a crow to scare it off, before it has dug up its pea.",
+            f"Needed: at least half of the peas still in the ground after wave {CROW_WAVES}. "
+            "Your best result is kept.",
+        ],
+        "diagram": "diagram_crow_waves",
+        "setup": setup_crows,
+        "after_accept": build_crow_garden,
+        "check": check_crows,
+        "failed_text": crow_failed,
+        "achievement": "Crow Patrol",
+        "congrats": crow_congrats,
     },
     {
         "key": "mission_seven",
@@ -8754,7 +9505,8 @@ def tier_unlocked(app, tier, got=None):
         except Exception:
             got = {}
     i = TIERS.index(tier)
-    if i == 0 or all(m["key"] in got for m in tier_missions(TIERS[i - 1])):
+    if i == 0 or all(m["key"] in got for m in tier_missions(TIERS[i - 1])
+                     if not m.get("bonus")):
         return True
     # the tier before is done once its last mission (the Law of Dominance)
     # is: a mission moved into that tier later locks nothing again
@@ -8776,7 +9528,8 @@ def mission_unlocked(app, m, got=None):
     if not tier_unlocked(app, m["tier"], got):
         return False
     if m.get("last_of_tier") and m["key"] not in got:
-        return all(o["key"] in got for o in tier_missions(m["tier"]) if o is not m)
+        return all(o["key"] in got for o in tier_missions(m["tier"])
+                   if o is not m and not o.get("bonus"))
     return True
 
 
@@ -8828,6 +9581,30 @@ def restart(app, key):
     ok = accept(app, key, save_before=False)
     _refresh_board(app)
     return ok
+
+
+def restart_asked(app, key, parent=None):
+    """»Restart mission« on the card of the running mission: after a
+    question, the mission starts again in a fresh garden (this attempt's
+    garden is not kept)."""
+    m = mission_by_key(key)
+    if m is None:
+        return False
+    try:
+        yes = app._silent_askyesno(
+            "Restart mission?",
+            f"Start »{m.get('short') or m['title']}« again from the beginning?\n\n"
+            "The garden of this attempt is not kept.", parent=parent)
+    except Exception:
+        yes = False
+    if not yes:
+        return False
+    try:
+        if getattr(app, "birds", None) is not None:
+            app.birds.remove_all()              # (Crow Patrol: the flock goes too)
+    except Exception:
+        pass
+    return restart(app, key)
 
 
 def accept(app, key, parent=None, save_before=True):
@@ -8947,6 +9724,13 @@ def abandon(app, parent=None):
     m = active_mission(app)
     if m is None:
         return
+    if m.get("key") == CROW_KEY:
+        _crow_release_peas(app)                 # (the garden stays: its peas may grow)
+        try:
+            if getattr(app, "birds", None) is not None:
+                app.birds.remove_all()
+        except Exception:
+            pass
     app._active_mission = None
     app._active_mission_params = None
     _refresh_indicator(app)
@@ -9836,6 +10620,8 @@ def open_board(app, focus=None, tab=None):
         bar.pack(fill="x", pady=(10, 0))
         if is_active:
             _btn(bar, "Abandon mission", lambda: abandon(app, parent=win)).pack(side="right")
+            _btn(bar, "Restart mission",
+                 lambda k=key: restart_asked(app, k, parent=win)).pack(side="right", padx=(0, 8))
         else:
             def _acc(k=key, m=m):
                 # a mission with a choice (a trait) needs it first

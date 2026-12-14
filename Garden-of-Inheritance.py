@@ -310,6 +310,24 @@ _MENDEL_QUOTES = (
 )
 
 
+def _screen_work_rect(root):
+    """(x, y, w, h) of the usable screen: on Windows the work area (the
+    screen without the taskbar, on whichever side it is), else the screen."""
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            r = wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):
+                w, h = int(r.right - r.left), int(r.bottom - r.top)
+                if w > 200 and h > 200:
+                    return int(r.left), int(r.top), w, h
+        except Exception:
+            pass
+    return 0, 0, sw, sh
+
+
 class _LoadingCover:
     """A "Loading…" screen over the main window while the game is built
     and fitted to the screen, so the player doesn't see the window being
@@ -338,9 +356,24 @@ class _LoadingCover:
             root.update()
             x, y = root.winfo_rootx(), root.winfo_rooty()
             w, h = root.winfo_width(), root.winfo_height()
-            if w < 300 or h < 200:
-                x, y = 0, 0
-                w, h = root.winfo_screenwidth(), root.winfo_screenheight()
+            # kept on the visible part of the screen (on Windows: not under
+            # the taskbar, wherever it sits): the window can be bigger than
+            # the screen or start off it while the game is still set up,
+            # and the cover was cut off at the top
+            wx, wy, ww, wh = _screen_work_rect(root)
+            x0, y0 = max(x, wx), max(y, wy)
+            x1, y1 = min(x + w, wx + ww), min(y + h, wy + wh)
+            x, y, w, h = x0, y0, x1 - x0, y1 - y0
+            try:
+                zoomed = str(root.state()) == "zoomed"
+            except Exception:
+                zoomed = False
+            # The main window is maximized but still see-through while the
+            # game is built: the cover over its inside alone left its title
+            # bar as a gap at the top (the desktop showed through). Then
+            # it covers the whole usable screen.
+            if zoomed or w >= 0.9 * ww or w < 300 or h < 200:
+                x, y, w, h = wx, wy, ww, wh
             bg, fg = "#f6efe0", "#3b2a1a"
             if sys.platform == "darwin":
                 # On a Mac a borderless window of its own misbehaves in
@@ -2153,9 +2186,27 @@ class FFDialog(simpledialog.Dialog):
                     a.configure(fg=("#b0a892" if off else "#3b2a1a"))
             except Exception:
                 pass
-        self._fc_check = tk.Checkbutton(master, text="Skip to the next fine morning (sunny or a few clouds)", variable=self.sunny_var,
+        # the sun of the ▶▶☀ button instead of "(sunny or a few clouds)"
+        self._fc_sun = None
+        try:
+            _sp = os.path.join(ICONS_DIR, "weather", "sunny.png")
+            if os.path.exists(_sp):
+                _sun = Image.open(_sp).convert("RGBA")
+                _bb = _sun.getbbox()
+                if _bb:
+                    _sun = _sun.crop(_bb)
+                _sun.thumbnail((22, 22), Image.LANCZOS)
+                self._fc_sun = ImageTk.PhotoImage(_sun, master=master)
+        except Exception:
+            self._fc_sun = None
+        self._fc_check = tk.Checkbutton(master, text="Skip to the next fine morning ",
+                       variable=self.sunny_var,
                        command=_toggle_days, font=("Segoe UI", 12),
                        highlightthickness=0, bd=0, cursor="hand2")
+        if self._fc_sun is not None:
+            self._fc_check.configure(image=self._fc_sun, compound="right")
+        else:
+            self._fc_check.configure(text="Skip to the next fine morning \u2600")
         self._fc_check.grid(row=4, column=0, sticky="w", pady=(2, 6))
         if _cap:
             # (could jump many days ahead: not with Cyril's first Fast Forward)
@@ -2581,6 +2632,16 @@ SPEED_REAL_TIME_SECS = 3600.0
 # and Real Time; one more step down from Real Time pauses the game, like
 # Space (one step up from the pause resumes it, at the speed it had).
 SPEED_STEP_LADDER = SPEED_PRESETS + (SPEED_REAL_TIME_SECS,)
+
+# The »<« / »>« buttons wear the colour of the present speed (see
+# GardenApp._update_speed_colours): green slow ... red fastest; »>« turns
+# grey when no faster speed is possible.
+SPEED_COLOURS = {SPEED_REAL_TIME_SECS: "#2E7D32",     # Real Time
+                 10: "#5E9E2C",
+                 1: "#C98A00",
+                 0.2: "#E0620B",
+                 0.1: "#C62828"}                   # the fastest
+SPEED_NO_FASTER = "#B4B4B4"
 
 TILE_SIZE = 85   # change to 64 or 128 later
 INNER_ICON = int(TILE_SIZE * 0.8125)
@@ -3519,13 +3580,14 @@ class GardenApp(InspectorMixin):
                 log_ = self._bruchus_log = []
             log_.append({"when": self._sim_when(),
                          "plant": getattr(getattr(tile, "plant", None), "id", None),
-                         "mission": bool(getattr(self, "_active_mission", None))})
+                         "mission": bool(getattr(self, "_active_mission", None)),
+                         "patrol": self._in_weevil_patrol()})
         except Exception:
             pass
-        # outside missions the catches of this garden count for the
-        # Weevil Hunter achievements (5, 10, 20)
-        if not getattr(self, "_active_mission", None) and not getattr(self, "_tutorial_active",
-                                                                         False):
+        # the catches of this garden count for the Weevil Hunter
+        # achievements (5, 10, 20): in missions too, but not in Weevil
+        # Patrol (full of weevils) nor in the tutorial
+        if not self._in_weevil_patrol() and not getattr(self, "_tutorial_active", False):
             self._bruchus_free = int(getattr(self, "_bruchus_free", 0) or 0) + 1
         try:
             self.root.after(10, lambda: self._after_bruchus_catch(beetle_img))
@@ -3534,6 +3596,15 @@ class GardenApp(InspectorMixin):
         return True
 
     WEEVIL_HUNTS = ((20, "weevil_20"), (10, "weevil_10"), (5, "weevil_5"))
+
+    def _in_weevil_patrol(self):
+        """Whether the mission Weevil Patrol runs (its catches don't count
+        for the Weevil Hunter)."""
+        try:
+            import missions as _ms
+            return bool(_ms.weevil_patrol(self))
+        except Exception:
+            return False
 
     def _open_weevil_jar(self, parent=None):
         """The jar of the weevils caught in this garden, crawling about, and
@@ -3600,21 +3671,28 @@ class GardenApp(InspectorMixin):
         box.configure(state="disabled")
         box.see("end")
         free = int(getattr(self, "_bruchus_free", 0) or 0)
-        # (catches from before the count existed, in a garden without a
-        # mission: they count too)
+        # (catches from before the count existed: they count too, but not
+        # in Weevil Patrol)
         noted = len(log_)
-        if (not getattr(self, "_active_mission", None) and free < n - noted
-                and not any(e.get("mission") for e in log_)):
-            free = self._bruchus_free = n - noted + sum(1 for e in log_ if not e.get("mission"))
+        patrol = self._in_weevil_patrol()
+        if (not patrol and free < n - noted
+                and not any(e.get("patrol") for e in log_)):
+            free = self._bruchus_free = n - noted + sum(1 for e in log_ if not e.get("patrol"))
         got = self._load_achievements() or {}
         goals = "   ".join(("\u2605" if key in got else "\u2606") + f" {need}"
                            for need, key in sorted(self.WEEVIL_HUNTS))
-        tk.Label(outer, text=f"Weevil Hunter (one garden, not in missions): {free} caught   {goals}",
+        tk.Label(outer, text=(f"Weevil Hunter: {free} caught   {goals}"
+                              + ("   (Weevil Patrol: not counted)" if patrol else "")),
                  font=("Segoe UI", 12), bg=BG, fg=MUT).pack(anchor="w", pady=(12, 0))
         bar = tk.Frame(outer, bg=BG)
         bar.pack(fill="x", pady=(12, 0))
         _make_flat_button_raw(bar, "Close", win.destroy, bg="#e8e0cf", fg=INK,
                               font=("Segoe UI", 13, "bold")).pack(side="right")
+        # (what used to pop up after a catch: now read here when wanted)
+        _make_flat_button_raw(bar, "About the pea weevil",
+                              lambda: self._show_weevil_info(parent=win),
+                              bg="#7A9A3C", fg="white",
+                              font=("Segoe UI", 13, "bold")).pack(side="left")
         win.bind("<Escape>", lambda e: win.destroy())
         self._center_on_screen(win)
         win.deiconify()
@@ -3627,17 +3705,36 @@ class GardenApp(InspectorMixin):
             pass
         return win
 
-    def _show_bruchus_popup(self, beetle_img=None):
-        """»Good catch!«: three short pages (Next), the last one with the jar
-        of weevils caught in this garden. Close is on every page."""
+    def _show_weevil_info(self, parent=None, beetle_img=None):
+        """About the pea weevil (from the weevil jar): three short pages
+        (Next). Close is on every page."""
         BG = self.INSPECTOR_BG
         INK = "#3b2a1a"
         MUT = "#6b5a44"
-        win = tk.Toplevel(self.root)
-        self._bruchus_popup_win = win       # (the tutorial waits until it is closed)
+        old = getattr(self, "_weevil_info_win", None)
+        try:
+            if old is not None and old.winfo_exists():
+                old.lift()
+                return old
+        except Exception:
+            pass
+        if beetle_img is None:
+            try:
+                pil = Image.open(os.path.join(ICONS_DIR, "wildlife",
+                                              "bruchus_pisi_frame1.png")).convert("RGBA")
+                pil.thumbnail((64, 64), Image.LANCZOS)
+                beetle_img = ImageTk.PhotoImage(pil)
+            except Exception:
+                beetle_img = None
+        win = tk.Toplevel(parent or self.root)
+        self._weevil_info_win = win
         self._hide_until_placed(win)
         win.withdraw()
-        win.title("Good catch!")
+        try:
+            win.transient(parent or self.root)
+        except Exception:
+            pass
+        win.title("The pea weevil")
         win.configure(bg=BG)
         win.resizable(False, False)
         self._force_window_not_maximized(win)
@@ -3651,11 +3748,10 @@ class GardenApp(InspectorMixin):
             lbl.pack(side="left", padx=(0, 14))
         titles = tk.Frame(head, bg=BG)
         titles.pack(side="left", anchor="w")
-        tk.Label(titles, text="Good catch!", font=("Segoe UI", 18, "bold"),
+        tk.Label(titles, text="The pea weevil", font=("Segoe UI", 18, "bold"),
                  bg=BG, fg=INK).pack(anchor="w")
-        tk.Label(titles, text="The pea weevil \u2014 Bruchus pisi",
+        tk.Label(titles, text="Bruchus pisi",
                  font=("Segoe UI", 13, "italic"), bg=BG, fg=MUT).pack(anchor="w")
-        n_caught = max(1, int(getattr(self, "_bruchus_caught", 0) or 0))
         pages_text = [
             ("Well sealed",
              "Pea flowers are normally very well sealed: the pollen ripens inside the closed "
@@ -3669,7 +3765,7 @@ class GardenApp(InspectorMixin):
             ("Shut away",
              "That is one reason Mendel also grew some of his peas in pots in the monastery's "
              "glass house: shut away from beetles and other visitors, they served as a check "
-             "that no outside pollen had crept into his results. This one goes into your jar."),
+             "that no outside pollen had crept into his results."),
         ]
         stack = tk.Frame(outer, bg=BG)
         stack.pack(fill="both", expand=True, pady=(14, 0))
@@ -3685,21 +3781,7 @@ class GardenApp(InspectorMixin):
             tk.Label(col, text=sub, font=("Segoe UI", 14, "bold"), bg=BG,
                      fg=INK).pack(anchor="w")
             tk.Label(col, text=txt, font=("Segoe UI", 13), bg=BG, fg=INK,
-                     wraplength=(330 if i == 2 else 470), justify="left").pack(
-                         anchor="w", pady=(6, 0))
-            if i == 2:
-                jcol = tk.Frame(body, bg=BG)
-                jcol.pack(side="right", anchor="n", padx=(16, 0))
-                try:
-                    import beetle_jar as _bj
-                    _bj.BeetleJar(jcol, n_caught,
-                                  os.path.join(ICONS_DIR, "wildlife", "bruchus_pisi_frame1.png"),
-                                  bg=BG, width=150, height=195).pack()
-                except Exception:
-                    logging.debug("beetle jar failed", exc_info=True)
-                tk.Label(jcol, text=(f"{n_caught} pea weevil{'s' if n_caught != 1 else ''} "
-                                     "caught"), font=("Segoe UI", 11, "italic"), bg=BG,
-                         fg=MUT).pack()
+                     wraplength=470, justify="left").pack(anchor="w", pady=(6, 0))
             pages.append(pg)
         bar = tk.Frame(outer, bg=BG)
         bar.pack(fill="x", pady=(14, 0))
@@ -3768,11 +3850,11 @@ class GardenApp(InspectorMixin):
         ("read_station", "Weather Watcher",
          "Read the measuring station's story to the very last page."),
         ("weevil_5", "Weevil Hunter",
-         "Caught 5 pea weevils in one garden (missions not counted)."),
+         "Caught 5 pea weevils in one garden (Weevil Patrol not counted)."),
         ("weevil_10", "Weevil Warden",
-         "Caught 10 pea weevils in one garden (missions not counted)."),
+         "Caught 10 pea weevils in one garden (Weevil Patrol not counted)."),
         ("weevil_20", "Scourge of the Weevils",
-         "Caught 20 pea weevils in one garden (missions not counted)."),
+         "Caught 20 pea weevils in one garden (Weevil Patrol not counted)."),
         ("pea_weevil", "Weevil Catcher",
          "Caught a pea weevil (Bruchus pisi) before it could meddle with a cross."),
         ("species_3", "Field Naturalist",
@@ -3818,6 +3900,10 @@ class GardenApp(InspectorMixin):
         ("mission_weevils", "Weevil Patrol",
          "Mission (easy): caught ten pea weevils in a garden in full bloom, and removed "
          "a flower one of them had spoiled."),
+        ("mission_crows", "Crow Patrol",
+         "Mission (easy): ten waves of crows, and at least half of the sown peas saved."),
+        ("crows_all", "Not a Pea Lost",
+         "Crow Patrol: ten waves of crows, and every single pea saved."),
         ("mission_contrast", "Contrasting Characters",
          "Mission (easy): crossed the two forms of one trait."),
         ("mission_self_generations", "Four Generations",
@@ -3891,7 +3977,8 @@ class GardenApp(InspectorMixin):
                                  "lucky_proof", "gv_chromosome_map", "gv_all_traits")),
         ("Breeding", ("first_cross", "self_by_hand")),
         ("Missions", ("mission_season", "mission_pure_line",
-                      "mission_just_in_time", "mission_weevils", "mission_seven",
+                      "mission_just_in_time", "mission_weevils", "mission_crows", "crows_all",
+                      "mission_seven",
                       "mission_contrast", "mission_self_generations",
                       "mission_dominance",
                       "mission_wrinkled", "mission_mixed_pod",
@@ -4321,6 +4408,59 @@ class GardenApp(InspectorMixin):
         except Exception:
             self._show_cyril_congrats(title, text)
 
+    def _good_catch_bubble(self, arrow=True, ms=2600):
+        """»Good catch!« for a moment beside the jar button (no window to
+        read and close), and an arrow at the jar: that is where the weevil
+        went. Returns the bubble (gone by itself after `ms`)."""
+        jar = getattr(self, "jar_btn", None)
+        try:
+            if jar is not None and not jar.winfo_viewable():
+                jar = None
+        except Exception:
+            jar = None
+        tip = None
+        try:
+            tip = tk.Toplevel(self.root)
+            tip.withdraw()
+            tip.overrideredirect(True)
+            try:
+                tip.attributes("-topmost", True)
+            except Exception:
+                pass
+            fr = tk.Frame(tip, bg="#FBF3D9", highlightbackground="#7A9A3C",
+                          highlightthickness=2, padx=14, pady=8)
+            fr.pack()
+            tk.Label(fr, text="Good catch!", font=("Segoe UI", 16, "bold"),
+                     bg="#FBF3D9", fg="#3b5a1a").pack()
+            tip.update_idletasks()
+            if jar is not None:
+                x = jar.winfo_rootx() + jar.winfo_width() + 12
+                y = jar.winfo_rooty() + jar.winfo_height() // 2 - tip.winfo_reqheight() // 2
+            else:
+                x, y = self.root.winfo_pointerx() + 16, self.root.winfo_pointery() - 40
+            tip.geometry(f"+{int(x)}+{int(y)}")
+            tip.deiconify()
+            tip.after(ms, tip.destroy)
+        except Exception:
+            tip = None
+        if arrow and jar is not None:
+            try:
+                import tutorial as _tut
+                ah = _tut._ArrowHighlight(self, jar, "bottom")
+
+                def _end(a=ah):
+                    try:
+                        a.fade_out()
+                    except Exception:
+                        try:
+                            a.destroy()
+                        except Exception:
+                            pass
+                self.root.after(ms + 600, _end)
+            except Exception:
+                logging.debug("jar arrow failed", exc_info=True)
+        return tip
+
     def _after_bruchus_catch(self, beetle_img):
         # Weevil Patrol counts every catch; there the note about the weevil
         # pops up only for the very first catch (the message bar counts)
@@ -4346,10 +4486,10 @@ class GardenApp(InspectorMixin):
         tut = bool(getattr(self, "_tutorial_active", False))
         # In a mission (Weevil Patrol counts them itself): only the click and
         # the jar; the note about the weevil and »Weevil Catcher« wait for a
-        # catch in a garden of one's own (missions not counted, as for the
-        # Weevil Hunter)
+        # catch in a garden of one's own (missions not counted)
         in_mission = bool(getattr(self, "_active_mission", None)) and not tut
-        if patrol or in_mission or (n_here > 1 and (tut or "pea_weevil" in (self._load_achievements() or {}))):
+        if patrol or (n_here > 1 and (tut or in_mission
+                                      or "pea_weevil" in (self._load_achievements() or {}))):
             try:
                 _play_sound("click.ogg")
             except Exception:
@@ -4358,13 +4498,20 @@ class GardenApp(InspectorMixin):
                 self._toast(f"Into the jar: {n_here} pea weevil{'s' if n_here != 1 else ''} "
                             "caught in this garden.", level="info")
             return
-        win = self._show_bruchus_popup(beetle_img)
-        # The tutorial shows the note about the weevil, but the achievement
-        # is earned only in a garden of one's own
-        if tut:
+        # »Good catch!« and an arrow at the jar button (in the tutorial
+        # Cyril points at it himself); what the weevil is: »About the pea
+        # weevil« in the jar
+        win = self._good_catch_bubble(arrow=not tut)
+        self._bruchus_popup_win = win       # (the tutorial waits until it is gone)
+        try:
+            _play_sound("click.ogg")
+        except Exception:
+            pass
+        # the achievement is earned only in a garden of one's own
+        if tut or in_mission:
             return
         if self._award_achievement("pea_weevil") and win is not None:
-            # First catch ever: Abbot Cyril comes by once "Good catch!" closes.
+            # First catch ever: Abbot Cyril comes by once "Good catch!" is gone.
             def _on_close(e):
                 if e.widget is win:
                     self.root.after(150, lambda: self._show_cyril_congrats(
@@ -5071,6 +5218,7 @@ class GardenApp(InspectorMixin):
                     notes[pid] = text
                     # the tutorial watches this (see "note_saved")
                     self._notes_saved_count = int(getattr(self, "_notes_saved_count", 0) or 0) + 1
+                    self._last_note_pid = pid        # (its quill: pointed at)
                 else:
                     notes.pop(pid, None)
             try:
@@ -5148,8 +5296,7 @@ class GardenApp(InspectorMixin):
             frame = tk.Frame(tip, bg="#FBF3D9", highlightbackground="#D9A520",
                              highlightthickness=1, padx=8, pady=5)
             frame.pack()
-            tk.Label(frame, text=f"\u2691  Note on plant {getattr(pl, 'id', '')}",
-                     font=("Segoe UI", 11, "bold"), bg="#FBF3D9", fg="#5a4a20").pack(anchor="w")
+            # (just the note itself: no heading)
             tk.Label(frame, text="\n".join(lines), font=("Segoe UI", 12, "italic"),
                      bg="#FBF3D9", fg="#5a4a20", justify="left").pack(anchor="w")
             tip.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
@@ -12359,10 +12506,13 @@ class GardenApp(InspectorMixin):
         self.faster_btn.pack(side="left", padx=2)
         self._use_time_icon(self.slower_btn, "slower")
         self._use_time_icon(self.faster_btn, "faster")
+        self._update_speed_colours()
         try:
             _mod = "⌘" if sys.platform == "darwin" else "Ctrl"
-            _Tooltip(self.slower_btn, f"Slower time ({_mod} + ←)")
-            _Tooltip(self.faster_btn, f"Faster time ({_mod} + →)")
+            self.slower_btn._goi_tooltip = _Tooltip(self.slower_btn, f"Slower time ({_mod} + ←)")
+            self.faster_btn._goi_tooltip = _Tooltip(self.faster_btn, f"Faster time ({_mod} + →)")
+            self._speed_col_key = None
+            self.root.after(700, self._speed_colour_tick)
         except Exception:
             pass
 
@@ -14119,7 +14269,9 @@ class GardenApp(InspectorMixin):
             else:
                 try:
                     BrushDialog(self.root, plant.traits.get("flower_color", "purple"), on_done,
-                                show_parts=bool(getattr(self, "_tutorial_active", False)))
+                                show_parts=bool(getattr(self, "_tutorial_active", False)),
+                                # (the tutorial: the brush only once Cyril has explained it)
+                                hold=lambda: bool(getattr(self, "_tut_brush_hold", False)))
                 except TypeError:
                     # an older emasculation_dialog.py (without show_parts)
                     BrushDialog(self.root, plant.traits.get("flower_color", "purple"), on_done)
@@ -20610,6 +20762,8 @@ class GardenApp(InspectorMixin):
                 self.pause_btn.configure(bg="#F8D4D4", fg="#B02A2A")
         except Exception:
             pass
+        if getattr(self, "slower_btn", None) is not None:
+            self._update_speed_colours()        # (»<« grey while paused)
 
     def _toggle_run(self):
         self.running = not getattr(self, "running", True)
@@ -20834,6 +20988,79 @@ class GardenApp(InspectorMixin):
             return None
         cache[key] = ph
         return ph
+
+    def _speed_level_secs(self):
+        """The ladder step (SPEED_STEP_LADDER) nearest the present speed
+        (on a log scale: a speed set in the Speed dialog falls between)."""
+        try:
+            cur = max(0.01, float(getattr(self, "day_length_s", 1.0) or 1.0))
+        except Exception:
+            cur = 1.0
+        return min(SPEED_STEP_LADDER, key=lambda v: abs(math.log(v) - math.log(cur)))
+
+    def _update_speed_colours(self):
+        """»<« and »>« in the colour of the present speed (SPEED_COLOURS:
+        green slow ... red fastest), »>« grey when it can't go faster (the
+        fastest speed, or Abbot Cyril's limit while he talks), so one sees
+        at a glance whether time can still run faster. The tooltips name
+        the speed."""
+        try:
+            lvl = self._speed_level_secs()
+            col = SPEED_COLOURS.get(lvl, "#222222")
+            cur = float(getattr(self, "day_length_s", 1.0) or 1.0)
+            fastest = min(SPEED_STEP_LADDER)
+            cap = None
+            try:
+                cap = self._tut_speed_cap()
+            except Exception:
+                pass
+            no_faster = cur <= fastest + 1e-6 or (cap is not None and cur <= cap + 1e-6)
+            try:
+                import missions as _ms
+                no_faster = no_faster or _ms.crow_time_blocked(self)   # (Crow Patrol)
+            except Exception:
+                pass
+            # paused: nothing slower than that (one step below the slowest
+            # speed is the pause)
+            paused = not (getattr(self, "running", True) or getattr(self, "fast_forward", False))
+            key = (col, no_faster, paused)
+            if getattr(self, "_speed_col_key", None) == key:
+                return
+            self._speed_col_key = key
+            for btn, c in ((getattr(self, "slower_btn", None),
+                            SPEED_NO_FASTER if paused else col),
+                           (getattr(self, "faster_btn", None),
+                            SPEED_NO_FASTER if no_faster else col)):
+                if btn is not None:
+                    btn.configure(fg=c)
+            # tooltips: the speed now
+            if lvl >= SPEED_REAL_TIME_SECS:
+                now = "Real Time"
+            else:
+                now = f"1 game hour every {lvl:g} s"
+            _mod = "\u2318" if sys.platform == "darwin" else "Ctrl"
+            for btn, txt in ((getattr(self, "slower_btn", None),
+                              "Time is paused" if paused else f"Slower time ({_mod} + \u2190)"),
+                             (getattr(self, "faster_btn", None),
+                              "Fastest speed" if no_faster and cur <= fastest + 1e-6
+                              else ("Faster time: not while Abbot Cyril talks"
+                                    if no_faster else f"Faster time ({_mod} + \u2192)"))):
+                tip = getattr(btn, "_goi_tooltip", None) if btn is not None else None
+                if tip is not None:
+                    try:
+                        tip.text = txt if (paused and btn is self.slower_btn) else f"{txt} \u2014 now: {now}"
+                    except Exception:
+                        pass
+        except Exception:
+            logging.debug("speed colours", exc_info=True)
+
+    def _speed_colour_tick(self):
+        """(Abbot Cyril's speed limit comes and goes with his talks.)"""
+        self._update_speed_colours()
+        try:
+            self.root.after(700, self._speed_colour_tick)
+        except Exception:
+            pass
 
     def _use_time_icon(self, btn, kind):
         """The button shows the drawn icon `kind` instead of its text (the
@@ -24450,7 +24677,7 @@ class GardenApp(InspectorMixin):
                 lf = save_data.get("law_flags") or {}
                 mission = (lf.get("active_mission") if isinstance(lf, dict) else None) \
                     or save_data.get("active_mission")
-                self._bruchus_free = 0 if mission else self._bruchus_caught
+                self._bruchus_free = 0 if mission == "mission_weevils" else self._bruchus_caught
             self._bruchus_log = [dict(e) for e in (save_data.get("bruchus_log") or [])
                                  if isinstance(e, dict)]
         except Exception:
@@ -27101,6 +27328,7 @@ class GardenApp(InspectorMixin):
                 self._ensure_auto_loop(delay_ms=max(50, getattr(self, "phase_ms", 600)))
         except Exception:
             pass
+        self._update_speed_colours()
 
     def _recalc_timers(self):
         """Compute per-phase sub-update and phase delays (ms)

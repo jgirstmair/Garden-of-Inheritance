@@ -691,9 +691,9 @@ LECTURE_6_DIALOGUE = [
      {"auto_advance_ms": 3000}),
     # Speed and Fast Forward told apart (players took Fast Forward for
     # another word for speeding up the clock)
-    ("Cyril", "»<« and »>« only make the clock run slower or faster while you watch.",
-     {"highlight_words": ["»<«", "»>«", "slower or faster"],
-      "glow_targets": ["slower_button", "faster_button"], "auto_advance_ms": 4500}),
+    ("Cyril", "You already know how to make time run a little faster: with »>«.",
+     {"highlight_words": ["»>«", "a little faster"],
+      "glow_targets": ["faster_button"], "auto_advance_ms": 4500}),
     # (no arrow here: the arrow comes with "Go on, give Fast Forward a try!")
     ("Cyril", "Fast Forward is something else: it jumps whole days ahead at once.",
      {"highlight_words": ["Fast Forward", "whole days ahead"], "pause": True}),
@@ -775,12 +775,11 @@ LECTURE_SPRING_DIALOGUE = [
     ("Cyril", "I wonder what their children will look like?"),
     ("Cyril", "You know what to do, right?",
      {"mood": 2}),
-    ("Cyril", "Sow as many seeds as you please.",
-     {"highlight_words": ["as many seeds as you please"], "pause": True}),
     # Part 4 crosses a white mother with a purple father: both are needed.
-    ("Cyril", "But be sure to sow seeds of your white-flowering and of your purple-flowering "
-     "plants: we shall need both colors soon.",
-     {"highlight_words": ["white-flowering", "purple-flowering"], "pause": True}),
+    ("Cyril", "Sow as many as you please, but be sure to include seeds of your white-flowering "
+     "and of your purple-flowering plants: we shall need both colors soon.",
+     {"highlight_words": ["as many as you please", "white-flowering", "purple-flowering"],
+      "pause": True}),
     # No seeds of one colour left? Cyril hands over a few (true-breeding).
     ("Cyril", lambda app: _missing_colour_line(app),
      {"highlight_words": ["take a few of mine"], "skip_if": "both_colours_available",
@@ -801,25 +800,23 @@ LECTURE_SPRING_DIALOGUE = [
     # and "allow_sowing").
     # A thunderstorm comes up with this line, so »Skip to next sunny
     # day« really has something to skip (see "force_weather").
-    ("Cyril", "But wait for a fine, sunny day before you sow.",
-     {"highlight_words": ["sunny day"], "force_weather": "\u26c8", "pause": True}),
-    ("Cyril", "Fast Forward can take you straight there.",
-     {"highlight_words": ["Fast Forward"]}),
+    ("Cyril", "But wait for a fine day before you sow: a storm is brewing.",
+     {"highlight_words": ["fine day"], "force_weather": "\u26c8", "pause": True}),
     # The »▶▶ ☀« button is handed over with this line (locked until now).
-    ("Cyril", "Click the button with the sun next to it: it skips straight to the next sunny "
-     "morning.",
-     {"highlight_words": ["button with the sun", "next sunny morning"],
+    ("Cyril", "Fast Forward with the sun next to it skips straight to the next sunny morning: "
+     "click it.",
+     {"highlight_words": ["Fast Forward with the sun", "next sunny morning"],
       "highlight_target": "sunny_button", "glow_targets": ["sunny_button"],
       "unlock_buttons": ["sunny_ff_btn"],
       "pause": True, "no_skip": True, "wait_for_condition": "sunny_skip_used",
       "release_sun": True}),
     ("Cyril", "Ah, there you go.",
      {"mood": 2, "allow_sowing": True, "real_time": True}),
-    ("Mendel", "A fine sunny morning, just right for sowing and crossing!",
-     {"portrait": "mendel", "highlight_words": ["sowing and crossing"], "pause": True}),
+    ("Mendel", "Dry soil and sunshine: just right for sowing!",
+     {"portrait": "mendel", "highlight_words": ["just right for sowing"], "pause": True}),
     # Waits until plants of both flower colours grow (Cyril hands over
     # seeds of a colour that cannot be sown any more, see _both_colours_sown).
-    ("Cyril", "Well done! Sow your seeds now, and remember: white-flowering and purple-flowering ones.",
+    ("Cyril", "Off you go, then: sow your seeds, white-flowering and purple-flowering ones.",
      {"highlight_words": ["white-flowering", "purple-flowering"], "highlight_target": "plant_button",
       "unlock_buttons": ["plant_seeds_btn"], "pause": True, "no_skip": True,
       "wait_for_condition": "both_colours_sown"}),
@@ -961,22 +958,22 @@ LECTURE_CROSS_2_DIALOGUE = [
       "highlight_late": True, "highlight_plants": "father",
       "glow_targets": ["inspector_pollen_button", "inspector_father_cell"],
       "portrait": "mendel", "pause": True, "no_skip": True,
-      "wait_for_condition": "brush_window_open"}),
+      "brush_hold": True, "wait_for_condition": "brush_window_open"}),
     # Shown once the brush window is open (they go on by themselves: the
-    # player's hands are busy in that window).
+    # player's hands are busy in that window). The brush is handed over
+    # only after them ("brush_hold": the window waits, see BrushDialog):
+    # players had brushed the five anthers long before Cyril was done.
     ("Cyril", "Yes, that’s it. Here is my camel-hair brush.",
      {"highlight_words": ["camel-hair brush"], "skip_if": "pollen_collected",
-      "auto_advance_ms": 3000}),
-    ("Cyril", "Stroke its tip lightly over the tips of five anthers. That is where the "
-     "yellow pollen sits.",
+      "brush_hold": True, "auto_advance_ms": 2500}),
+    ("Cyril", "Stroke its tip over the tips of five anthers: that is where the yellow "
+     "pollen sits.",
      {"highlight_words": ["tips of five anthers", "yellow pollen"],
-      "skip_if": "pollen_collected", "auto_advance_ms": 4500}),
-    ("Cyril", "Gently, Gregor! You need not press: a light touch on each tip is enough.",
-     {"highlight_words": ["light touch"], "skip_if": "pollen_collected",
-      "auto_advance_ms": 4000}),
+      "skip_if": "pollen_collected", "brush_hold": True, "auto_advance_ms": 4000}),
     # Shown while the brush window is open; waits until it closes.
-    ("Cyril", "Brush over five anther tips, one after the other. Watch the brush turn yellow.",
-     {"highlight_words": ["five anther tips", "turn yellow"],
+    ("Cyril", "Your turn, gently: a light touch on each tip is enough. Watch the brush turn "
+     "yellow.",
+     {"highlight_words": ["light touch", "turn yellow"],
       "portrait": "mendel", "pause": True, "no_skip": True,
       "skip_if": "pollen_collected", "wait_for_condition": "brush_window_closed"}),
     # Only when the window was closed without pollen; waits for the pollen.
@@ -1047,12 +1044,9 @@ LECTURE_CROSS_2_DIALOGUE = [
      {"highlight_words": ["there is one now", "click on it", "click on one"],
       "highlight_plants": "weevil", "pause": True, "no_skip": True,
       "close_inspector": True,
-      "wait_for_condition": "weevil_caught",
-      "while_window": ("_bruchus_popup_win",
-                       "Well caught, Gregor! Read what the window tells you about the weevil, "
-                       "then close it.", ["Well caught", "close it"])}),
+      "wait_for_condition": "weevil_caught"}),
     ("Cyril", lambda app: _weevil_after_line(app),
-     {"mood": 2, "highlight_words": ["Well caught", "Into the jar"], "clear_plant_highlight": True,
+     {"mood": 2, "highlight_words": ["Into the jar"], "clear_plant_highlight": True,
       "highlight_target": "jar_button_if_caught", "glow_targets": ["jar_button_if_caught"]}),
     ("Cyril", "All the more reason to pay close attention to our plants.",
      {"highlight_words": ["pay close attention"], "auto_advance_ms": 3000}),
@@ -1061,9 +1055,19 @@ LECTURE_CROSS_2_DIALOGUE = [
     # Waits until a note has been saved (»Make note« in the inspection
     # window — pointed at while the window is open).
     ("Cyril", lambda app: _note_example_line(app),
-     {"highlight_words": ["For example", "useful later"], "highlight_target": "inspector_note_button",
+     {"highlight_words": ["My very first cross!"], "highlight_target": "inspector_note_button",
       "highlight_late": True, "glow_targets": ["inspector_note_button"],
       "pause": True, "no_skip": True, "wait_for_condition": "note_saved"}),
+    # Waits until the inspection window is closed (straight on if it is),
+    # then points at the plant's new golden quill in the garden.
+    ("Cyril", "Now close the window and look at your plant in the garden.",
+     {"highlight_words": ["close the window"], "highlight_target": "inspector_close_button",
+      "highlight_late": True, "glow_targets": ["inspector_close_button"],
+      "pause": True, "no_skip": True, "wait_for_condition": "inspector_window_closed"}),
+    # Goes on once the note has been read (or with a click).
+    ("Cyril", "See the golden quill? Point at it to read your note.",
+     {"highlight_words": ["golden quill", "Point at it"], "point_at": "note_quill",
+      "pause": True, "wait_for_condition": "note_tip_shown"}),
     ("Cyril", "That’s all for now. I shall come back when its pod is ripe.",
      {"auto_advance_ms": 5000}),
 ]
@@ -1079,7 +1083,10 @@ LECTURE_CROSS_3_DIALOGUE = [
      {"highlight_words": ["pollinated themselves"], "pause": True,
       "pod_click_only": True, "cross_pods_only": True}),
     ("Cyril", "The pod of your cross is marked with a »P«, on its plot and in the inspection window.",
-     {"highlight_words": ["»P«"], "glow_targets": ["inspector_cross_pod_cells"], "pause": True,
+     {"highlight_words": ["»P«"], "pause": True,
+      # (»Harvest« pointed at while its section is shut: there are the pods)
+      "highlight_target": "inspector_harvest_toggle_if_closed", "highlight_late": True,
+      "glow_targets": ["inspector_cross_pod_cells", "inspector_harvest_toggle_if_closed"],
       "pod_click_only": True, "cross_pods_only": True}),
     # Waits until the crossed pod has been harvested; until then only pods
     # marked »P« can be harvested (their seeds stay apart from the selfed ones).
@@ -1106,7 +1113,7 @@ LECTURE_CROSS_3_DIALOGUE = [
      {"portrait": "mendel", "highlight_words": ["seven traits"], "pause": True}),
     ("Cyril", "Indeed! Sow them, and their flowers will reveal which color they inherited.",
      {"mood": 2, "highlight_words": ["which color they inherited"], "auto_advance_ms": 5000}),
-    ("Mendel", "That’s our first discovery already! No one has ever done that before!",
+    ("Mendel", "That could be our first discovery! No one has ever done that before!",
      {"portrait": "mendel", "pause": True}),
     ("Cyril", "Don’t we live in a wondrous time?",
      {"mood": 2}),
@@ -1178,6 +1185,10 @@ _HIGHLIGHT_TARGETS = {
     # The "Harvest" section button at the top of the inspector.
     "inspector_harvest_toggle": lambda app: _live_widget(
         (getattr(app, "_inspector_section_btns", None) or {}).get("harvest")),
+    # the same, but only while the Harvest section is shut
+    "inspector_harvest_toggle_if_closed": lambda app: (
+        None if _harvest_section_open(app) else _live_widget(
+            (getattr(app, "_inspector_section_btns", None) or {}).get("harvest"))),
     # Part 5 (crossing): the inspector's Crossing button, forceps,
     # Pollinate, "Collect Pollen", "Make note" and flower cells (the cell
     # targets give a list of widgets — glow only, no arrow).
@@ -1751,6 +1762,10 @@ def _one_pod_widget(app):
     for l, _c in labels:
         if getattr(l, "_flower_k", None) == k:
             return l
+    if k is not None:
+        # the marked pod is harvested: no other one gets marked (the arrow
+        # jumped to another pod for a moment before »Harvest All« came)
+        return None
     l = random.choice(labels)[0]
     app._tut_one_pod_k = getattr(l, "_flower_k", None)
     return l
@@ -2297,9 +2312,7 @@ def _weevil_caught(app):
 
 def _weevil_after_line(app):
     if _weevil_caught(app):
-        if getattr(app, "_bruchus_popup_win", None) is not None:
-            return "Into the jar with it. That one won’t meddle with your cross."
-        return "Well caught, Gregor! That one won’t meddle with your cross."
+        return "Into the jar with it! That one won’t meddle with your cross."
     if not getattr(app, "_tut_weevil_spawned", False):
         return "They come from May to August, so keep your eyes open."
     return "It got away this time. Keep your eyes open."
@@ -2319,7 +2332,8 @@ def _note_example_line(app):
         when = f", {day} {mon}"
     except Exception:
         when = ""
-    return f"For example: »♀ {mc} × ♂ {fc}{when}«. It might prove useful later."
+    # (simple and friendly: the details of the cross are kept anyway)
+    return "For example: »My very first cross!« You will be glad of it later."
 
 
 def _f1_colour_line(app):
@@ -2854,10 +2868,12 @@ _WAIT_CONDITIONS = {
         or _tie_shows(app, lambda t: bool(t._show_alleles_var.get()))),   # (TIE or Genotype tab)
     "f2_sown": lambda app, baseline: (len(_f2_plants(app)) >= 8
                                       or (_f2_plants(app) and _f2_seeds_left(app) == 0)),
+    # the note of a plant shown (the mouse on its golden quill)
+    "note_tip_shown": lambda app, baseline: _live_widget(getattr(app, "_note_tip", None)) is not None,
     "inspector_window_closed": lambda app, baseline: (
         _live_widget(getattr(app, "_inspector_win", None)) is None),
     "cross_pod_shown": lambda app, baseline: _cross_pod_shown(app),
-    # (Cyril goes on only once »Good catch!« has been read and closed)
+    # (Cyril goes on once »Good catch!« is gone again, a moment later)
     "weevil_caught": lambda app, baseline: (
         (_weevil_caught(app) or _tut_weevil_alive(app) is None)
         and _live_widget(getattr(app, "_bruchus_popup_win", None)) is None),
@@ -3967,15 +3983,20 @@ class _GlowRing:
     pulse. Hides while the widget isn't visible.
     Dashed: each bar is a thin canvas with short dashes on the colour of
     the widget beneath it (drawn as little rectangles, the same on every
-    system)."""
+    system). The dashes march round the box, clockwise ("marching ants"):
+    only the little rectangles move, a pixel at a time."""
     T = 3
     DASH, GAP = 9, 5
+    MARCH_MS = 45            # one pixel per step: about 22 px a second
 
     def __init__(self, app, widget):
         self.app = app
         self.widget = widget
         self.bars = []
         self._geo = None
+        self._phase = 0
+        self._march_job = None
+        self._dirs = ()
 
     def _ensure_bars(self, top):
         if (len(self.bars) == 4 and all(b.winfo_exists() for b in self.bars)
@@ -4022,33 +4043,71 @@ class _GlowRing:
         geo = (x, y, ww, hh)
         rects = [(x, y, ww, t), (x, y + hh - t, ww, t),          # top, bottom
                  (x, y, t, hh), (x + ww - t, y, t, hh)]          # left, right
-        for b, (rx, ry, rw, rh) in zip(self.bars, rects):
+        # where each bar starts along the way round (clockwise from the top
+        # left corner) and which way its dashes travel on its own canvas:
+        # top →, bottom ←, left ↑, right ↓
+        starts = (0, ww + hh, 2 * ww + hh, ww)
+        self._dirs = ((1, 0), (-1, 0), (0, -1), (0, 1))
+        step = self.DASH + self.GAP
+        for k, (b, (rx, ry, rw, rh)) in enumerate(zip(self.bars, rects)):
             try:
                 if geo != self._geo or not b.winfo_ismapped():
                     b.place(x=rx, y=ry, width=max(1, rw), height=max(1, rh))
-                    # the dashes, from both corners inwards so the corners
-                    # are always drawn
                     b.delete("dash")
                     horiz = rw >= rh
                     n = max(rw, rh)
-                    step = self.DASH + self.GAP
-                    k = max(1, int(round((n + self.GAP) / float(step))))
-                    gap = (n - k * self.DASH) / float(max(1, k - 1)) if k > 1 else 0
-                    for i in range(k):
-                        a0 = i * (self.DASH + gap)
-                        a1 = min(n, a0 + self.DASH)
+                    backwards = self._dirs[k][0] < 0 or self._dirs[k][1] < 0
+                    # one dash pattern all the way round (so it runs on
+                    # round the corners), a step beyond each end so the
+                    # marching never leaves a hole
+                    a = (self._phase - starts[k]) % step - step
+                    while a < n + step:
+                        a0, a1 = a, a + self.DASH
+                        if backwards:
+                            a0, a1 = n - a1, n - a0
                         if horiz:
                             b.create_rectangle(a0, 0, a1, rh, fill=color, outline="", tags="dash")
                         else:
                             b.create_rectangle(0, a0, rw, a1, fill=color, outline="", tags="dash")
+                        a += step
                 else:
                     b.itemconfigure("dash", fill=color)
                 b.lift()                 # above its sibling widgets (no window juggling)
             except Exception:
                 pass
         self._geo = geo
+        if self._march_job is None:
+            self._march()
+
+    def _march(self):
+        """The dashes one pixel on (and back by a whole dash + gap once
+        they have gone that far: the same picture again)."""
+        self._march_job = None
+        if not self.bars or self._geo is None:
+            return
+        step = self.DASH + self.GAP
+        self._phase += 1
+        back = self._phase >= step
+        if back:
+            self._phase -= step
+        d = 1 - step if back else 1
+        for b, (dx, dy) in zip(self.bars, self._dirs):
+            try:
+                b.move("dash", dx * d, dy * d)
+            except Exception:
+                pass
+        try:
+            self._march_job = self.app.root.after(self.MARCH_MS, self._march)
+        except Exception:
+            self._march_job = None
 
     def destroy(self):
+        if self._march_job is not None:
+            try:
+                self.app.root.after_cancel(self._march_job)
+            except Exception:
+                pass
+            self._march_job = None
         for b in self.bars:
             try:
                 b.destroy()
@@ -4864,7 +4923,7 @@ def _set_rich_status_text(app, text, highlight_words, left_gutter=0, end_image=N
 # the window beside them (a frame of the window itself, so it can't flicker
 # behind it the way a window of its own did on Windows).
 _INWINDOW_ARROW_NAMES = (
-    "inspector_harvest_toggle", "inspector_crossing_toggle", "inspector_wildlife_toggle",
+    "inspector_harvest_toggle", "inspector_harvest_toggle_if_closed", "inspector_crossing_toggle", "inspector_wildlife_toggle",
     "inspector_traits_toggle", "inspector_emasc_button", "inspector_pollinate_button",
     "inspector_pollen_button", "inspector_note_button", "inspector_close_button",
     "plant_window_close", "inspector_harvest_button", "inspector_tie_button",
@@ -4960,6 +5019,21 @@ def _pane_hint(kind, state):
             f"»{tab}« tab to open it again.", ["Inspect", tab])
 
 
+# Which side a small arrow in the plant window comes from, for targets
+# where the usual choice (below, else beside) looks odd: the marked pod
+# from below, »Harvest All« from above (below it are the pods)
+_ARROW_SIDE = {"inspector_one_pod": "bottom", "inspector_harvest_button": "top",
+               # (from beside, it would cover the button next to it)
+               "inspector_pollinate_button": "bottom",
+               "inspector_emasc_button": "bottom",
+               # beside the »Wildlife« tab, pointing left at it (below it
+               # are the flowers)
+               "inspector_wildlife_toggle": "right",
+               # (from beside it would cover »Traits« / »Crossing«: from
+               # below, or above when the window is short)
+               "inspector_harvest_toggle_if_closed": "bottom"}
+
+
 def _arrow_points(side, aw, ah, pad):
     """A filled arrow in a box: it sits on `side` of its target and points
     at it ("bottom": below, pointing up; "top", "right", "left")."""
@@ -4997,6 +5071,11 @@ class _ItemTarget:
     def __init__(self, canvas, tag):
         self.c, self.tag = canvas, tag
 
+    def __str__(self):
+        # the same item gives the same name (a _PaneArrow flies in anew
+        # only for a new target)
+        return f"{self.c}::{self.tag}"
+
     def _bb(self):
         try:
             return self.c.bbox(self.tag)
@@ -5033,6 +5112,14 @@ class _ItemTarget:
         return int(b[3] - b[1])
 
 
+def _harvest_section_open(app):
+    """Whether the plant window shows its Harvest section (with the pods)."""
+    try:
+        return bool((app._inspector_sections() or {}).get("harvest", False))
+    except Exception:
+        return False
+
+
 def _dry_drop_target(app):
     """The water drop (or water bar) of one plant that is still dry
     (one Cyril dried for the watering lesson, if any), or None."""
@@ -5060,9 +5147,35 @@ def _dry_drop_target(app):
         return None
 
 
-_POINT_AT = {"dry_drop": _dry_drop_target}
-# their arrows' colours (pulsing between the two): the water drop's is blue
-_POINT_AT_COLORS = {"dry_drop": ("#1E90FF", "#00BFFF")}
+def _note_quill_target(app):
+    """The golden quill of the plant just given a note (else of any noted
+    plant), while no plant window is open; or None."""
+    try:
+        if _live_widget(getattr(app, "_inspector_win", None)) is not None:
+            return None
+        want = str(getattr(app, "_last_note_pid", "") or "")
+        notes = getattr(app, "plant_notes", None) or {}
+        best = None
+        for t in app._all_plot_tiles():
+            p = t.plant
+            if p is None or str(getattr(p, "id", "")) not in notes:
+                continue
+            tg = _ItemTarget(t, "noteflag")
+            if not tg.winfo_viewable():
+                continue
+            if str(getattr(p, "id", "")) == want:
+                return tg
+            best = best or tg
+        return best
+    except Exception:
+        return None
+
+
+_POINT_AT = {"dry_drop": _dry_drop_target, "note_quill": _note_quill_target}
+# their arrows' colours (pulsing between the two): the water drop's is blue,
+# the quill's golden
+_POINT_AT_COLORS = {"dry_drop": ("#1E90FF", "#00BFFF"),
+                    "note_quill": ("#D9A520", "#F2C94C")}
 
 
 class _PaneArrow:
@@ -5073,8 +5186,9 @@ class _PaneArrow:
     AW, AH, OUT = 30, 46, 4
     GAP = 4
 
-    def __init__(self, dlg, idx, pick, size=None, colors=None):
+    def __init__(self, dlg, idx, pick, size=None, colors=None, prefer=None):
         self.dlg, self.app, self.idx, self.pick = dlg, dlg.app, idx, pick
+        self.prefer = prefer          # a side to try first (see _ARROW_SIDE)
         if size:
             self.AW, self.AH = size
         # the two colours it pulses between (default: crimson / chestnut)
@@ -5146,20 +5260,38 @@ class _PaneArrow:
         lw, lh = self.AH + 2 * pad, self.AW + 2 * pad      # the arrow lying (left/right)
         sw, sh = self.AW + 2 * pad, self.AH + 2 * pad      # standing (top/bottom)
         g = self.GAP
-        if y + h + g + sh <= hy + hh:
-            side, ax, ay = "bottom", x + w // 2 - sw // 2, y + h + g
-        elif x + w + g + lw <= hx + hw_:
-            side, ax, ay = "right", x + w + g, y + h // 2 - lh // 2
-        elif x - g - lw >= hx:
-            side, ax, ay = "left", x - g - lw, y + h // 2 - lh // 2
-        else:
-            side, ax, ay = "top", x + w // 2 - sw // 2, y - g - sh
+        spots = {
+            "bottom": (y + h + g + sh <= hy + hh, x + w // 2 - sw // 2, y + h + g),
+            "top": (y - g - sh >= hy, x + w // 2 - sw // 2, y - g - sh),
+            "right": (x + w + g + lw <= hx + hw_, x + w + g, y + h // 2 - lh // 2),
+            "left": (x - g - lw >= hx, x - g - lw, y + h // 2 - lh // 2),
+        }
+        order = ["bottom", "right", "left"]
+        ah_ = self.AH
+        if self.prefer in ("bottom", "top"):
+            # from below or above: the other way round before beside it
+            order = [self.prefer, "top" if self.prefer == "bottom" else "bottom",
+                     "right", "left"]
+            # too little room on its side: a shorter arrow there, rather
+            # than one from beside (down to about half its length)
+            p_ = self.prefer
+            room = ((hy + hh) - (y + h + g) if p_ == "bottom" else y - g - hy) - 2 * pad
+            if not spots[p_][0] and room >= max(20, int(self.AH * 0.45)):
+                ah_ = int(room)
+                sh = ah_ + 2 * pad
+                spots[p_] = (True, x + w // 2 - sw // 2,
+                             y + h + g if p_ == "bottom" else y - g - sh)
+        elif self.prefer in ("right", "left"):
+            order = [self.prefer, "bottom", "left" if self.prefer == "right" else "right"]
+        side = next((s_ for s_ in order if spots[s_][0]), "top")
+        ax, ay = spots[side][1], spots[side][2]
         ax = max(hx, min(ax, hx + hw_ - (sw if side in ("top", "bottom") else lw)))
-        key = (str(host), side, str(tg))     # (a new target: it flies in anew)
+        key = (str(host), side, str(tg), ah_)     # (a new target: it flies in anew)
         self._base = (ax, ay)
         if self.arrow is None or self.key != key:
             self.destroy()
-            pts, aw, ah = _arrow_points(side, self.AW, self.AH, pad)
+            pts, aw, ah = _arrow_points(side, self.AW,
+                                        ah_ if side == self.prefer else self.AH, pad)
             try:
                 self.arrow = _SnapshotArrow(host, pts, aw, ah, self.OUT, self.col_a)
                 self.arrow.cv.bind("<Button-1>", self._dismiss)
@@ -5996,6 +6128,8 @@ class _StatusBarDialogue:
         self._stop_live_readout()
         self._live_readout_name = extra.get("live_readout")
         self._no_skip = bool(extra.get("no_skip", False))
+        # the brush window waits while Cyril explains (see "brush_hold")
+        self.app._tut_brush_hold = bool(extra.get("brush_hold"))
         if extra.get("close_inspector"):
             # the line wants the garden in view (e.g. a weevil to catch)
             _close_plant_window(self.app)
@@ -6235,7 +6369,10 @@ class _StatusBarDialogue:
         if extra.get("highlight_plants") is not None:
             try:
                 hp = extra["highlight_plants"]
-                _show_plant_highlight(self, hp if isinstance(hp, str) else int(hp))
+                hp = hp if isinstance(hp, str) else int(hp)
+                _show_plant_highlight(self, hp)
+                if extra.get("wait_for_condition"):
+                    self._poll_plant_hint(idx, hp)
             except Exception:
                 pass
         elif (extra.get("clear_plant_highlight")
@@ -6329,7 +6466,9 @@ class _StatusBarDialogue:
                     if _live_widget(w_) is not None:
                         return w_
                 return None
-            _PaneArrow(self, idx, _pick)
+            _PaneArrow(self, idx, _pick,
+                       prefer=next((_ARROW_SIDE[n] for n in _arrow_names if n in _ARROW_SIDE),
+                                   None))
         # "point_at": an arrow at something in the garden itself (e.g. the
         # water drop of a dry plant), see _POINT_AT
         if extra.get("point_at") in _POINT_AT:
@@ -6442,6 +6581,68 @@ class _StatusBarDialogue:
 
         try:
             self.app.root.after(400, _tick)
+        except Exception:
+            pass
+
+    def _poll_plant_hint(self, idx, stage):
+        """A line asks for one of the marked plants (the golden rings): if
+        the player selects none for HINT_IDLE_S, an arrow points at one of
+        them, picked at random, for HINT_SHOW_S, then goes; HINT_IDLE_S
+        later it points at another one, and so on."""
+        HINT_IDLE_S, HINT_SHOW_S = 10.0, 2.5
+        app = self.app
+        st = {"tile": None, "last": None, "t0": time.monotonic(), "shown": 0.0,
+              "sel": getattr(app, "selected_index", None), "arrow": None}
+
+        def _pick():
+            t = st["tile"]
+            if t is None:
+                return None
+            try:
+                if t not in app.tiles or t.plant is None:
+                    return None
+            except Exception:
+                return None
+            return _ItemTarget(t, "plant_img")
+
+        def _poll():
+            if (getattr(app, "_tutorial_dialogue", None) is not self
+                    or self._line_idx != idx):
+                return
+            now = time.monotonic()
+            sel = getattr(app, "selected_index", None)
+            busy = (sel != st["sel"]
+                    or _marked_plant_selected(app, stage)
+                    or _live_widget(getattr(app, "_inspector_win", None)) is not None)
+            st["sel"] = sel
+            if busy:
+                # the player is at it: no hint, and the waiting starts anew
+                st["tile"], st["t0"] = None, now
+            elif st["tile"] is not None:
+                if now - st["shown"] >= HINT_SHOW_S:
+                    st["tile"], st["t0"] = None, now
+            elif now - st["t0"] >= HINT_IDLE_S:
+                try:
+                    cands = [t for t in _plant_highlight_tiles(app, stage)
+                             if t in app.tiles and t.plant is not None and t.winfo_viewable()]
+                except Exception:
+                    cands = []
+                if len(cands) > 1 and st["last"] in cands:
+                    cands.remove(st["last"])           # (another one each time)
+                if cands:
+                    st["tile"] = st["last"] = random.choice(cands)
+                    st["shown"] = now
+                    if st["arrow"] is None:
+                        st["arrow"] = _PaneArrow(self, idx, _pick, size=(40, 62))
+                    else:
+                        st["arrow"].dismissed = False
+            try:
+                app.root.after(400, _poll)
+            except Exception:
+                pass
+
+        try:
+            app.root.after(400, _poll)
         except Exception:
             pass
 
@@ -6754,6 +6955,7 @@ class _StatusBarDialogue:
             self.app._tut_no_plant_all = False
             self.app._tut_sow_need = None
             self.app._tut_one_pod_k = None
+            self.app._tut_brush_hold = False
             for btn_attr in ("next_btn", "back_btn"):
                 try:
                     getattr(self, btn_attr).destroy()
@@ -7247,6 +7449,7 @@ def _teardown_active_dialogue(app):
     app._tut_no_plant_all = False
     app._tut_sow_need = None
     app._tut_one_pod_k = None
+    app._tut_brush_hold = False
     try:
         dlg._stop_next_pulse()
         dlg._stop_mood()

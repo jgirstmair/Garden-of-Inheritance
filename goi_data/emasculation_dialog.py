@@ -61,6 +61,117 @@ def _coords(dlg, item, x, y):
         dlg.__dict__.setdefault("_last_xy", {})[item] = (x, y)
 
 
+FILAMENT_FILL, FILAMENT_EDGE = "#f2e6bf", "#8c6a3f"
+
+# Where the filaments start: spread along the underside of the ovary, out
+# of sight behind the pistil (see pistil_overlay), from back to front (in
+# the picture's own pixels)
+FILAMENT_BASE_FROM, FILAMENT_BASE_TO = (318, 389), (372, 374)
+# How far the anthers spread round the middle of their bunch, and how much
+# each filament bends (like a banana: down first, its tip turning up)
+ANTHER_SPREAD = 1.0
+FILAMENT_BEND = 0.26
+_PISTIL_CACHE = {}
+
+
+def pistil_overlay(path, size):
+    """The green / yellow parts of the flower picture (pistil, calyx,
+    stalk) on their own, at the canvas size: drawn over the filaments so
+    they run behind the pistil, as in a botanical drawing."""
+    key = (path, tuple(size))
+    if key in _PISTIL_CACHE:
+        return _PISTIL_CACHE[key]
+    try:
+        import numpy as _np
+        im = Image.open(path).convert("RGBA")
+        a = _np.asarray(im).astype(int)
+        r, g, b, al = a[..., 0], a[..., 1], a[..., 2], a[..., 3]
+        keep = ((g > r + 15) | ((r > 170) & (g > 140) & (b < 120))) & (al > 0)
+        out = _np.asarray(im).copy()
+        out[..., 3] = _np.where(keep, out[..., 3], 0)
+        pil = Image.fromarray(out.astype("uint8"), "RGBA").resize(tuple(size),
+                                                                Image.Resampling.LANCZOS)
+    except Exception:
+        pil = None
+    _PISTIL_CACHE[key] = pil
+    return pil
+
+
+def filament_bases(anthers_xy, scale):
+    """A start for each anther's filament, spread along the ovary, so
+    the filaments run side by side instead of all from one point."""
+    (x0, y0), (x1, y1) = FILAMENT_BASE_FROM, FILAMENT_BASE_TO
+    # (the lowest anther from the back of the ovary, the highest from its
+    # front: so the filaments lie side by side, hardly crossing)
+    order = sorted(range(len(anthers_xy)), key=lambda i: -anthers_xy[i][1])
+    n = max(1, len(order) - 1)
+    out = [None] * len(anthers_xy)
+    for rank, i in enumerate(order):
+        t = rank / float(n)
+        out[i] = ((x0 + (x1 - x0) * t) * scale, (y0 + (y1 - y0) * t) * scale)
+    return out
+
+
+def filament_ctrl(x0, y0, x1, y1, bend=FILAMENT_BEND):
+    """The middle point of a filament from its base (x0, y0) to its anther:
+    pushed off the straight line to the lower side, so the filament bends
+    like a banana (all of them the same way, lying in one another)."""
+    dx, dy = x1 - x0, y1 - y0
+    nx, ny = -dy, dx
+    if ny < 0 or (ny == 0 and nx > 0):      # always towards the lower side
+        nx, ny = -nx, -ny
+    # a little nearer the base than the middle: the tip turns up longer
+    return x0 + dx * 0.45 + nx * bend, y0 + dy * 0.45 + ny * bend
+
+
+def filament_lines(canvas, x0, y0, cx, cy, x1, y1, scale, thin=False, tags=()):
+    """A filament from the base (x0, y0) through (cx, cy) to its anther:
+    pale cream with a thin darker edge. Returns (edge, fill) items."""
+    w = (3.6 if thin else 4.6) * scale
+    edge = canvas.create_line(x0, y0, cx, cy, x1, y1, fill=FILAMENT_EDGE,
+                              width=max(3, int(round(w + 2))), smooth=True,
+                              splinesteps=20, capstyle="round", tags=tags)
+    core = canvas.create_line(x0, y0, cx, cy, x1, y1, fill=FILAMENT_FILL,
+                              width=max(1, int(round(w))), smooth=True,
+                              splinesteps=20, capstyle="round", tags=tags)
+    return edge, core
+
+
+def anther_shape(canvas, x, y, ang, scale, tags=(), pollen_tags=()):
+    """An anther as in a botanical drawing: an oblong head of two pollen
+    sacs on the tip of its filament, fixed at its middle and lying across
+    the filament (`ang`: the filament's way, radians; turned by about a
+    right angle, a little different for each). Returns (body, pollen): the body (yellow, orange
+    edge) and the pollen on it (the two sacs, lighter; they pale when the
+    brush takes some)."""
+    import random as _r
+    L = 18 * scale                    # half length
+    W = 9 * scale                     # half width
+    ang = ang + math.pi / 2 + _r.uniform(-0.35, 0.35)
+    ca, sa = math.cos(ang), math.sin(ang)
+
+    def ell(cx, cy, a, b, n=22, pinch=0.0):
+        pts = []
+        for k in range(n):
+            t = 2 * math.pi * k / n
+            u, v = a * math.cos(t), b * math.sin(t)
+            # a little waist in the middle (the two sacs)
+            v *= 1.0 - pinch * math.exp(-(u / (a * 0.35)) ** 2)
+            pts += [cx + u * ca - v * sa, cy + u * sa + v * ca]
+        return pts
+    body = canvas.create_polygon(ell(x, y, L, W, pinch=0.25), smooth=True,
+                                 fill="#f4d03f", outline="#ff8c00",
+                                 width=max(3, int(4 * scale)), tags=tags)
+    pollen = []
+    # the two sacs, side by side along the head (a seam between them)
+    for side in (-1, 1):
+        ox, oy = -sa * side * W * 0.42, ca * side * W * 0.42
+        pollen.append(canvas.create_polygon(ell(x + ox, y + oy, L * 0.72, W * 0.3, n=16),
+                                            smooth=True, fill="#ffeb3b", outline="",
+                                            tags=pollen_tags))
+    return body, pollen
+
+
 def bind_motion_coalesced(dlg, handler, ms=14):
     """Mouse moves arrive far more often than the screen can show them;
     only the latest one is handled, at most every `ms` milliseconds. The
@@ -92,7 +203,7 @@ def bind_motion_coalesced(dlg, handler, ms=14):
                 state["job"] = dlg.after(ms, _flush)
             except Exception:
                 pass
-    dlg.canvas.bind("<Motion>", _in)
+    dlg.canvas.bind("<Motion>", _in, add="+")      # (the part names listen too)
     return _in
 
 
@@ -149,34 +260,69 @@ class _FlatButton(tk.Label):
 # pixels. A pea flower is both: the pistil (stigma and ovary, which grows
 # into the pod) is its female part, the stamens (anthers on their
 # filaments) its male part.
+# (name, sign, the part (in the picture's own pixels), where the name
+# sits, what it is: shown larger when the mouse is on the name)
 FLOWER_PART_LABELS = [
-    ("Stigma",                  "\u2640", (479, 329), (600, 245)),
-    ("Ovary\ngrows into the pod", "\u2640", (430, 338), (205, 150)),
-    ("Anthers",                 "\u2642", (510, 462), (630, 560)),
-    ("Filaments",               "\u2642", (377, 452), (250, 575)),
+    # the pistil, from its tip back to its base: stigma, style, ovary
+    # (the swollen part at the base, yellow-green in the picture)
+    ("Stigma", "\u2640", (476, 320), (600, 245),
+     "The sticky green tip of the pistil: it takes up the pollen."),
+    ("Style", "\u2640", (428, 346), (430, 228),
+     "The stalk of the pistil, between stigma and ovary: the pollen grows "
+     "down through it to the ovules."),
+    ("Ovary", "\u2640", (335, 380), (205, 150),
+     "Holds the ovules. Once they are fertilised it grows into the pod, "
+     "and the ovules into the peas."),
+    ("Anthers", "\u2642", (510, 462), (630, 560),
+     "Make the pollen, the yellow dust: they sit on the tips of the filaments."),
+    ("Filaments", "\u2642", (377, 452), (250, 575),
+     "The thin stalks that carry the anthers. A pea flower has ten: nine "
+     "are joined at the base into a sheath round the ovary, one stays free."),
+    ("Standard", "", (560, 150), (655, 60),
+     "The large upper petal, also called the banner: it stands up like a "
+     "flag that catches the eye of bees."),
+    ("Wing", "", (385, 610), (555, 690),
+     "One of the two side petals: they cover the keel from either side "
+     "and give bees a place to land."),
+    ("Keel", "", (540, 410), (668, 418),
+     "Two petals joined like the keel of a boat: they enclose the anthers and "
+     "the stigma, so a pea flower usually pollinates itself."),
 ]
+PETAL_INK = "#8a6a3c"
+FLOWER_HOVER_HINT = ("Point at a name to learn more about it, "
+                     "or at \u00bb?\u00ab to see the other parts.")
+# the names always shown; the others come up while the mouse is on »?«
+FLOWER_ALWAYS_SHOWN = ("Anthers", "Stigma")
+QUESTION_INK = "#2f5d9a"
 FEMALE_INK, MALE_INK = "#b0306a", "#2f5d9a"
 FLOWER_PETALS_NOTE = ("Petals: standard (top), two wings (sides) and the keel, "
                       "which encloses the anthers and the stigma.")
-FLOWER_SEXES_NOTE = ("The pea flower is both female and male: \u2640 the pistil (stigma and "
-                     "ovary) and \u2642 the stamens (anthers on their filaments).")
+FLOWER_SEXES_NOTE = ("The pea flower is both female and male: \u2640 the pistil (stigma, "
+                     "style and ovary) and \u2642 the stamens (anthers on their filaments).")
 
 
-def draw_flower_labels(canvas, scale, width, height, tag="part_label", names=None):
+def draw_flower_labels(canvas, scale, width, height, tag="part_label", names=None,
+                       always=FLOWER_ALWAYS_SHOWN):
     """Names the main parts of the flower on the canvas: a thin leader
     line from each name to its part, with the sign of its sex (\u2640 / \u2642).
-    names: only these parts. Returns {name: [canvas items]}."""
+    names: only these parts. always: the names shown all the time; the
+    others stay hidden until the mouse is on the »?« in the corner (None:
+    all shown). Returns {name: [canvas items]}."""
     out = {}
+    extra_tag = tag + "_extra"
     pad = 6
-    for name, sign, (px, py), (lx, ly) in FLOWER_PART_LABELS:
+    boxes = []                      # (bbox, name, info): for the mouse (see below)
+    for name, sign, (px, py), (lx, ly), info in FLOWER_PART_LABELS:
         head, _, sub = name.partition("\n")
         if names is not None and head not in names:
             continue
-        ink = FEMALE_INK if sign == "\u2640" else MALE_INK
+        ink = (FEMALE_INK if sign == "\u2640" else MALE_INK if sign == "\u2642"
+               else PETAL_INK)
         x0, y0 = px * scale, py * scale
         # the sign (in its colour) and the name side by side, a small line under them
-        sg = canvas.create_text(0, 0, text=sign, fill=ink, anchor="w",
-                                font=("Segoe UI", 13, "bold"), tags=tag)
+        sg = canvas.create_text(0, 0, text=sign or " ", fill=ink, anchor="w",
+                                font=("Segoe UI", 13, "bold") if sign else ("Segoe UI", 2),
+                                tags=tag)
         nm = canvas.create_text(0, 0, text=head, fill=INK, anchor="w",
                                 font=("Segoe UI", 11, "bold"), tags=tag)
         sb = (canvas.create_text(0, 0, text=sub, fill=MUTED, anchor="n",
@@ -211,7 +357,136 @@ def draw_flower_labels(canvas, scale, width, height, tag="part_label", names=Non
         for it in parts:
             canvas.tag_raise(it, r)
         out[head] = [l1, l2, dot, r] + parts
+        boxes.append((r, head, sign, ink, info))
+        if always is not None and head not in always:
+            for it in out[head]:
+                canvas.addtag_withtag(extra_tag, it)
+    extras = bool(canvas.find_withtag(extra_tag))
+    if extras:
+        canvas.itemconfigure(extra_tag, state="hidden")
+    _hover_info(canvas, boxes, width, height, tag,
+                question=_question_button(canvas, scale, tag) if extras else None,
+                extra_tag=extra_tag)
     return out
+
+
+def _question_button(canvas, scale, tag):
+    """The round »?« in the top left corner of the flower picture: the
+    mouse on it shows the names of the other parts. Returns its middle
+    and radius."""
+    r = max(13, int(17 * scale))
+    cx = cy = r + 10
+    canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#ffffff",
+                       outline=QUESTION_INK, width=2, tags=(tag, tag + "_q", tag + "_qring"))
+    canvas.create_text(cx, cy + 1, text="?", fill=QUESTION_INK,
+                       font=("Segoe UI", max(12, int(16 * scale)), "bold"),
+                       tags=(tag, tag + "_q"))
+    return cx, cy, r
+
+
+def _hover_info(canvas, boxes, width, height, tag, question=None, extra_tag=None):
+    """The mouse on a name: what the part is, in larger letters, in a
+    box next to it (the dialogs draw their own cursor on the canvas, so
+    the name is found by its place, not by canvas events). The mouse on
+    the »?« (question: its middle and radius): the hidden names come up,
+    and stay while the mouse is on »?« or on one of them (and a moment
+    longer, to get from the one to the other)."""
+    state = {"on": None, "extra": False, "hide_job": None}
+    itag = tag + "_info"
+
+    def is_shown(r):
+        try:
+            return canvas.itemcget(r, "state") != "hidden"
+        except Exception:
+            return False
+
+    def set_extra(on):
+        if state["hide_job"] is not None:
+            try:
+                canvas.after_cancel(state["hide_job"])
+            except Exception:
+                pass
+            state["hide_job"] = None
+        if on == state["extra"]:
+            return
+        state["extra"] = on
+        try:
+            canvas.itemconfigure(extra_tag, state="normal" if on else "hidden")
+            canvas.itemconfigure(tag + "_qring", fill="#dce8f7" if on else "#ffffff")
+            if on:
+                canvas.tag_raise(extra_tag)
+                canvas.tag_raise(itag)
+                canvas.tag_raise("cursor_icon")
+        except Exception:
+            pass
+
+    def hide_later():
+        if state["extra"] and state["hide_job"] is None:
+            def _go():
+                state["hide_job"] = None
+                set_extra(False)
+            try:
+                state["hide_job"] = canvas.after(700, _go)
+            except Exception:
+                pass
+
+    def show(r, head, sign, ink, info):
+        canvas.delete(itag)
+        try:
+            bx0, by0, bx1, by1 = canvas.coords(r)
+        except Exception:
+            return
+        wrap = max(180, min(300, int(width * 0.45)))
+        t = canvas.create_text(0, 0, text=f"{sign}  {head}: {info}" if sign else f"{head}: {info}",
+                               width=wrap, anchor="nw", fill=INK,
+                               font=("Segoe UI", 13), tags=itag)
+        tb = canvas.bbox(t)
+        tw, th = tb[2] - tb[0], tb[3] - tb[1]
+        x = min(max(4, (bx0 + bx1) / 2 - tw / 2), width - tw - 10)
+        y = by1 + 6 if by1 + 6 + th + 12 <= height else by0 - 6 - th - 12
+        canvas.coords(t, x + 6, y + 5)
+        b = canvas.create_rectangle(x, y, x + tw + 12, y + th + 10, fill="#fffbea",
+                                    outline=ink, width=2, tags=itag)
+        canvas.tag_raise(b)
+        canvas.tag_raise(t)
+
+    def motion(event):
+        hit = None
+        on_q = False
+        if question is not None:
+            qx, qy, qr = question
+            on_q = math.hypot(event.x - qx, event.y - qy) <= qr + 3
+        for r, head, sign, ink, info in boxes:
+            if not is_shown(r):
+                continue
+            try:
+                bx0, by0, bx1, by1 = canvas.coords(r)
+            except Exception:
+                continue
+            if bx0 - 2 <= event.x <= bx1 + 2 and by0 - 2 <= event.y <= by1 + 2:
+                hit = (r, head, sign, ink, info)
+                break
+        if question is not None:
+            on_extra = bool(hit) and extra_tag in canvas.gettags(hit[0])
+            if on_q or on_extra:
+                set_extra(True)
+            else:
+                hide_later()
+        key = hit[1] if hit else None
+        if key == state["on"]:
+            return
+        state["on"] = key
+        if hit:
+            show(*hit)
+        else:
+            canvas.delete(itag)
+
+    try:
+        canvas.bind("<Motion>", motion, add="+")
+        canvas.bind("<Leave>", lambda e: (state.update(on=None), canvas.delete(itag),
+                                          hide_later()), add="+")
+    except Exception:
+        pass
 
 
 class EmasculationDialog(tk.Toplevel):
@@ -404,9 +679,10 @@ class EmasculationDialog(tk.Toplevel):
                 raise StopIteration
             self._part_labels = draw_flower_labels(self.canvas, self.scale_factor,
                                                    self.canvas_width, self.canvas_height)
-            if getattr(self, "_flower_item", None):
-                self.canvas.tag_lower("part_label")
-                self.canvas.tag_raise("part_label", self._flower_item)
+            # the names and their lines above everything (the anthers, the
+            # pistil over the filaments), and pointing at a real anther / filament
+            self.canvas.tag_raise("part_label")
+            self._snap_part_labels()
             if self.cursor_icon:
                 self.canvas.tag_raise(self.cursor_icon)
         except StopIteration:
@@ -430,7 +706,7 @@ class EmasculationDialog(tk.Toplevel):
             tk.Label(self, text=FLOWER_SEXES_NOTE, font=("Segoe UI", 11, "bold"),
                      bg=BG, fg=INK, wraplength=max(260, self.canvas_width),
                      justify="center").pack(padx=20, pady=(0, 2))
-            tk.Label(self, text=FLOWER_PETALS_NOTE, font=("Segoe UI", 12, "italic"),
+            tk.Label(self, text=FLOWER_HOVER_HINT, font=("Segoe UI", 12, "italic"),
                      bg=BG, fg=MUTED, wraplength=max(260, self.canvas_width),
                      justify="center").pack(padx=20, pady=(0, 2))
 
@@ -508,8 +784,8 @@ class EmasculationDialog(tk.Toplevel):
         # Add 5 more anthers near the originals with random offsets
         additional_anthers = []
         for x, y in original_anther_coords:
-            # Random offset: 10-25 pixels in random direction
-            offset_distance = random.uniform(10, 25)
+            # Random offset: 16-32 pixels in random direction (spread out)
+            offset_distance = random.uniform(12, 22)
             offset_angle = random.uniform(0, 2 * math.pi)
             # Add slight jitter to the offset too
             jitter_x = random.uniform(-2, 2)
@@ -518,8 +794,13 @@ class EmasculationDialog(tk.Toplevel):
             new_y = y + offset_distance * math.sin(offset_angle) + jitter_y
             additional_anthers.append((new_x, new_y))
         
-        # Combine all 10 anthers
+        # Combine all 10 anthers, spread a little further apart (round
+        # the middle of the bunch)
         all_anther_coords = original_anther_coords + additional_anthers
+        _mx = sum(p[0] for p in all_anther_coords) / len(all_anther_coords)
+        _my = sum(p[1] for p in all_anther_coords) / len(all_anther_coords)
+        all_anther_coords = [(_mx + (x - _mx) * ANTHER_SPREAD, _my + (y - _my) * ANTHER_SPREAD)
+                             for x, y in all_anther_coords]
         
         # Scale coordinates if image was resized
         scaled_coords = [
@@ -527,9 +808,9 @@ class EmasculationDialog(tk.Toplevel):
             for x, y in all_anther_coords
         ]
         
-        # Center point for stalks (specified coordinates)
-        center_x = 334 * self.scale_factor
-        center_y = 417 * self.scale_factor
+        # Where each filament starts: spread along the underside of the
+        # ovary, behind the pistil (see filament_bases, pistil_overlay)
+        bases = filament_bases(scaled_coords, self.scale_factor)
         
         # Anther dimensions
         anther_width = int(32 * self.scale_factor)
@@ -540,79 +821,39 @@ class EmasculationDialog(tk.Toplevel):
         self.click_tolerance = click_tolerance
         self.total_anthers = 10  # Update total count
         
-        print(f"Creating 10 anthers with center at: ({center_x:.1f}, {center_y:.1f})")
         
         # Create 10 anthers at precise locations
         for i, (x, y) in enumerate(scaled_coords):
             is_additional = i >= 5  # Anthers 5-9 are the additional ones
-            print(f"Creating anther {i} at ({x:.1f}, {y:.1f}) {'(shorter)' if is_additional else ''}")
+            center_x, center_y = bases[i]
             
-            # Calculate control point for curve
-            dx = x - center_x
-            dy = y - center_y
+            # The middle of the filament: bent like a banana (filament_ctrl)
             
-            # Additional anthers have shorter stalks (less curve distance)
-            if is_additional:
-                # Shorter stalk - control point closer to anther
-                perp_x = -dy * 0.10  # Less curve (10% instead of 15%)
-                perp_y = dx * 0.10
-            else:
-                # Original length
-                perp_x = -dy * 0.15
-                perp_y = dx * 0.15
+            ctrl_x, ctrl_y = filament_ctrl(center_x, center_y, x, y,
             
-            # Control point for smooth curve
-            ctrl_x = (center_x + x) / 2 + perp_x
-            ctrl_y = (center_y + y) / 2 + perp_y
+                                           FILAMENT_BEND * (0.8 if is_additional else 1.0))
             
-            # Create curved line - thinner for additional anthers
-            if is_additional:
-                stalk_width = max(4, int(6 * self.scale_factor))  # Thinner
-            else:
-                stalk_width = max(6, int(8 * self.scale_factor))  # Original thickness
+            # The filament: a pale, slender stalk with a darker edge (as in
+            # a botanical drawing; it was a thick black line)
+            stalk_edge, stalk = filament_lines(self.canvas, center_x, center_y, ctrl_x, ctrl_y,
+                                               x, y, self.scale_factor, thin=is_additional)
             
-            stalk = self.canvas.create_line(
-                center_x, center_y, 
-                ctrl_x, ctrl_y,
-                x, y,
-                fill="#000000",  # BLACK
-                width=stalk_width,
-                smooth=True,
-                splinesteps=20,
-                capstyle="round"
-            )
-            
-            # Create anther body (yellow oval) - with ORANGE outline
-            anther = self.canvas.create_oval(
-                x - anther_width // 2,
-                y - anther_height // 2,
-                x + anther_width // 2,
-                y + anther_height // 2,
-                fill="#f4d03f",  # Bright yellow
-                outline="#ff8c00",  # ORANGE outline
-                width=max(4, int(5 * self.scale_factor)),  # THICK orange outline
-                tags=f"anther_{i}"
-            )
-            
-            # Bring anther to front
+            # The anther: an oblong head of two pollen sacs, lying along
+            # the end of its filament (from the control point to the tip)
+            ang = math.atan2(y - ctrl_y, x - ctrl_x)
+            anther, _pollen = anther_shape(self.canvas, x, y, ang, self.scale_factor,
+                                           tags=f"anther_{i}",
+                                           pollen_tags=f"anther_{i}_pollen")
             self.canvas.tag_raise(anther)
-            
-            # Add pollen dot in center
-            pollen_size = max(3, int(4 * self.scale_factor))
-            pollen = self.canvas.create_oval(
-                x - pollen_size, y - pollen_size,
-                x + pollen_size, y + pollen_size,
-                fill="#ffeb3b",
-                outline="",
-                tags=f"anther_{i}_pollen"
-            )
-            self.canvas.tag_raise(pollen)
+            for _p in _pollen:
+                self.canvas.tag_raise(_p)
             
             # Store anther data
             self.anthers.append({
                 "id": i,
                 "body": anther,
                 "stalk": stalk,
+                "stalk_edge": stalk_edge,
                 "x": x,
                 "y": y,
                 "removed": False
@@ -625,8 +866,22 @@ class EmasculationDialog(tk.Toplevel):
                 self.anthers[-1]["removed"] = True
                 self.canvas.delete(anther)
                 self.canvas.delete(stalk)
+                self.canvas.delete(stalk_edge)
                 self.canvas.delete(f"anther_{i}_pollen")
-            
+
+        # The pistil (and calyx) over the filaments: they start behind it
+        try:
+            ov = pistil_overlay(self.flower_image_path, (self.canvas_width, self.canvas_height))
+            if ov is not None:
+                self._pistil_photo = ImageTk.PhotoImage(ov)
+                self._pistil_item = self.canvas.create_image(
+                    self.canvas_width // 2, self.canvas_height // 2, image=self._pistil_photo)
+                for a in self.anthers:
+                    if not a["removed"]:
+                        self.canvas.tag_raise(a["body"])
+                        self.canvas.tag_raise(f"anther_{a['id']}_pollen")
+        except Exception as e:
+            print(f"Could not lay the pistil over the filaments: {e}")
         print(f"Created {len(self.anthers)} anthers (5 original + 5 additional)")
         
         # Ensure cursor icon is always on top
@@ -774,6 +1029,93 @@ class EmasculationDialog(tk.Toplevel):
                 print(f"Clicked anther {anther['id']} at ({event.x}, {event.y})")
                 break
     
+    def _part_spots(self, name, anther):
+        """Where on a still-present anther the »Anthers« / »Filaments«
+        name may point: the anther itself, or points along its stalk."""
+        if name == "Anthers":
+            return [(anther["x"], anther["y"])]
+        try:
+            xy = self.canvas.coords(anther["stalk"]) or anther.get("_stalk_xy") or []
+            x0, y0, cx_, cy_, x2, y2 = xy[:6]
+        except Exception:
+            return []
+        # (the stalk is a smoothed line through one control point: a
+        # quadratic curve)
+        out = []
+        for t in (0.5, 0.6, 0.7):            # (its start lies behind the pistil)
+            u = 1 - t
+            out.append((u * u * x0 + 2 * u * t * cx_ + t * t * x2,
+                        u * u * y0 + 2 * u * t * cy_ + t * t * y2))
+        return out
+
+    def _snap_part_labels(self):
+        """At the start: the »Anthers« and »Filaments« lines end on a real
+        anther / filament (the anthers lie a little differently each time),
+        the one nearest to where the name would point."""
+        labels = getattr(self, "_part_labels", None) or {}
+        for name in ("Anthers", "Filaments"):
+            items = labels.get(name)
+            if not items:
+                continue
+            l1, l2, dot = items[0], items[1], items[2]
+            try:
+                x1, y1, x0, y0 = self.canvas.coords(l1)
+            except Exception:
+                continue
+            spots = [p for a in getattr(self, "anthers", []) if not a.get("removed")
+                     for p in self._part_spots(name, a)]
+            if not spots:
+                continue
+            nx, ny = min(spots, key=lambda p: math.hypot(p[0] - x0, p[1] - y0))
+            self.canvas.coords(l1, x1, y1, nx, ny)
+            self.canvas.coords(l2, x1, y1, nx, ny)
+            self.canvas.coords(dot, nx - 3, ny - 3, nx + 3, ny + 3)
+
+    def _repoint_part_labels(self, gone=None):
+        """After an anther has been removed: if the »Anthers« or
+        »Filaments« name pointed at it, its leader line moves to the
+        nearest part still there (or the name goes when none is left)."""
+        labels = getattr(self, "_part_labels", None) or {}
+        left = [a for a in getattr(self, "anthers", []) if not a.get("removed")]
+        for name, near in (("Anthers", self.click_tolerance * 0.8),
+                           ("Filaments", 6 * self.scale_factor + 3)):
+            items = labels.get(name)
+            if not items:
+                continue
+            l1, l2, dot = items[0], items[1], items[2]
+            try:
+                x1, y1, x0, y0 = self.canvas.coords(l1)
+            except Exception:
+                continue
+            spots = [p for a in left for p in self._part_spots(name, a)]
+            if not spots:
+                for it in items:
+                    try:
+                        self.canvas.delete(it)
+                    except Exception:
+                        pass
+                labels.pop(name, None)
+                continue
+            best = min(spots, key=lambda p: math.hypot(p[0] - x0, p[1] - y0))
+            # (did it point at the part just removed? then it moves in any
+            # case, even with another one close by)
+            on_gone = False
+            if gone is not None:
+                try:
+                    on_gone = any(math.hypot(p[0] - x0, p[1] - y0) <= near
+                                  for p in self._part_spots(name, gone))
+                except Exception:
+                    on_gone = False
+            if not on_gone and math.hypot(best[0] - x0, best[1] - y0) <= near:
+                continue                          # (still on a part that is there)
+            nx, ny = best
+            try:
+                self.canvas.coords(l1, x1, y1, nx, ny)
+                self.canvas.coords(l2, x1, y1, nx, ny)
+                self.canvas.coords(dot, nx - 3, ny - 3, nx + 3, ny + 3)
+            except Exception:
+                pass
+
     def _remove_anther(self, anther):
         """Remove an anther from the flower."""
         # Mark as removed
@@ -792,11 +1134,19 @@ class EmasculationDialog(tk.Toplevel):
                 # Final fade
                 self.canvas.itemconfig(anther["body"], fill="#444444", outline="#333333")
             elif step == 3:
-                # Delete anther, stalk, and pollen
+                # Delete anther, stalk, and pollen (the stalk's line kept
+                # for _part_spots: where the »Filaments« name pointed)
+                try:
+                    anther["_stalk_xy"] = list(self.canvas.coords(anther["stalk"]))
+                except Exception:
+                    pass
                 self.canvas.delete(anther["body"])
                 self.canvas.delete(anther["stalk"])
+                if anther.get("stalk_edge"):
+                    self.canvas.delete(anther["stalk_edge"])
                 # Delete pollen dots by tag
                 self.canvas.delete(f"anther_{anther['id']}_pollen")
+                self._repoint_part_labels(anther)
                 return
             
             self.canvas.after(80, lambda: fade_out(step + 1))
@@ -932,13 +1282,44 @@ class BrushDialog(EmasculationDialog):
     on the flower; the brush tip turns more yellow with every anther.
     callback(success, anthers_touched)."""
 
-    def __init__(self, parent, flower_color="purple", callback=None, show_parts=True):
+    def __init__(self, parent, flower_color="purple", callback=None, show_parts=True,
+                 hold=None):
+        """hold: a callable; while it returns True the brush is not handed
+        over yet (the tutorial: Abbot Cyril is still explaining)."""
         self.touched = set()
+        self._hold = hold
         super().__init__(parent, flower_color, callback, starting_removed=0,
                          title="Collect pollen",
                          heading="Brush over the tips of five anthers",
                          cancel_text="Cancel", show_parts=show_parts)
         self.progress_label.config(text=f"Anthers touched: 0 / {BRUSH_TOUCHES}", fg=MUTED)
+        self._held = False
+        self._watch_hold()
+
+    def _is_held(self):
+        try:
+            return bool(self._hold and self._hold())
+        except Exception:
+            return False
+
+    def _watch_hold(self):
+        """While held: no brush yet, a note instead of the count."""
+        held = self._is_held()
+        if held != self._held:
+            self._held = held
+            if held:
+                self.progress_label.config(text="Listen to Abbot Cyril first \u2026", fg=MUTED)
+                if getattr(self, "cursor_icon", None):
+                    _icfg(self, self.cursor_icon, state="hidden")
+                _set_cursor(self, "arrow")
+            else:
+                self.progress_label.config(text=f"Anthers touched: {len(self.touched)} / "
+                                                f"{BRUSH_TOUCHES}", fg=MUTED)
+        if held:
+            try:
+                self.after(200, self._watch_hold)
+            except Exception:
+                pass
 
     # -- the brush as the mouse cursor ------------------------------------
     def _load_cursor(self):
@@ -964,6 +1345,8 @@ class BrushDialog(EmasculationDialog):
     def _on_mouse_move(self, event):
         if not (self.has_custom_cursor and self.cursor_icon):
             return
+        if getattr(self, "_held", False):
+            return                                  # (not handed over yet)
         tx, ty = getattr(self, "_brush_tip", (0, BRUSH_PX))
         # the brush follows the mouse with its tip exactly on the pointer
         _icfg(self, self.cursor_icon, anchor="nw", state="normal")
@@ -993,7 +1376,7 @@ class BrushDialog(EmasculationDialog):
 
     # -- touching an anther -------------------------------------------------
     def _on_canvas_click(self, event):
-        if self.completed:
+        if self.completed or getattr(self, "_held", False):
             return
         for anther in self.anthers:
             if anther["id"] in self.touched:

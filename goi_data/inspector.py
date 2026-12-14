@@ -2286,6 +2286,10 @@ class InspectorMixin:
         info = tk.Label(inner, text="", font=("Segoe UI", 11), bg=BG, fg="#5a4a20",
                         justify="left", anchor="w")
         info.pack(anchor="w", pady=(2, 0))
+        if getattr(self, "_tutorial_active", False):
+            # (room below the buttons for the tutorial's arrow pointing up
+            # at »Pollinate« / »Emasculate«)
+            tk.Frame(inner, bg=BG, height=40).pack(fill="x")
 
         st_ = {"cells": [], "looks": [], "pollen_key": None, "shown": False,
                "states": [], "fl": [], "can_poll": False, "hover": None}

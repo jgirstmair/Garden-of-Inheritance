@@ -38,6 +38,10 @@ STAY_S = (25, 60)               # how long a visit lasts (real seconds)
 TARGET_STAY_S = (8, 16)         # a visit for a sown pea: soon off to it
 STEP_MS = 40                    # animation step while moving (~25 fps)
 
+# The crow's call (sounds/crow_caw*.ogg): now and then, never two at once
+CAW_GAP_S = 1.4                 # at least this long between two caws (a whole flock)
+CAW_VOLUME = 0.8                # of the sound-effects volume
+
 # ---------------------------------------------------------------------------
 # Drawing the birds
 # ---------------------------------------------------------------------------
@@ -443,11 +447,21 @@ class Bird:
         if land is None:
             self.remove()
             return
-        side = random.choice((-1, 1))
-        self.X = (bx0 - self.pw) if side > 0 else (bx1 + self.pw)
-        self.Y = land[1] - random.uniform(0.8, 1.4) * self.ts
+        # Where it comes in from: any edge of the garden, the nearer ones
+        # more often (it used to be always the left or right edge, so most
+        # crows crossed half the garden before they landed)
+        ts = self.ts
+        starts = [
+            (bx0 - self.pw, land[1] - random.uniform(0.8, 1.4) * ts),            # left
+            (bx1 + self.pw, land[1] - random.uniform(0.8, 1.4) * ts),            # right
+            (land[0] + random.uniform(-2.5, 2.5) * ts, by0 - self.ph * 0.4),     # top
+            (land[0] + random.uniform(-2.5, 2.5) * ts, by1 + self.ph),           # bottom
+        ]
+        weights = [1.0 / (math.hypot(land[0] - x, land[1] - y) + ts) for x, y in starts]
+        weights[3] *= 0.6                      # (from below: a little rarer)
+        self.X, self.Y = random.choices(starts, weights=weights)[0]
         dist = math.hypot(land[0] - self.X, land[1] - self.Y)
-        dur = max(1400, dist / 0.28)                            # px per ms
+        dur = max(900, dist / 0.28)                             # px per ms
         # it glides in (the longer the way, the longer the glide), beats
         # its wings a few times just before the ground, then brakes
         beats_ms = random.choice((3, 4, 5)) * FLAP_MS
@@ -482,6 +496,7 @@ class Bird:
             log.debug("bird visit", exc_info=True)
 
     def _settle(self):
+        self.mgr.caw(0.35)                      # (landed: sometimes a call)
         self.pose = "stand"
         self._note_visit()
         self._draw()
@@ -553,6 +568,7 @@ class Bird:
     def _look(self):
         self.pose = "look"
         self._draw()
+        self.mgr.caw(0.4)
 
         def back():
             if not self._ok():
@@ -610,6 +626,7 @@ class Bird:
             self.carrying = (self.target or {}).get("pea") or "yellow"
             self.pose = "stand"
             self._draw()
+            self.mgr.caw(0.6)
             fn = (self.target or {}).get("on_take")
             self.target = None
             if callable(fn):
@@ -678,6 +695,7 @@ class Bird:
         if not self.alive or getattr(self, "_scared", False):
             return
         self._scared = True
+        self.mgr.caw(0.85)
         if self.target and not self.carrying:
             self._miss("scared")        # (scared off in time: the pea stays)
         try:
@@ -801,6 +819,45 @@ class BirdManager:
             self.birds.append(b)
         else:
             self._forced = False
+            if target and callable(target.get("on_safe")):
+                try:
+                    target["on_safe"]("gone")
+                except Exception:
+                    pass
+        return b
+
+    def caw(self, chance=1.0):
+        """The crow's call, with probability `chance`; never within
+        CAW_GAP_S of the last one (ten crows must not make a racket)."""
+        import sys, time
+        if random.random() >= chance:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_last_caw", -99.0) < CAW_GAP_S:
+            return
+        self._last_caw = now
+        try:
+            mod = sys.modules.get(type(self.app).__module__)
+            play = getattr(mod, "_play_sound_variant", None)
+            if play is not None:
+                vol = float(getattr(mod, "_sfx_volume", 1.0)) * CAW_VOLUME
+                play("crow_caw*.ogg", volume=vol)
+        except Exception:
+            pass
+
+    def swarm_visit(self, target, stay=None):
+        """One crow of a flock (the mission Crow Patrol): like
+        scripted_visit, but the other crows stay; it comes whatever the
+        speed, weather or settings."""
+        if not _PIL:
+            return None
+        self._forced = True
+        b = Bird(self, "crow", target=target, stay=stay)
+        if b.alive:
+            self.birds.append(b)
+        else:
+            if not self.birds:
+                self._forced = False
             if target and callable(target.get("on_safe")):
                 try:
                     target["on_safe"]("gone")

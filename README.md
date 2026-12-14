@@ -76,6 +76,26 @@ On Linux, tkinter is installed separately: `sudo apt install python3-tk`.
 start, and the garden-size wizard suggests a garden that fits.
 </details>
 
+## Credits
+
+Music and sound effects, with thanks to their
+authors, from [OpenGameArt.org](https://opengameart.org):
+
+| Used for | Work | Author | License |
+|---|---|---|---|
+| Winter music | [Snowfall (Looped ver.)](https://opengameart.org/content/snowfall) | Kistol (Joseph Gilbert) | CC0 |
+| Main theme (piano) | Bedazzled (2020) | Kistol (Joseph Gilbert) | |
+| Main theme (island) | [Feel Good Island Loop](https://opengameart.org/content/feel-good-island-loop), from [Feel Good Island](https://opengameart.org/content/feel-good-island) (bass lowered) | Brandon Morris; loop by AntumDeluge | OGA-BY 3.0 / CC0 |
+| Main theme (forest ambience) | [Forest Ambience](https://opengameart.org/content/forest-ambience) (Ludum Dare 29) | TinyWorlds (Rick Hoppmann) | CC0 |
+| Main theme (calm piano) | Vaporware, from the Pixelsphere soundtrack ([Calm Piano 1 (Vaporware)](https://opengameart.org/content/cc0-audio-uploader-cynicmusic)) | The Cynic Project / cynicmusic.com / pixelsphere.org | CC0 |
+| Watering | [40 CC0 water / splash / slime SFX](https://opengameart.org/content/cc0-audio-uploader-rubberduck) | rubberduck | CC0 |
+| Harvest All, plop | from [rubberduck's CC0 SFX packs](https://opengameart.org/content/cc0-audio-uploader-rubberduck) | rubberduck | CC0 |
+| Button clicks, harvesting, sowing | from the [RPG Sound Pack](https://opengameart.org/content/rpg-sound-pack) | artisticdude | CC0 |
+| Crow calls | [Crow caw](https://opengameart.org/content/crow-caw) (made louder) | zeroisnotnull | CC0 |
+
+CC0 means public domain: credit is not required, but gladly given.
+
 ## License
 
-BSD 3-Clause License – see the LICENSE file.
+BSD 3-Clause License – see the LICENSE file. The BSD license covers the
+game's code; the music and sounds listed under Credits keep their own licenses.
