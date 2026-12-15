@@ -352,7 +352,15 @@ class PollinationDialog(tk.Toplevel):
         ]
         
         # Where the filaments start: along the ovary, behind the pistil
-        bases = filament_bases(scaled_coords, self.scale_factor)
+        from emasculation_dialog import free_filament, stamen_paths, filament_path, FREE_ANTHER
+        _free_i = free_filament(scaled_coords)
+        if _free_i is not None:
+            scaled_coords[_free_i] = ((FREE_ANTHER[0] + random.uniform(-3, 3)) * self.scale_factor,
+                                      (FREE_ANTHER[1] + random.uniform(-3, 3)) * self.scale_factor)
+        from emasculation_dialog import filaments_behind
+        _behind = filaments_behind(len(scaled_coords), _free_i)
+        paths = stamen_paths(scaled_coords, self.scale_factor, _free_i, _behind)
+        _free_items = ()
         
         # Anther dimensions
         anther_width = int(32 * self.scale_factor)
@@ -363,18 +371,14 @@ class PollinationDialog(tk.Toplevel):
         # Create 10 anthers (visual only)
         for i, (x, y) in enumerate(scaled_coords):
             is_additional = i >= 5
-            center_x, center_y = bases[i]
-            
-            # The middle of the filament: bent like a banana (filament_ctrl)
-            
-            ctrl_x, ctrl_y = filament_ctrl(center_x, center_y, x, y,
-            
-                                           FILAMENT_BEND * (0.8 if is_additional else 1.0))
+            pts = paths[i]
+            ctrl_x, ctrl_y = pts[-2]
             
             # The filament (as in the other flower windows)
-            from emasculation_dialog import filament_lines
-            filament_lines(self.canvas, center_x, center_y, ctrl_x, ctrl_y, x, y,
-                           self.scale_factor, thin=is_additional, tags="anther_visual")
+            _fi = filament_path(self.canvas, pts, self.scale_factor,
+                                thin=is_additional and i != _free_i, tags="anther_visual")
+            if i not in _behind and i != _free_i:      # (the free one: under the calyx)
+                _free_items = tuple(_free_items) + tuple(_fi)  # (in front of the ovary)
             
             # The anther (as in the other flower windows)
             import math as _m
@@ -393,6 +397,15 @@ class PollinationDialog(tk.Toplevel):
                 self._pistil_photo = ImageTk.PhotoImage(ov)
                 self.canvas.create_image(self.canvas_width // 2, self.canvas_height // 2,
                                          image=self._pistil_photo, tags="anther_visual")
+                for _it in _free_items:
+                    self.canvas.tag_raise(_it)      # (on top of the ovary)
+                from emasculation_dialog import calyx_overlay
+                cx_ = calyx_overlay(self.flower_image_path,
+                                    (self.canvas_width, self.canvas_height), self.scale_factor)
+                if cx_ is not None:
+                    self._calyx_photo = ImageTk.PhotoImage(cx_)
+                    self.canvas.create_image(self.canvas_width // 2, self.canvas_height // 2,
+                                             image=self._calyx_photo, tags="anther_visual")
                 for a in self._anthers:
                     self.canvas.tag_raise(a["body"])
                     self.canvas.tag_raise(a["dot"])

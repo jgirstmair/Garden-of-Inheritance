@@ -538,8 +538,17 @@ LECTURE_2_DIALOGUE = [
       "wait_for_condition": "traits_section_open"}),
     ("Cyril", "Didn’t you say at supper last night that you’ve narrowed your interest to just seven traits?",
      {"highlight_words": ["seven traits"], "auto_advance_ms": 5000}),
-    ("Cyril", "Anyway, we can talk about that later!",
-     {"auto_advance_ms": 4000}),
+    ("Mendel", "I did, Cyril. Those are the ones I want to study.",
+     {"portrait": "mendel", "pause": True}),
+    # (moved here from the Genotype viewer of part 5: the traits are first
+    # seen in the inspection window)
+    ("Cyril", "On the left is the planted seed: its shape and color.",
+     {"highlight_words": ["planted seed", "shape and color"]}),
+    ("Mendel", "So seed shape and color are known first, already at harvest. This could prove quite useful to me.",
+     {"portrait": "mendel", "highlight_words": ["known first"], "pause": True}),
+    ("Cyril", "I think so, too. The other traits only emerge as the plant matures."),
+    ("Cyril", "A question mark means the plant has not shown you that trait yet.",
+     {"highlight_words": ["question mark"], "pause": True}),
     # Waits until the inspection window has been closed (goes straight on
     # if it already is).
     ("Cyril", "You may close the inspection window now.",
@@ -1234,6 +1243,12 @@ _HIGHLIGHT_TARGETS = {
     "gv_reopen": lambda app: (None if _live_widget(getattr(app, "_genotype_viewer_win", None))
                               is not None
                               else _live_widget(getattr(app, "_inspector_genotype_btn", None))),
+    # the dots standing for the hidden alleles in the Genotype viewer (the
+    # »This plant« column: one per trait)
+    "gv_allele_dots": lambda app: _gv_allele_dots(app),
+    # the »All (n)« buttons of the Choose Seeds window
+    "seed_all_btns": lambda app: [w for w in (getattr(app, "_seed_all_btns", None) or [])
+                                  if _live_widget(w) is not None] or None,
     "tie_list": lambda app: _live_widget(getattr(_tie(app), "listbox", None)),
     "tie_tree": lambda app: _live_widget(getattr(_tie(app), "canvas", None)),
     "tie_trait_buttons": lambda app: _live_widget(getattr(_tie(app), "_trait_bar", None)),
@@ -1806,6 +1821,7 @@ def _live_widget(w):
 _ARROW_SIDES = {"plant_button": "right", "water_all_button": "right",
                 "monastery_button": "right",
                 "inspect_button": "right",
+                "laws_button": "right",
                 # beside the »Wildlife« tab (pointing left at it)
                 "inspector_wildlife_toggle": "right"}
 
@@ -2521,7 +2537,17 @@ def open_question(app, key):
     win.configure(bg=BG)
     win.resizable(False, False)
     try:
-        win.transient(app.root)
+        # owned by the TIE's window when it is open (Cyril asks about what
+        # it shows): clicking the question then keeps the TIE in front,
+        # instead of bringing the main window up over it
+        _owner = app.root
+        try:
+            _t = _tie(app)
+            if _t is not None:
+                _owner = _t.winfo_toplevel()
+        except Exception:
+            _owner = app.root
+        win.transient(_owner)
         win.attributes("-topmost", True)
     except Exception:
         pass
@@ -2704,8 +2730,34 @@ def open_question(app, key):
                 w_.configure(cursor="hand2")
             except Exception:
                 pass
-    tk.Label(outer, text="Click your answer.", font=("Segoe UI", 11, "italic"), bg=BG,
-             fg=MUTED).pack(anchor="e", pady=(8, 0))
+    # »Come back in: 1 / 2 / 5 min«: the window goes, and comes back by
+    # itself then (the line waits for the answer meanwhile)
+    foot = tk.Frame(outer, bg=BG)
+    foot.pack(fill="x", pady=(10, 0))
+    tk.Label(foot, text="Click your answer.", font=("Segoe UI", 11, "italic"), bg=BG,
+             fg=MUTED).pack(side="right")
+
+    def later(minutes):
+        _close_question(app)
+
+        def _back():
+            try:
+                if (getattr(app, "_tutorial_active", False) and _tut_answer(app, key) is None
+                        and getattr(app, "_tut_question_win", None) is None):
+                    open_question(app, key)
+            except Exception:
+                pass
+        try:
+            app.root.after(int(minutes * 60000), _back)
+        except Exception:
+            pass
+    tk.Label(foot, text="Come back in:", font=("Segoe UI", 11), bg=BG,
+             fg=MUTED).pack(side="left", padx=(0, 6))
+    for m in (1, 2, 5):
+        b = tk.Label(foot, text=f"{m} min", font=("Segoe UI", 11, "bold"), bg="#e0dccf",
+                     fg="#333333", padx=10, pady=4, cursor="hand2")
+        b.pack(side="left", padx=(0, 6))
+        _click(app, b, lambda mm=m: later(mm))
     try:
         win.update_idletasks()
         x = app.root.winfo_rootx() + (app.root.winfo_width() - win.winfo_reqwidth()) // 2
@@ -5112,6 +5164,49 @@ class _ItemTarget:
         return int(b[3] - b[1])
 
 
+def _rerender_seed_picker(app):
+    """The Choose Seeds window, if open, built anew (its buttons follow
+    the tutorial's flags, e.g. _tut_all_only)."""
+    try:
+        pk = _live_widget(getattr(app, "_seed_picker_win", None))
+        if pk is not None and callable(getattr(pk, "_rerender", None)):
+            pk._rerender()
+    except Exception:
+        pass
+
+
+def _gv_allele_dots(app):
+    """The allele cells (still »•••«) of the plant shown in the Genotype
+    viewer: the left one of each row."""
+    win = _live_widget(getattr(app, "_genotype_viewer_win", None))
+    if win is None:
+        return None
+    found = []
+    todo = [win]
+    while todo:
+        w = todo.pop()
+        try:
+            todo.extend(w.winfo_children())
+        except Exception:
+            pass
+        if hasattr(w, "_real"):
+            try:
+                if w.winfo_viewable():
+                    found.append(w)
+            except Exception:
+                pass
+    rows = {}
+    for w in found:
+        try:
+            y, x = w.winfo_rooty(), w.winfo_rootx()
+        except Exception:
+            continue
+        key = round(y / 6.0)
+        if key not in rows or x < rows[key][0]:
+            rows[key] = (x, w)
+    return [w for _x, w in rows.values()] or None
+
+
 def _harvest_section_open(app):
     """Whether the plant window shows its Harvest section (with the pods)."""
     try:
@@ -6130,6 +6225,22 @@ class _StatusBarDialogue:
         self._no_skip = bool(extra.get("no_skip", False))
         # the brush window waits while Cyril explains (see "brush_hold")
         self.app._tut_brush_hold = bool(extra.get("brush_hold"))
+        # The TIE / Genotype window (the plant window) stays the top window
+        # while Cyril talks about it: put back »always on top« at every line
+        # in case something took it away (it then fell behind the garden
+        # as soon as the main window was clicked). Not while a dialog holds
+        # the input (it has the others step aside on purpose).
+        try:
+            _pw_open = _tie(self.app) or _live_widget(getattr(self.app, "_genotype_viewer_win", None))
+            if _pw_open is not None and not self.app.root.grab_current():
+                _pw_open.attributes("-topmost", True)
+        except Exception:
+            pass
+        # »As many as you can!«: in the Choose Seeds window only »All«
+        _all_only = bool(extra.get("sow_all_only"))
+        if _all_only != bool(getattr(self.app, "_tut_all_only", False)):
+            self.app._tut_all_only = _all_only
+            _rerender_seed_picker(self.app)
         if extra.get("close_inspector"):
             # the line wants the garden in view (e.g. a weevil to catch)
             _close_plant_window(self.app)
@@ -6419,7 +6530,7 @@ class _StatusBarDialogue:
                     return True
             self._poll_late_highlight("inspect_button", idx, when=_both_closed)
         if _glow:
-            self._poll_glow_harvest(idx, _glow)
+            self._poll_glow_harvest(idx, _glow, extra.get("glow_color"))
         # Everything this line points at lives in the inspection window:
         # if the player closed it, the arrow shows on »Inspect« first, so
         # nobody is left stuck (e.g. »Make note« with the window shut).
@@ -6646,7 +6757,9 @@ class _StatusBarDialogue:
         except Exception:
             pass
 
-    def _poll_glow_harvest(self, idx, targets=None):
+    _GLOW_COLORS = {"mendel": ("#1f4f99", "#93B2E6")}
+
+    def _poll_glow_harvest(self, idx, targets=None, color=None):
         """A pulsing crimson outline on the ripe pods and the Harvest All
         button (or other named widgets) in the inspection window, while
         this line shows."""
@@ -6657,7 +6770,7 @@ class _StatusBarDialogue:
         # would make the widget bigger and the inspection window grow and
         # shift while the outline pulses.
         state = {"step": 0, "rings": {}}
-        colors = ("#B0102C", "#EE8A9C")
+        colors = self._GLOW_COLORS.get(color) or ("#B0102C", "#EE8A9C")
         steps = 12
 
         def _clear():
@@ -6956,6 +7069,7 @@ class _StatusBarDialogue:
             self.app._tut_sow_need = None
             self.app._tut_one_pod_k = None
             self.app._tut_brush_hold = False
+            self.app._tut_all_only = False
             for btn_attr in ("next_btn", "back_btn"):
                 try:
                     getattr(self, btn_attr).destroy()
@@ -7450,6 +7564,7 @@ def _teardown_active_dialogue(app):
     app._tut_sow_need = None
     app._tut_one_pod_k = None
     app._tut_brush_hold = False
+    app._tut_all_only = False
     try:
         dlg._stop_next_pulse()
         dlg._stop_mood()
@@ -9643,9 +9758,11 @@ LECTURE_P5_VISIT_2_DIALOGUE = [
      {"highlight_words": ["Seed color"], "glow_targets": ["tie_seed_color_btn"],
       "pause": True, "no_skip": True, "wait_for_condition": "tie_seed_color"}),
     # The player opens »Pod Seeds« himself (the first time it is shown).
-    ("Cyril", "Now click »Pod Seeds«: there you can see each pod and its seeds.",
+    ("Cyril", "Now click »Pod Seeds«: it shows the pods of this plant’s mother, each with its seeds.",
      {"highlight_words": ["Pod Seeds"], "glow_targets": ["tie_pods_btn"],
       "pause": True, "no_skip": True, "wait_for_condition": "tie_tab_pods"}),
+    ("Cyril", "Your plant grew from a seed of one of these pods; the other seeds are its siblings.",
+     {"highlight_words": ["siblings"], "pause": True}),
     ("Cyril", "On the right, the seeds of all the pods are added up.",
      {"glow_targets": ["tie_total_ratio"], "pause": True}),
     ("Mendel", "So I no longer need to count every pea by hand!",
@@ -9653,8 +9770,8 @@ LECTURE_P5_VISIT_2_DIALOGUE = [
     ("Cyril", "Correct! Now you can spend more time studying the results.",
      {"mood": 2, "pause": True}),
     # — the Genotype Explorer (after the TIE) —
-    ("Cyril", "There is one more page, Gregor. Close the window for now.",
-     {"highlight_words": ["one more page"], "glow_targets": ["plant_window_close"],
+    ("Cyril", "There is one more thing, Gregor. Close the window for now.",
+     {"highlight_words": ["one more thing"], "glow_targets": ["plant_window_close"],
       "pause": True, "no_skip": True,
       "wait_for_condition": "tie_closed"}),
     # Waits until a crossed plant is shown in the inspection window.
@@ -9673,18 +9790,12 @@ LECTURE_P5_VISIT_2_DIALOGUE = [
      {"mood": 2, "highlight_words": ["the seven you spoke of at supper"], "pause": True}),
     ("Mendel", "Seven traits, each in two clear forms. Those are the ones I want to study.",
      {"portrait": "mendel", "highlight_words": ["two clear forms"], "pause": True}),
-    ("Cyril", "At the top are seed shape and color.",
-     {"highlight_words": ["seed shape and color"]}),
-    ("Mendel", "Those traits are always revealed first at harvest. This could prove quite useful to me.",
-     {"portrait": "mendel", "highlight_words": ["first at harvest"], "pause": True}),
-    ("Cyril", "I think so, too. The other traits only emerge as the plant matures."),
-    ("Cyril", "A question mark means the plant has not shown you that trait yet.",
-     {"highlight_words": ["question mark"], "pause": True}),
-    ("Mendel", "And these dots, under »Alleles«?",
-     {"portrait": "mendel", "highlight_words": ["Alleles"], "pause": True}),
-    ("Cyril", "They stand for what no eye can see: the hidden elements inside the plant.",
+    ("Mendel", "What do these dots mean?",
+     {"portrait": "mendel", "highlight_words": ["these dots"], "glow_targets": ["gv_allele_dots"],
+      "glow_color": "mendel", "pause": True}),
+    ("Cyril", "Here, we shall write what no eye can see: the hidden elements within the plant.",
      {"highlight_words": ["hidden elements"]}),
-    ("Mendel", "One from the mother, one from the father, perhaps?",
+    ("Mendel", "Hidden elements, you say… One from the mother and one from the father, perhaps?",
      {"portrait": "mendel", "highlight_words": ["one from the father"], "pause": True}),
     ("Cyril", "That, Gregor, is for you to discover.",
      {"mood": 2, "highlight_words": ["for you to discover"]}),
@@ -9704,8 +9815,10 @@ LECTURE_P5_VISIT_2_DIALOGUE = [
     # Waits until eight of them are sown (or the bag holds no more of them).
     ("Mendel", "How many?",
      {"portrait": "mendel"}),
-    ("Cyril", "As many as you can! The more plants, the clearer the picture.",
-     {"highlight_words": ["As many as you can"], "highlight_target": "plant_button",
+    # Only »All« in the Choose Seeds window (Plant (n) greyed), and it glows.
+    ("Cyril", "As many as you can! The more plants, the clearer the picture. Press »All«.",
+     {"highlight_words": ["As many as you can", "All"], "highlight_target": "plant_button",
+      "glow_targets": ["seed_all_btns"], "sow_all_only": True,
       "unlock_buttons": ["plant_seeds_btn"], "sow_gen_only": "F2", "pause": True, "no_skip": True,
       "wait_for_condition": "f2_sown", "release_sun": True}),
     ("Cyril", "Before I go, Gregor: what do you think these grandchildren will look like?",
@@ -9723,8 +9836,9 @@ LECTURE_P5_SPRING_2_DIALOGUE = [
     ("Cyril", "Now sow the seeds of your young plants.",
      {"highlight_words": ["seeds of your young plants"], "pause": True}),
     # Waits until eight of them are sown (or the bag holds no more of them).
-    ("Cyril", "As many as you can! The more plants, the clearer the picture.",
-     {"highlight_words": ["As many as you can"], "highlight_target": "plant_button",
+    ("Cyril", "As many as you can! The more plants, the clearer the picture. Press »All«.",
+     {"highlight_words": ["As many as you can", "All"], "highlight_target": "plant_button",
+      "glow_targets": ["seed_all_btns"], "sow_all_only": True,
       "unlock_buttons": ["plant_seeds_btn"], "pause": True, "no_skip": True,
       "wait_for_condition": "f2_sown"}),
     ("Cyril", "I shall come back when they flower.",
@@ -9820,7 +9934,7 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
      {"highlight_words": ["white-flowering grandchild"], "tie_focus": "f2_white",
       "skip_if": "tie_open_f2_white",
       "pause": True, "no_skip": True, "wait_for_condition": "tie_open_f2_white"}),
-    ("Cyril", "Here, in my practice garden, it does no harm. Tick »Show alleles«: the "
+    ("Cyril", "But here, in my practice garden, it does no harm. Tick »Show alleles«: the "
      "letters appear on every plant in the family tree.",
      {"highlight_words": ["Show alleles"], "glow_targets": ["tie_reveal_button"],
       "pause": True, "no_skip": True, "wait_for_condition": "tie_show_alleles"}),
@@ -9828,22 +9942,39 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
      {"highlight_words": ["dominant"], "pause": True}),
     ("Mendel", "A over a... So the purple children carried the white all along!",
      {"portrait": "mendel", "highlight_words": ["carried the white all along"], "pause": True}),
-    ("Cyril", "Remember it well. In your own garden you will have to find it out by pure "
-     "observation and counting.",
-     {"mood": 2, "highlight_words": ["observation and counting"], "pause": True}),
+    ("Cyril", "Remember it well. In your own garden, you must discover it for yourself "
+     "through careful observation and the study of numbers.",
+     {"mood": 2, "highlight_words": ["careful observation", "the study of numbers"],
+      "pause": True}),
     ("Cyril", "And when you start from scratch, nobody tells you which of your plants breed "
      "true. You will have to find that out yourself.",
      {"highlight_words": ["breed true"], "pause": True}),
+    ("Mendel", "Breed true? You mean that the next generation shows the same trait, and the "
+     "next, and the next? The trait remains constant?",
+     {"highlight_words": ["remains constant"], "pause": True}),
+    ("Cyril", "That is exactly right, my friend.",
+     {"mood": 2, "pause": True}),
     ("Cyril", "That is all I can teach you. The rest, the peas will tell you themselves.",
      {"mood": 2, "pause": True}),
-    ("Cyril", "But I shall not leave you without work.",
-     {"mood": 2}),
+    ("Cyril", "But I shall not leave you without further guidance, should you wish for it.",
+     {"mood": 2, "pause": True}),
+    ("Cyril", "I have prepared a series of tasks for you, each a little more challenging "
+     "than the last.",
+     {"highlight_words": ["series of tasks"], "pause": True}),
+    ("Cyril", "They will help you discover, step by step, the laws that govern the "
+     "inheritance of the seven traits you have chosen for your peas.",
+     {"highlight_words": ["step by step", "the laws"], "pause": True}),
+    ("Cyril", "I admire your dedication, Gregor. You have set yourself no easy task.",
+     {"mood": 2, "pause": True}),
+    ("Mendel", "Then your tasks are most welcome, Cyril. Where shall I find them?",
+     {"pause": True}),
     ("Cyril", "My tasks for you wait in the greenhouse, on the Monastery map.",
      {"highlight_words": ["greenhouse", "Monastery map"], "highlight_target": "monastery_button",
+      "arrow_only": True, "glow_targets": ["monastery_button"],
       "pause": True}),
-    ("Cyril", "And when your counts prove a rule, claim it with »Unlock« next to the "
-     "Mendelian laws, below the garden.",
-     {"highlight_words": ["Unlock"], "highlight_target": "laws_button", "pause": True}),
+    ("Cyril", "And when you are ready, Gregor, claim your discoveries. For each law you "
+     "uncover, click »Unlock« below the garden.",
+     {"highlight_words": ["claim your discoveries", "Unlock"], "highlight_target": "laws_button", "pause": True}),
     ("Cyril", "I have faith in you, Gregor. Good luck.",
      {"mood": 2, "auto_advance_ms": 5000}),
 ]

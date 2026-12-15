@@ -332,9 +332,9 @@ class _LoadingCover:
     """A "Loading…" screen over the main window while the game is built
     and fitted to the screen, so the player doesn't see the window being
     put together (the plain garden, Mendel's start-up picture). Shows the
-    monastery garden: all four seasons in one still picture
-    (icons/MonasteryGarden_seasons.png), else icons/MonasteryGarden_<season>.png
-    fading to the next season every few seconds while the event loop runs (during the
+    monastery garden: icons/MonasteryGarden_<season>.png, all spring, then
+    all summer, autumn and winter, fading to the next season every few
+    seconds while the event loop runs (during the
     start-up question, between building steps). A borderless window
     exactly over the main one; closed once the game is ready (see main)."""
 
@@ -343,7 +343,7 @@ class _LoadingCover:
     # winter at the right): shown still, without fading. Only Mendel's
     # portrait in the start-up question still goes round the seasons.
     # Without the file: the four pictures, fading one into the next.
-    MERGED = "MonasteryGarden_seasons.png"
+    MERGED = None           # (e.g. "MonasteryGarden_seasons.png" for the still picture)
     SHOW_MS = 5000          # one season
     FADE_STEPS = 12         # cross-fade frames ...
     FADE_MS = 40            # ... this far apart
@@ -417,8 +417,8 @@ class _LoadingCover:
             pic_h = max(120, min(int(h - 300), int(w * 0.62 / 1.5)))
             self._still = False
             try:
-                mpath = os.path.join(ICONS_DIR, self.MERGED)
-                if os.path.isfile(mpath):
+                mpath = os.path.join(ICONS_DIR, self.MERGED) if self.MERGED else ""
+                if mpath and os.path.isfile(mpath):
                     im = Image.open(mpath).convert("RGB")
                     pw = max(1, int(round(im.width * pic_h / float(im.height))))
                     self._pils.append(im.resize((pw, pic_h), Image.LANCZOS))
@@ -15453,8 +15453,10 @@ class GardenApp(InspectorMixin):
                         aslot.pack_propagate(False)
                         al = tk.Label(aslot, text=(real if letters() else "\u2022\u2022\u2022"),
                                       font=afont, bg=CARD,
-                                      fg=(INK if name == "This plant" else "#4A3A28"), anchor="w")
-                        al.pack(fill="both", expand=True)
+                                      fg=(INK if name == "This plant" else "#4A3A28"), anchor="w",
+                                      padx=_uf(3))
+                        # (as wide as its text: the tutorial's outline fits it)
+                        al.pack(side="left", fill="y")
                         al._real = real
                     cells.append(cell)
                 # the "?" that opens this trait's page
@@ -20006,6 +20008,7 @@ class GardenApp(InspectorMixin):
         picker._seed_page = 0
         picker._img_refs = []
         picker._plant_btns = []
+        picker._all_btns = []
         self._seed_picker_win = picker            # (the tutorial watches it)
 
         def _close_picker():
@@ -20584,12 +20587,20 @@ class GardenApp(InspectorMixin):
             # Bottom: Plant (n) and All
             ctrl = tk.Frame(inner, bg=CARD)
             ctrl.pack(side="bottom", pady=(6, 0))
+            # (the tutorial's »As many as you can!«: only »All« this time)
+            _all_only = bool(getattr(self, "_tut_all_only", False)
+                             and getattr(self, "_tutorial_active", False))
             b_plant = _make_flat_button_raw(
                 ctrl, f"Plant ({min(_sow_n(), max(1, count))})",
                 lambda k=kind, mf=match_fn: _start_planting(k, mf, _n()),
                 font=("Segoe UI", 11, "bold"),
-                state=("normal" if count > 0 else "disabled"))
+                state=("normal" if count > 0 and not _all_only else "disabled"))
             b_plant.pack(side="left", padx=(0, 8))
+            if _all_only:
+                try:
+                    _attach_tooltip(b_plant, "Abbot Cyril wants them all this time: press »All«.")
+                except Exception:
+                    pass
             if count > 0:
                 picker._plant_btns.append(b_plant)      # (the tutorial makes them glow)
             picker._plant_n_btns.append((b_plant, max(1, count)))
@@ -20601,6 +20612,8 @@ class GardenApp(InspectorMixin):
                 font=("Segoe UI", 11, "bold"),
                 state=("normal" if count > 0 and not _no_all else "disabled"))
             b_all.pack(side="left")
+            if count > 0 and not _no_all:
+                picker._all_btns.append(b_all)          # (the tutorial makes them glow)
             if _no_all:
                 try:
                     _attach_tooltip(b_all, "Abbot Cyril wants you to sow these one by one first.")
@@ -20621,6 +20634,8 @@ class GardenApp(InspectorMixin):
                     pass
             picker._img_refs = []
             picker._plant_btns = []
+            picker._all_btns = []
+            self._seed_all_btns = picker._all_btns
             picker._plant_n_btns = []
 
             try:
@@ -20728,6 +20743,7 @@ class GardenApp(InspectorMixin):
             picker._seed_page += 1
             _render()
 
+        picker._rerender = _render              # (the tutorial: »All« only, see _tut_all_only)
         _render()
         try:
             self._center_on_screen(picker)
@@ -23258,7 +23274,7 @@ class GardenApp(InspectorMixin):
             )
 
             def _on_enter(event=None):
-                legend_var.set("Mendel's Garden")
+                legend_var.set("Mendel's Garden (Free Play)")
                 canvas.itemconfig(poly_id, outline="crimson", width=4)
                 canvas.config(cursor="hand2")
 
@@ -24222,6 +24238,102 @@ class GardenApp(InspectorMixin):
         except Exception as e:
             logging.error(f"Failed to exit tutorial: {e}", exc_info=True)
             self._toast("Could not return to the garden.", level="warn")
+            return
+        # Mendel's Garden is always Free Play: from a mission garden, that
+        # garden is kept as a save of its own and the player's own garden
+        # comes back (or a new one begins, if there is none yet).
+        try:
+            if getattr(self, "_active_mission", None) and not getattr(self, "_tutorial_active", False):
+                self._leave_mission_for_free_play()
+        except Exception:
+            logging.error("Going to Free Play failed", exc_info=True)
+
+    def _latest_free_play_save(self, exclude=()):
+        """The newest saved garden without a mission (not the tutorial's
+        own saves, not kept mission gardens), or None."""
+        data_dir = os.path.join(_PG_BASE_DIR, "data")
+        try:
+            files = [os.path.join(data_dir, fn) for fn in os.listdir(data_dir)
+                     if fn.startswith("garden_") and fn.endswith(".json")
+                     and "auto-save" not in fn and not fn.startswith("garden_Mission_")]
+        except Exception:
+            return None
+        ex = {os.path.abspath(p) for p in exclude if p}
+        files = [p for p in files if os.path.abspath(p) not in ex]
+        files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for fp in files:
+            try:
+                with open(fp, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            if str(data.get("realm") or "garden") == "tutorial":
+                continue
+            if (data.get("law_flags") or {}).get("active_mission"):
+                continue
+            return fp, (data.get("garden_name") or os.path.basename(fp))
+        return None
+
+    def _leave_mission_for_free_play(self):
+        import datetime
+        try:
+            import missions as _ms
+            m = _ms.active_mission(self) or {}
+        except Exception:
+            _ms, m = None, {}
+        short = str(m.get("short") or m.get("title") or "Mission")
+        kept = None
+        try:
+            try:
+                self._eager_seed_and_backfill()
+            except Exception:
+                pass
+            data = self._serialize_garden_state()
+            data["garden_name"] = f"Mission: {short}"
+            data["realm"] = "garden"
+            data_dir = os.path.join(_PG_BASE_DIR, "data")
+            os.makedirs(data_dir, exist_ok=True)
+            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe = re.sub(r"[^A-Za-z0-9]+", "_", short).strip("_") or "Mission"
+            kept = os.path.join(data_dir, f"garden_Mission_{safe}_{stamp}.json")
+            with open(kept, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+        except Exception:
+            logging.error("Keeping the mission garden failed", exc_info=True)
+            kept = None
+        try:
+            if getattr(self, "birds", None) is not None:
+                self.birds.remove_all()          # (a crow mission's birds stay there)
+        except Exception:
+            pass
+        found = self._latest_free_play_save(exclude=(kept,))
+        note = (f" Your mission garden is kept as \u00bbMission: {short}\u00ab (Load garden)."
+                if kept else "")
+        if found:
+            fp, name = found
+            self._load_garden_from_file(fp, confirm=False)
+            self._active_mission = None
+            self._active_mission_params = None
+            self._toast(f"Free Play: back in your own garden ({name}).{note}", level="info")
+        else:
+            data = self._fresh_garden_copy()
+            if data is None:
+                self._silent_showerror("Free Play", "Could not start a new garden.")
+                return
+            self._deserialize_garden_state(data)
+            self._active_mission = None
+            self._active_mission_params = None
+            self._toast(f"Free Play: a new garden of your own begins.{note}", level="info")
+        try:
+            if _ms is not None:
+                _ms.reset_progress_messages(self)
+        except Exception:
+            pass
+        try:
+            self._refresh_mission_indicator()
+        except Exception:
+            pass
+        self._remember_realm("garden")
 
     def _open_load_garden_dialog(self, confirm=True):
         """Standalone Load Garden popup.

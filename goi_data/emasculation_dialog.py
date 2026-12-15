@@ -112,6 +112,131 @@ def filament_bases(anthers_xy, scale):
     return out
 
 
+# The stamens start where the ovary does (at its base, by the calyx) and
+# run along its lower half before they fan out to their anthers. The one
+# free stamen of the pea flower (the other nine filaments are joined)
+# starts there on top of the ovary and arches up to an anther of its own,
+# higher up and a little apart. (Picture pixels; the ovary's axis runs from
+# OVARY_A at its base to OVARY_B at its end.)
+OVARY_A, OVARY_B = (282, 394), (425, 350)
+FIL_START_S, FIL_ALONG_S = -12, 92        # along the axis: start (under the calyx), end of the run
+CALYX_S = 2                               # the calyx ends here along the axis
+FIL_D_TOP, FIL_D_BOT = 3, 15              # across: the lower half of the ovary
+FREE_BASE_SD = (-10, -17)                 # the free one: under the calyx, at the base
+FREE_ANTHER = (398, 312)
+FREE_LIFT = 0.16
+FIL_BEHIND = 3                            # of the nine, this many run behind the pistil
+
+
+def filaments_behind(n, free_i):
+    """Which filaments run behind the ovary and style (a few, differing
+    from flower to flower); the rest lie in front, in sight."""
+    import random
+    pool = [i for i in range(n) if i != free_i]
+    return set(random.sample(pool, min(FIL_BEHIND, len(pool))))
+
+
+def _ovary_pt(s, d, scale):
+    (ax, ay), (bx, by) = OVARY_A, OVARY_B
+    L = math.hypot(bx - ax, by - ay) or 1.0
+    ux, uy = (bx - ax) / L, (by - ay) / L
+    return ((ax + ux * s - uy * d) * scale, (ay + uy * s + ux * d) * scale)
+
+
+_CALYX_CACHE = {}
+
+
+def calyx_overlay(path, size, scale):
+    """Only the calyx (the green round the base of the ovary) of the
+    pistil picture: laid over the filaments, so they start under it."""
+    key = (path, tuple(size), round(scale, 4))
+    if key in _CALYX_CACHE:
+        return _CALYX_CACHE[key]
+    pil = None
+    try:
+        import numpy as _np
+        ov = pistil_overlay(path, size)
+        if ov is not None:
+            a = _np.asarray(ov).copy()
+            H, W = a.shape[:2]
+            (ax, ay), (bx, by) = OVARY_A, OVARY_B
+            L = math.hypot(bx - ax, by - ay) or 1.0
+            ux, uy = (bx - ax) / L, (by - ay) / L
+            yy, xx = _np.mgrid[0:H, 0:W]
+            s_ = (xx / scale - ax) * ux + (yy / scale - ay) * uy
+            a[..., 3] = _np.where(s_ < CALYX_S, a[..., 3], 0)
+            pil = Image.fromarray(a.astype("uint8"), "RGBA")
+    except Exception:
+        pil = None
+    _CALYX_CACHE[key] = pil
+    return pil
+
+
+def free_filament(anthers_xy):
+    """Which anther sits on the free filament (the highest one)."""
+    if not anthers_xy:
+        return None
+    return min(range(len(anthers_xy)), key=lambda i: anthers_xy[i][1])
+
+
+def free_filament_ctrl(x0, y0, x1, y1, lift=FREE_LIFT):
+    """The middle point of the free filament: lifted, so it arches over."""
+    dx, dy = x1 - x0, y1 - y0
+    L = math.hypot(dx, dy) or 1.0
+    return x0 + dx * 0.5, y0 + dy * 0.5 - L * lift
+
+
+def stamen_paths(anthers_xy, scale, free_i=None, behind=()):
+    """Each filament's course (canvas points for a smoothed line): from the
+    base of the ovary along its lower half, then bent like a banana to its
+    anther; the free one from the top of the base, arching up."""
+    import random
+    n = len(anthers_xy)
+    order = sorted((i for i in range(n) if i != free_i), key=lambda i: -anthers_xy[i][1])
+    k = max(1, len(order) - 1)
+    paths = [None] * n
+    for rank, i in enumerate(order):
+        t = rank / float(k)                        # (lowest anther: lowest run)
+        d = FIL_D_BOT + (FIL_D_TOP - FIL_D_BOT) * t
+        # (the few behind the pistil start on its far side, out of sight)
+        p0 = _ovary_pt((6 if i in behind else FIL_START_S) + 4 * t, d * 0.6, scale)
+        # (each flower a little different: where it leaves the ovary and,
+        # most of all, how its free half bends)
+        p1 = _ovary_pt(FIL_ALONG_S - 30 * (1 - t) + random.uniform(-6, 6),
+                       d + random.uniform(-1.5, 1.5), scale)
+        x2, y2 = anthers_xy[i]
+        cx, cy = filament_ctrl(p1[0], p1[1], x2, y2, FILAMENT_BEND * random.uniform(0.7, 1.3))
+        paths[i] = [p0, p1, (cx, cy), (x2, y2)]
+    if free_i is not None:
+        x2, y2 = anthers_xy[free_i]
+        p0 = _ovary_pt(FREE_BASE_SD[0], FREE_BASE_SD[1], scale)
+        cx, cy = free_filament_ctrl(p0[0], p0[1], x2, y2, FREE_LIFT * random.uniform(0.8, 1.2))
+        paths[free_i] = [p0, (cx, cy), (x2, y2)]
+    return paths
+
+
+def filament_spots(pts):
+    """Points on the free-standing part of a filament (for the label line)."""
+    (x1, y1), (cx, cy), (x2, y2) = pts[-3], pts[-2], pts[-1]
+    out = []
+    for t in (0.45, 0.6, 0.75):
+        u = 1 - t
+        out.append((u * u * x1 + 2 * u * t * cx + t * t * x2,
+                    u * u * y1 + 2 * u * t * cy + t * t * y2))
+    return out
+
+
+def filament_path(canvas, pts, scale, thin=False, tags=()):
+    """A filament along `pts` (smoothed): pale cream with a thin darker edge."""
+    flat = [v for p in pts for v in p]
+    w = (3.6 if thin else 4.6) * scale
+    edge = canvas.create_line(*flat, fill=FILAMENT_EDGE, width=max(3, int(round(w + 2))),
+                              smooth=True, splinesteps=20, capstyle="round", tags=tags)
+    core = canvas.create_line(*flat, fill=FILAMENT_FILL, width=max(1, int(round(w))),
+                              smooth=True, splinesteps=20, capstyle="round", tags=tags)
+    return edge, core
+
+
 def filament_ctrl(x0, y0, x1, y1, bend=FILAMENT_BEND):
     """The middle point of a filament from its base (x0, y0) to its anther:
     pushed off the straight line to the lower side, so the filament bends
@@ -810,7 +935,15 @@ class EmasculationDialog(tk.Toplevel):
         
         # Where each filament starts: spread along the underside of the
         # ovary, behind the pistil (see filament_bases, pistil_overlay)
-        bases = filament_bases(scaled_coords, self.scale_factor)
+        # the free stamen's anther: higher up, a little apart
+        self._free_stamen = free_filament(scaled_coords)
+        if self._free_stamen is not None:
+            import random as _r
+            scaled_coords[self._free_stamen] = (
+                (FREE_ANTHER[0] + _r.uniform(-3, 3)) * self.scale_factor,
+                (FREE_ANTHER[1] + _r.uniform(-3, 3)) * self.scale_factor)
+        self._behind = filaments_behind(len(scaled_coords), self._free_stamen)
+        paths = stamen_paths(scaled_coords, self.scale_factor, self._free_stamen, self._behind)
         
         # Anther dimensions
         anther_width = int(32 * self.scale_factor)
@@ -825,18 +958,14 @@ class EmasculationDialog(tk.Toplevel):
         # Create 10 anthers at precise locations
         for i, (x, y) in enumerate(scaled_coords):
             is_additional = i >= 5  # Anthers 5-9 are the additional ones
-            center_x, center_y = bases[i]
-            
-            # The middle of the filament: bent like a banana (filament_ctrl)
-            
-            ctrl_x, ctrl_y = filament_ctrl(center_x, center_y, x, y,
-            
-                                           FILAMENT_BEND * (0.8 if is_additional else 1.0))
+            pts = paths[i]
+            ctrl_x, ctrl_y = pts[-2]
             
             # The filament: a pale, slender stalk with a darker edge (as in
-            # a botanical drawing; it was a thick black line)
-            stalk_edge, stalk = filament_lines(self.canvas, center_x, center_y, ctrl_x, ctrl_y,
-                                               x, y, self.scale_factor, thin=is_additional)
+            # a botanical drawing; it was a thick black line), from the base
+            # of the ovary (see stamen_paths)
+            stalk_edge, stalk = filament_path(self.canvas, pts, self.scale_factor,
+                                              thin=is_additional and i != self._free_stamen)
             
             # The anther: an oblong head of two pollen sacs, lying along
             # the end of its filament (from the control point to the tip)
@@ -854,6 +983,7 @@ class EmasculationDialog(tk.Toplevel):
                 "body": anther,
                 "stalk": stalk,
                 "stalk_edge": stalk_edge,
+                "_fil_spots": filament_spots(pts),
                 "x": x,
                 "y": y,
                 "removed": False
@@ -876,6 +1006,21 @@ class EmasculationDialog(tk.Toplevel):
                 self._pistil_photo = ImageTk.PhotoImage(ov)
                 self._pistil_item = self.canvas.create_image(
                     self.canvas_width // 2, self.canvas_height // 2, image=self._pistil_photo)
+                # (most filaments lie in front of the ovary and style, from its
+                # base; a few run behind them)
+                _behind = getattr(self, "_behind", set())
+                for a in self.anthers:
+                    if (a["id"] not in _behind and a["id"] != self._free_stamen
+                            and not a["removed"]):     # (the free one: under the calyx)
+                        self.canvas.tag_raise(a["stalk_edge"])
+                        self.canvas.tag_raise(a["stalk"])
+                # the calyx over the starts of all filaments
+                cx_ = calyx_overlay(self.flower_image_path,
+                                    (self.canvas_width, self.canvas_height), self.scale_factor)
+                if cx_ is not None:
+                    self._calyx_photo = ImageTk.PhotoImage(cx_)
+                    self.canvas.create_image(self.canvas_width // 2, self.canvas_height // 2,
+                                             image=self._calyx_photo)
                 for a in self.anthers:
                     if not a["removed"]:
                         self.canvas.tag_raise(a["body"])
@@ -1034,6 +1179,8 @@ class EmasculationDialog(tk.Toplevel):
         name may point: the anther itself, or points along its stalk."""
         if name == "Anthers":
             return [(anther["x"], anther["y"])]
+        if anther.get("_fil_spots"):
+            return list(anther["_fil_spots"])
         try:
             xy = self.canvas.coords(anther["stalk"]) or anther.get("_stalk_xy") or []
             x0, y0, cx_, cy_, x2, y2 = xy[:6]

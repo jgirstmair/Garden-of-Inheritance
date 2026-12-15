@@ -845,6 +845,18 @@ class InspectorMixin:
 
         if insp is None:
             return
+        # Both tabs of the one plant window (Inspect, TIE, Genotype share a
+        # window): yielding the inspector's "always on top" would take it
+        # from that shared window, and the TIE then fell behind the garden
+        # as soon as the main window was clicked (e.g. Cyril's ▶). Nothing
+        # to yield then: the tab shows in the same, still-on-top window.
+        try:
+            h1 = getattr(insp, "_host", None) or insp.winfo_toplevel()
+            h2 = getattr(other_win, "_host", None) or other_win.winfo_toplevel()
+            if h1 is h2 or str(h1) == str(h2):
+                return
+        except Exception:
+            pass
 
         def _yield_and_raise():
             # Turning off the inspector's topmost doesn't, by itself,

@@ -4190,6 +4190,28 @@ class TraitInheritanceExplorer(_TIEBase):
                               fill=self.FG, tags=tags)       # dark: easy to read
                 x += w
 
+    ALLELE_ICON_ALPHA = 0.20      # how strongly the trait picture shows
+
+    def _faded_icon(self, photo):
+        """The trait picture made faint, to sit beneath allele letters."""
+        if photo is None:
+            return None
+        cache = self.__dict__.setdefault("_faded_icon_cache", {})
+        key = str(photo)
+        if key in cache:
+            return cache[key]
+        im = None
+        try:
+            from PIL import ImageTk as _T
+            pil = _T.getimage(photo).convert("RGBA")
+            a = pil.getchannel("A").point(lambda v: int(v * self.ALLELE_ICON_ALPHA))
+            pil.putalpha(a)
+            im = _T.PhotoImage(pil, master=self)
+        except Exception:
+            im = None
+        cache[key] = im
+        return im
+
     def _sib_alleles(self, c, csnap, key, w, h):
         """A pea or plant in the Pod Seeds: its allele letters instead of
         its picture, like the family tree (when »Show alleles« is on and
@@ -4199,14 +4221,27 @@ class TraitInheritanceExplorer(_TIEBase):
             pairs = []
             if self._alleles_on_tree():
                 pairs = self._alleles_for(csnap, key)
+            r = max(10, min(w, h) // 2 - 3)
             for it in c.find_withtag("icon") + c.find_withtag("fallback"):
                 c.itemconfig(it, state="hidden" if pairs else "normal")
             if not pairs:
                 return
-            r = max(10, min(w, h) // 2 - 3)
             cx, cy = w / 2.0, h / 2.0
             c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#f3ecdf",
                           outline="#8B4226", width=2, tags=("sib_allele",))
+            # the picture shows faintly through, as in the family tree
+            for it in c.find_withtag("icon"):
+                try:
+                    name = c.itemcget(it, "image")
+                    ph = next((p for p in getattr(self, "_img_refs", [])
+                               if str(p) == name), None)
+                    ghost = self._faded_icon(ph)
+                    if ghost is not None:
+                        x0, y0 = c.coords(it)[:2]
+                        c.create_image(x0, y0, image=ghost, anchor=c.itemcget(it, "anchor"),
+                                       tags=("sib_allele",))
+                except Exception:
+                    pass
             self._draw_allele_pairs(c, cx, cy, pairs, tags=("sib_allele",))
             try:
                 c.tag_raise("hl")
@@ -4234,13 +4269,22 @@ class TraitInheritanceExplorer(_TIEBase):
             icon = items.get("icon")
             if icon is not None:
                 try:
-                    c.itemconfig(icon, state="hidden" if pairs else "normal")
+                    c.itemconfig(icon, state="normal")
                 except Exception:
                     pass
             if not pairs:
                 continue
             try:
                 cx, cy = items["center"]
+                # the trait picture still shows faintly through a wash in the
+                # node's own colour, so the letters read well but stay tied
+                # to the trait
+                ghost = self._faded_icon(items.get("icon_img"))
+                if icon is not None:
+                    c.itemconfig(icon, state="hidden")
+                    if ghost is not None:
+                        c.create_image(cx, cy, image=ghost,
+                                       tags=("allele", f"node_{pid_str}", "node"))
                 self._draw_allele_pairs(c, cx, cy, pairs,
                                         tags=("allele", f"node_{pid_str}", "node"))
             except Exception:
@@ -4694,6 +4738,7 @@ class TraitInheritanceExplorer(_TIEBase):
                     for pid_str, items in _prev_state["nodes"].items():
                         snap = self._get_snap(pid_str)
                         outer_color, inner_color, outer_w = _node_colors(pid_str)
+                        items["inner_color"] = inner_color
                         try:
                             if items.get("aa"):
                                 _ring = self._aa_node_image(outer_color, inner_color, outer_w)
@@ -4886,6 +4931,7 @@ class TraitInheritanceExplorer(_TIEBase):
                             "outer": outer_item, "inner": inner_item,
                             "icon": icon_item, "icon_img": icon_img,
                             "aa": _ring is not None, "center": (x, y), "r1": r1,
+                            "r2": r2, "inner_color": inner_color,
                         }
 
                 try:
@@ -4936,6 +4982,74 @@ class TraitInheritanceExplorer(_TIEBase):
             c.create_polygon(pts, smooth=True, fill=self.SEL_BAND_FILL, outline="",
                              tags=("selband",))
             c.tag_lower("selband")
+        except Exception:
+            pass
+        self._paint_sel_halo(c, nodes, gold_id)
+
+    SEL_HALO_COLOR = "#E8A317"
+    _HALO_STEPS = 12
+
+    def _sel_halo_frames(self, r):
+        """Frames of a soft gold glow round a node of radius r, from faint
+        to full (made once per size)."""
+        cache = self.__dict__.setdefault("_sel_halo_cache", {})
+        if r in cache:
+            return cache[r]
+        frames = []
+        try:
+            from PIL import Image as _I, ImageDraw as _D, ImageFilter as _F, ImageTk as _T
+            pad = 16
+            size = 2 * (r + pad)
+            base = _I.new("L", (size, size), 0)
+            d = _D.Draw(base)
+            c0 = size / 2.0
+            d.ellipse((c0 - r - 7, c0 - r - 7, c0 + r + 7, c0 + r + 7), fill=255)
+            glow = base.filter(_F.GaussianBlur(5))
+            rgb = self._rgba(self.SEL_HALO_COLOR)[:3]
+            for k in range(self._HALO_STEPS):
+                f = 0.45 + 0.55 * k / (self._HALO_STEPS - 1)
+                im = _I.new("RGBA", (size, size), rgb + (0,))
+                im.putalpha(glow.point(lambda v, f=f: int(v * 0.85 * f)))
+                frames.append(_T.PhotoImage(im, master=self))
+        except Exception:
+            frames = []
+        cache[r] = frames
+        return frames
+
+    def _paint_sel_halo(self, c, nodes, gold_id):
+        """A soft gold glow behind the selected plant's node that slowly
+        brightens and fades, so the eye finds the plant being looked at."""
+        try:
+            c.delete("selhalo")
+            it = nodes.get(str(gold_id)) if gold_id else None
+            if not it:
+                return
+            x, y = it["center"]
+            frames = self._sel_halo_frames(int(it.get("r1", 28)))
+            if not frames:
+                return
+            item = c.create_image(x, y, image=frames[-1], tags=("selhalo",))
+            try:
+                c.tag_lower("selhalo", "node")
+            except Exception:
+                pass
+            c.tag_lower("selband")
+            tok = object()
+            c._halo_tok = tok
+            n = len(frames)
+            seq = list(range(n)) + list(range(n - 2, 0, -1))     # up, then down
+
+            def step(i=0):
+                try:
+                    if getattr(c, "_halo_tok", None) is not tok or not c.winfo_exists():
+                        return
+                    if not c.find_withtag("selhalo"):
+                        return
+                    c.itemconfig(item, image=frames[seq[i % len(seq)]])
+                    c.after(90, step, i + 1)
+                except Exception:
+                    pass
+            c.after(90, step)
         except Exception:
             pass
 
@@ -7274,6 +7388,89 @@ class TraitInheritanceExplorer(_TIEBase):
         a, b = self._pool_form(ms, tkey), self._pool_form(fs, tkey)
         return bool(a and b and a != b)
 
+    def _pool_seed_pil(self, colour, shape, px):
+        """A pea of seed colour `colour` and shape `shape` (the wrinkled
+        one tinted in its colour), px wide, for the help diagrams."""
+        from PIL import Image as _I
+        import numpy as _np
+        cpath = trait_icon_path("seed_color", colour)
+        im = _I.open(cpath).convert("RGBA")
+        if shape == "wrinkled":
+            base = im.getpixel((im.width // 2, im.height // 2))[:3]
+            w = _np.array(_I.open(trait_icon_path("seed_shape", "wrinkled")).convert("RGBA")).astype(float)
+            lum = (w[..., 0] * .3 + w[..., 1] * .59 + w[..., 2] * .11) / 255.0
+            for i, c in enumerate(base):
+                w[..., i] = _np.clip(lum * c * 1.15, 0, 255)
+            im = _I.fromarray(w.astype("uint8"))
+        return im.resize((px, px), _I.LANCZOS)
+
+    def _pool_diagram(self, parent, kind):
+        """A small schematic for »Which plants count …?«: grandparents (or
+        parents) that breed true, their hybrids, and the plants that count,
+        boxed. Seed colour (and shape) as the example."""
+        from PIL import ImageTk as _T
+        PX = 28
+        GREEN = "#4f7a2a"
+        imgs = []
+
+        def pea(col, shape="round"):
+            try:
+                ph = _T.PhotoImage(self._pool_seed_pil(col, shape, PX), master=parent)
+            except Exception:
+                return None
+            imgs.append(ph)
+            return ph
+        Y, G = ("yellow", "round"), ("green", "round")
+        YR, GW = ("yellow", "round"), ("green", "wrinkled")
+        YW, GR = ("yellow", "wrinkled"), ("green", "round")
+        if kind == "dominance":
+            rows = [("Pure parents", [Y, "×", G], "each breeds true"),
+                    ("Their hybrids", [Y, Y, Y, Y], "all one form: these count")]
+        elif kind == "dihybrid":
+            rows = [("Pure grandparents", [YR, "×", GW], "each breeds true for both traits"),
+                    ("Hybrid parents", [YR, YR], "all alike, they pollinate themselves"),
+                    ("Their peas", [YR, "9", YW, "3", GR, "3", GW, "1"], "about 9 : 3 : 3 : 1, these count")]
+        else:
+            rows = [("Pure grandparents", [Y, "×", G], "each breeds true"),
+                    ("Hybrid parents", [Y, Y], "all alike, they pollinate themselves"),
+                    ("Their peas", [Y, Y, Y, G], "about 3 : 1, these count")]
+        box = tk.Frame(parent, bg="#fbf7ee", highlightbackground="#d9cdb4", highlightthickness=1,
+                       padx=12, pady=10)
+        box.pack(fill="x", pady=(0, 10))
+        box._imgs = imgs
+        last = len(rows) - 1
+        for i, (label, items, note) in enumerate(rows):
+            if i:
+                tk.Label(box, text="\u2193", bg="#fbf7ee", fg=self.MUTED,
+                         font=("Segoe UI", 12)).grid(row=2 * i - 1, column=1, sticky="w", padx=(10, 0))
+            tk.Label(box, text=label, bg="#fbf7ee", fg=self.FG, font=("Segoe UI", 10, "bold"),
+                     anchor="w", width=16).grid(row=2 * i, column=0, sticky="w")
+            # the counted row in a dashed green frame (drawn on a canvas)
+            holder = tk.Canvas(box, bg="#fbf7ee", highlightthickness=0, bd=0)
+            holder.grid(row=2 * i, column=1, sticky="w")
+            x = 6
+            for it in items:
+                if isinstance(it, tuple):
+                    ph = pea(*it)
+                    if ph is not None:
+                        holder.create_image(x, 4, image=ph, anchor="nw")
+                    x += PX + 4
+                else:
+                    holder.create_text(x + 2, 4 + PX // 2, text=it, anchor="w", fill=self.FG,
+                                       font=("Segoe UI", 11, "bold"))
+                    x += 12 + 7 * len(it)
+            w, h = x + 2, PX + 8
+            holder.configure(width=w, height=h)
+            if i == last:
+                holder.create_rectangle(1, 1, w - 2, h - 2, outline=GREEN, dash=(4, 3), width=2)
+            tk.Label(box, text=note, bg="#fbf7ee", fg=(GREEN if i == last else self.MUTED),
+                     font=("Segoe UI", 10, "italic"), anchor="w").grid(row=2 * i, column=2,
+                                                                     sticky="w", padx=(10, 0))
+        tk.Label(box, text=("Example: seed colour and shape" if kind == "dihybrid"
+                            else "Example: seed colour"),
+                 bg="#fbf7ee", fg=self.MUTED, font=("Segoe UI", 9, "italic")
+                 ).grid(row=2 * last + 1, column=0, columnspan=3, sticky="e", pady=(6, 0))
+
     def _pool_help(self, parent, title, criteria, foot):
         win = tk.Toplevel(parent)
         win.title(title)
@@ -7288,6 +7485,13 @@ class TraitInheritanceExplorer(_TIEBase):
         pad.pack(fill="both", expand=True)
         tk.Label(pad, text=title, bg=self.PANEL, fg=self.FG,
                  font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 8))
+        # a schematic of what is meant
+        try:
+            kind = ("dihybrid" if "dihybrid" in title else
+                    "dominance" if "hybrids" in title else "segregation")
+            self._pool_diagram(pad, kind)
+        except Exception as e:
+            print(f"[TIE pool diagram] {e!r}")
         for i, c in enumerate(criteria, 1):
             tk.Label(pad, text=f"{i}.  {c}", bg=self.PANEL, fg=self.MUTED,
                      font=("Segoe UI", 11), wraplength=400, justify="left").pack(anchor="w", pady=(0, 6))
