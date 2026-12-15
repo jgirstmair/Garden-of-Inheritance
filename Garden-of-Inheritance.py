@@ -332,12 +332,18 @@ class _LoadingCover:
     """A "Loading…" screen over the main window while the game is built
     and fitted to the screen, so the player doesn't see the window being
     put together (the plain garden, Mendel's start-up picture). Shows the
-    monastery garden (icons/MonasteryGarden_<season>.png), fading to the
-    next season every few seconds while the event loop runs (during the
+    monastery garden: all four seasons in one still picture
+    (icons/MonasteryGarden_seasons.png), else icons/MonasteryGarden_<season>.png
+    fading to the next season every few seconds while the event loop runs (during the
     start-up question, between building steps). A borderless window
     exactly over the main one; closed once the game is ready (see main)."""
 
     SEASONS = ("spring", "summer", "autumn", "winter")
+    # One picture of all four seasons side by side (spring at the left,
+    # winter at the right): shown still, without fading. Only Mendel's
+    # portrait in the start-up question still goes round the seasons.
+    # Without the file: the four pictures, fading one into the next.
+    MERGED = "MonasteryGarden_seasons.png"
     SHOW_MS = 5000          # one season
     FADE_STEPS = 12         # cross-fade frames ...
     FADE_MS = 40            # ... this far apart
@@ -409,8 +415,19 @@ class _LoadingCover:
 
             # the four seasons of the monastery garden, fitted to the window
             pic_h = max(120, min(int(h - 300), int(w * 0.62 / 1.5)))
+            self._still = False
             try:
-                for season in self.SEASONS:
+                mpath = os.path.join(ICONS_DIR, self.MERGED)
+                if os.path.isfile(mpath):
+                    im = Image.open(mpath).convert("RGB")
+                    pw = max(1, int(round(im.width * pic_h / float(im.height))))
+                    self._pils.append(im.resize((pw, pic_h), Image.LANCZOS))
+                    self._seasons = list(self.SEASONS)
+                    self._still = True
+            except Exception:
+                self._pils, self._seasons, self._still = [], [], False
+            try:
+                for season in (() if self._still else self.SEASONS):
                     path = os.path.join(ICONS_DIR, f"MonasteryGarden_{season}.png")
                     if os.path.isfile(path):
                         im = Image.open(path).convert("RGB")
@@ -420,8 +437,9 @@ class _LoadingCover:
             except Exception:
                 self._pils = []
             if self._pils:
-                self._idx = random.randrange(len(self._pils))
-                self._photo = ImageTk.PhotoImage(self._pils[self._idx], master=win)
+                self._idx = random.randrange(len(self._seasons or self._pils))
+                self._photo = ImageTk.PhotoImage(self._pils[0 if self._still else self._idx],
+                                                 master=win)
                 self._pic = tk.Label(box, image=self._photo, bg=bg, bd=0)
                 self._pic.pack()
 
@@ -440,7 +458,7 @@ class _LoadingCover:
             win.lift()
             win.update()
             self.win = win
-            if len(self._pils) > 1:
+            if len(self._pils) > 1 or (self._still and len(self._seasons) > 1):
                 self._job = win.after(self.SHOW_MS, self._next_season)
         except Exception:
             logging.debug("Loading screen failed", exc_info=True)
@@ -485,6 +503,17 @@ class _LoadingCover:
     def _next_season(self):
         self._job = None
         if self.win is None or self._pic is None:
+            return
+        if getattr(self, "_still", False):
+            # the picture stays; the season still goes round (for Mendel's
+            # portrait in the start-up question, see add_listener)
+            self._idx = (self._idx + 1) % len(self._seasons)
+            for fn in list(self._listeners):
+                try:
+                    fn(self._seasons[self._idx])
+                except Exception:
+                    pass
+            self._job = self.win.after(self.SHOW_MS, self._next_season)
             return
         a = self._pils[self._idx]
         self._idx = (self._idx + 1) % len(self._pils)
