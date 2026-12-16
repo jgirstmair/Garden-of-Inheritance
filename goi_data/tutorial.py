@@ -4200,6 +4200,7 @@ class _ArrowHighlight:
     OUTLINE_THICKNESS = 6  # a thick, clearly-visible black outline
     COLOR_A = "#DC143C"  # crimson
     COLOR_B = "#954535"  # chestnut brown
+    ARROW_W, ARROW_H = 62, 96
 
     def __init__(self, app, target_widget, side="bottom", ring=True):
         _t0 = time.perf_counter()
@@ -4336,7 +4337,7 @@ class _ArrowHighlight:
         # macOS doesn't have, and rendered as an odd fallback shape.
         o = self.OUTLINE_THICKNESS
         pad = o + 4
-        aw, ah = 62, 96          # arrow width / height
+        aw, ah = self.ARROW_W, self.ARROW_H          # arrow width / height
         head_h = int(ah * 0.45)
         shaft_hw = int(aw * 0.19)
         if self.side == "right":
@@ -5115,6 +5116,16 @@ def _arrow_points(side, aw, ah, pad):
                r, cy + hw, l - head, cy + hw, l - head, cy + aw // 2]
     return pts, w, h
 
+
+
+class _WeevilArrow(_ArrowHighlight):
+    """A small arrow in the colours of the pea weevil (Bruchus pisi: dark
+    brown, flecked with pale grey-buff): shows the jar a caught weevil
+    goes into."""
+    ARROW_W, ARROW_H = 34, 52
+    OUTLINE_THICKNESS = 3
+    COLOR_A = "#4E3524"   # the weevil's dark brown
+    COLOR_B = "#BFA57C"   # its pale buff flecks
 
 class _ItemTarget:
     """A canvas item (e.g. a plot's water drop) standing in for a widget,

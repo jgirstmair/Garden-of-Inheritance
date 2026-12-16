@@ -410,11 +410,38 @@ class _LoadingCover:
                     pass
             box = tk.Frame(win, bg=bg)
             box.place(relx=0.5, rely=0.5, anchor="center")
-            tk.Label(box, text="Garden of Inheritance", font=("Segoe UI", 28, "bold"),
-                     bg=bg, fg=fg).pack(pady=(0, 10))
+            # the title picture: gold lettering under a pea vine with a
+            # flower (icons/title_banner.png), else the gold title alone
+            # (title_gold.png), else plain text
+            self._title_photo = None
+            self._title_h = 50
+            try:
+                tpath = os.path.join(ICONS_DIR, "title_banner.png")
+                is_banner = os.path.isfile(tpath)
+                if not is_banner:
+                    tpath = os.path.join(ICONS_DIR, "title_gold.png")
+                if os.path.isfile(tpath):
+                    ti = Image.open(tpath).convert("RGBA")
+                    th = (max(80, min(192, int(h * 0.176))) if is_banner
+                          else max(36, min(92, int(h * 0.085))))
+                    tw = max(1, int(round(ti.width * th / float(ti.height))))
+                    if tw > w * 0.9:
+                        tw = int(w * 0.9); th = max(1, int(round(ti.height * tw / float(ti.width))))
+                    ti = ti.resize((tw, th), Image.LANCZOS)
+                    self._title_h = th
+                    flat = Image.new("RGBA", ti.size, bg)
+                    flat.alpha_composite(ti)
+                    self._title_photo = ImageTk.PhotoImage(flat.convert("RGB"), master=win)
+            except Exception:
+                self._title_photo = None
+            if self._title_photo is not None:
+                tk.Label(box, image=self._title_photo, bg=bg, bd=0).pack(pady=(0, 8))
+            else:
+                tk.Label(box, text="Garden of Inheritance", font=("Segoe UI", 28, "bold"),
+                         bg=bg, fg=fg).pack(pady=(0, 10))
 
             # the four seasons of the monastery garden, fitted to the window
-            pic_h = max(120, min(int(h - 300), int(w * 0.62 / 1.5)))
+            pic_h = max(120, min(int(h - 300 - max(0, self._title_h - 50)), int(w * 0.62 / 1.5)))
             self._still = False
             try:
                 mpath = os.path.join(ICONS_DIR, self.MERGED) if self.MERGED else ""
@@ -4475,7 +4502,7 @@ class GardenApp(InspectorMixin):
         if arrow and jar is not None:
             try:
                 import tutorial as _tut
-                ah = _tut._ArrowHighlight(self, jar, "bottom")
+                ah = _tut._WeevilArrow(self, jar, "bottom")
 
                 def _end(a=ah):
                     try:
