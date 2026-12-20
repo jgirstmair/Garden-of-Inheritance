@@ -561,6 +561,8 @@ class InspectorMixin:
         def _months(kind):
             if kind == "crow":
                 return "all year"
+            if kind == "worm":
+                return "Mar\u2013Nov"
             d = defs.get(kind)
             if not d:
                 return ""
@@ -583,7 +585,8 @@ class InspectorMixin:
             return base.title()
 
         ids = self._load_species_ids()
-        _generic = {"butterfly": "Butterfly", "bee": "Bee", "bruchus": "Beetle", "crow": "Bird"}
+        _generic = {"butterfly": "Butterfly", "bee": "Bee", "bruchus": "Beetle", "crow": "Bird",
+                    "worm": "Worm"}
 
         def _aspect(v):
             try:
@@ -608,6 +611,8 @@ class InspectorMixin:
                     rows[by_species[sp]] = (kind, v, sp)
         # the crow (birds.py): drawn by the game, not a picture file
         rows.append(("crow", None, "crow"))
+        # the earthworm (worms.py): drawn by the game too
+        rows.append(("worm", None, "earthworm"))
         # Only the species the player has found (clicked in the garden, a
         # weevil caught, a crow scared off) are listed: collect them all.
         all_rows = rows
@@ -694,13 +699,43 @@ class InspectorMixin:
                 except Exception:
                     pass
 
+        def _worm_info(e=None):
+            info_txt.configure(text=(
+                "\u2691  The common earthworm lives in the soil and comes up when the ground is "
+                "wet: in the rain, after it, and on mild nights. It eats dead leaves and "
+                "earth, loosens and airs the soil, and its castings make it rich. It does no "
+                "harm to the peas, quite the opposite. The lighter band (the saddle, or "
+                "clitellum) shows a grown-up worm. Crows like to peck them up."))
+            for c in jar_box.winfo_children():
+                c.destroy()
+            try:
+                import worms as _wm
+                pil = _wm.worm_picture(170, 80)
+                ph = ImageTk.PhotoImage(pil)
+                lb = tk.Label(jar_box, image=ph, bg="#FBF3D9")
+                lb.image = ph
+                lb.pack()
+                tk.Label(jar_box, text="Lumbricus terrestris", font=("Segoe UI", 11, "italic"),
+                         bg="#FBF3D9", fg="#6b5a44").pack()
+            except Exception:
+                pass
+            if not info.winfo_ismapped():
+                info.pack(fill="x", pady=(6, 0))
+                try:
+                    top = frame.winfo_toplevel()
+                    top.update_idletasks()
+                    top.geometry(f"{top.winfo_reqwidth()}x{top.winfo_reqheight()}")
+                except Exception:
+                    pass
+
         for idx, (kind, v, sp) in enumerate(rows):
             r = idx % PER_COL + 1
             col0 = (idx // PER_COL) * 6
             n = visits_by_species.get(sp if sp else f"{kind}:{getattr(v, 'label', '')}", 0)
             img = None
             try:
-                img = v.frame(0) if v is not None else self._crow_row_photo()
+                img = (v.frame(0) if v is not None else
+                       self._worm_row_photo() if kind == "worm" else self._crow_row_photo())
             except Exception:
                 pass
             cells = [
@@ -714,10 +749,11 @@ class InspectorMixin:
             ]
             for c, w in enumerate(cells):
                 w.grid(row=r, column=col0 + c, sticky="w", padx=(0, 14), pady=0)
-            if kind == "bruchus":
+            if kind in ("bruchus", "worm"):
+                fn = _weevil_info if kind == "bruchus" else _worm_info
                 for w in (cells[0], cells[1], cells[3], cells[4]):
                     w.configure(cursor="hand2")
-                    w.bind("<Button-1>", _weevil_info)
+                    w.bind("<Button-1>", fn)
                 try:
                     _attach_tooltip(cells[0], "Click to learn more")
                 except Exception:
@@ -729,6 +765,16 @@ class InspectorMixin:
                      bg=BG, fg=MUTED).grid(row=1, column=0, columnspan=5, sticky="w")
         self._present_species = {sp for _kd, _vv, sp in rows if sp}
         return frame
+
+    def _worm_row_photo(self):
+        """The earthworm, small: for its row in the Wildlife table."""
+        ph = getattr(self, "_worm_row_ph", None)
+        if ph is not None:
+            return ph
+        import worms as _wm
+        pil = _wm.worm_picture(58, 28)
+        ph = self._worm_row_ph = ImageTk.PhotoImage(pil, master=self.root)
+        return ph
 
     def _crow_row_photo(self):
         """The crow, standing, small: for its row in the Wildlife table."""
@@ -2189,22 +2235,20 @@ class InspectorMixin:
         def _weevil_pod(lbl, k, ripe):
             """A pod from a flower a weevil spoiled: pick it off, or (ripe)
             harvest it anyway."""
-            from tkinter import messagebox as _mb
             wv = (self._plant_flowers(plant)[k].get("weevil") or {})
-            msg = (f"Weevil eggs were found in this flower: it may carry pollen from "
-                   f"plant {wv.get('donor_id', '?')}, so its seeds may be a cross you did not make."
-                   "\n\nRemove this pod?")
-            if ripe:
-                ans = _mb.askyesnocancel("Weevil eggs", msg + "\n(No: harvest it anyway)",
-                                         parent=lbl.winfo_toplevel())
-            else:
-                ans = _mb.askyesno("Weevil eggs", msg, parent=lbl.winfo_toplevel())
+            body = (f"A pea weevil laid its eggs in this flower. It may have brought pollen "
+                    f"from plant {wv.get('donor_id', '?')}, so the seeds of this pod may be a "
+                    "cross you did not make.\n\nRemove the pod?")
+            # (the game's own question window, as »Winter has come«)
+            ans = self._ask_styled(f"Weevil eggs in pod {k + 1}", body, "Remove the pod",
+                                   no_text="Keep it", parent=lbl.winfo_toplevel(),
+                                   alt_text=("Harvest anyway" if ripe else None))
             if ans is True:
                 if self._remove_weevil_pod(plant, k):
                     self._toast(f"Pod {k + 1} picked off: no weevil cross in your seeds.")
                     last["key"] = None
                     _upd_and_fit()
-            elif ans is False and ripe:
+            elif ans == "alt" and ripe:
                 _harvest_one(lbl)
 
         def _upd_and_fit():

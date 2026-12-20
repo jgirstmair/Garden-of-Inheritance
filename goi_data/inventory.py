@@ -273,6 +273,17 @@ class Inventory:
 # Standalone Pollen Chooser
 # ============================================================================
 
+# The Choose Pollen window's colours (the cream of the inspection window)
+_PC_CARD = "#FBF7EE"
+_PC_EDGE = "#D9CDB4"
+_PC_INK = "#3b2a1a"
+_PC_MUTED = "#7a6a52"
+_PC_BTN = "#E8E0CF"
+_PC_BTN_HOVER = "#DCD2BC"
+_PC_GREEN = "#7A9A3C"
+_PC_GREEN_HOVER = "#6A8A2E"
+
+
 class PollenChooserPopup(Toplevel):
     """Standalone pollen chooser window opened when the player pollinates.
 
@@ -299,7 +310,7 @@ class PollenChooserPopup(Toplevel):
         # seed picker does; it just relies on Toplevel's normal above-
         # its-parent behavior. Matched here so the two pickers actually
         # look and behave the same way, not just similarly.
-        self.geometry("760x640")
+        self.geometry("780x740")
         self.resizable(True, True)
         # Should never open maximized just because the main window
         # happens to be — see GardenApp._force_window_not_maximized's
@@ -323,22 +334,25 @@ class PollenChooserPopup(Toplevel):
         header = tk.Frame(outer)
         header.pack(fill="x", pady=(0, 6))
 
-        btn_prev = tk.Button(header, text="◀ Prev", command=self._prev, **bstyle)
-        btn_next = tk.Button(header, text="Next ▶", command=self._next, **bstyle)
-        if self.app:
-            self.app._apply_hover(btn_prev)
-            self.app._apply_hover(btn_next)
+        # flat buttons (on the Mac, tk.Button shows its own grey chrome)
+        btn_prev = _FlatIconButton(header, text="\u25c0 Prev", command=self._prev,
+                                   bg=_PC_BTN, hover_bg=_PC_BTN_HOVER, fg=_PC_INK,
+                                   font=("Segoe UI", 12), padx=12, pady=4)
+        btn_next = _FlatIconButton(header, text="Next \u25b6", command=self._next,
+                                   bg=_PC_BTN, hover_bg=_PC_BTN_HOVER, fg=_PC_INK,
+                                   font=("Segoe UI", 12), padx=12, pady=4)
+        self._btn_prev, self._btn_next = btn_prev, btn_next
 
-        self._page_lbl = tk.Label(header, text="", font=("Segoe UI", 11))
+        self._page_lbl = tk.Label(header, text="", font=("Segoe UI", 12, "bold"))
 
-        btn_close = tk.Button(header, text="✕", command=self.destroy, **bstyle)
-        if self.app:
-            self.app._apply_hover(btn_close)
+        btn_close = _FlatIconButton(header, text="Close", command=self.destroy,
+                                    bg=_PC_BTN, hover_bg=_PC_BTN_HOVER, fg=_PC_INK,
+                                    font=("Segoe UI", 12), padx=12, pady=4)
 
-        self._page_lbl.pack(side="left", padx=8)
+        self._page_lbl.pack(side="left", padx=(2, 12))
         btn_prev.pack(side="left")
+        btn_next.pack(side="left", padx=(6, 0))
         btn_close.pack(side="right")
-        btn_next.pack(side="right", padx=(0, 6))
 
         # ── Card grid ───────────────────────────────────────────────────────
         self._grid = tk.Frame(outer)
@@ -347,6 +361,18 @@ class PollenChooserPopup(Toplevel):
             self._grid.grid_columnconfigure(c, weight=1, uniform="col")
         for r in range(3):
             self._grid.grid_rowconfigure(r, weight=0)
+
+        # the cream look of the inspection window, for the frame of the
+        # window; the cards bring their own colours
+        try:
+            if self.app is not None:
+                self.app._apply_inspector_theme(self)
+        except Exception:
+            pass
+        try:
+            self._grid_bg = self._grid.cget("bg")
+        except Exception:
+            self._grid_bg = None
 
         self._render()
 
@@ -396,9 +422,19 @@ class PollenChooserPopup(Toplevel):
         end   = min(total, start + self.MAX_PER_PAGE)
 
         if total:
-            self._page_lbl.configure(text=f"Brushes {start+1}–{end} of {total}")
+            self._page_lbl.configure(text=(f"Brushes {start+1}\u2013{end} of {total}"
+                                           if total > 1 else "1 brush"))
         else:
             self._page_lbl.configure(text="No brush carries pollen yet")
+        # Prev / Next only where there is somewhere to go
+        try:
+            self._btn_prev.configure(state=("normal" if self.page > 0 else "disabled"))
+            self._btn_next.configure(state=("normal" if end < total else "disabled"))
+            for b_ in (self._btn_prev, self._btn_next):
+                if total <= self.MAX_PER_PAGE:
+                    b_.pack_forget()
+        except Exception:
+            pass
 
         shown = brushes[start:end]
 
@@ -416,24 +452,22 @@ class PollenChooserPopup(Toplevel):
         self._theme()
 
     def _theme(self):
-        """Same cream look as the plant inspection window."""
-        try:
-            if self.app is not None:
-                self.app._apply_inspector_theme(self)
-        except Exception:
-            pass
+        """(The window was themed once when built: the cards keep their
+        own colours.)"""
+        return
 
     def _render_card(self, idx, source_id, packets, today, number=None):
-        bstyle = self.app.button_style if self.app else {}
         r, c   = idx // 3, idx % 3
 
         # No fixed size — let content determine height so Use button is never clipped
-        card = tk.Frame(self._grid, borderwidth=1, relief="groove", padx=8, pady=8)
-        card.grid(row=r, column=c, padx=8, pady=8, sticky="new")
+        card = tk.Frame(self._grid, bg=_PC_CARD, padx=10, pady=8,
+                        highlightthickness=1, highlightbackground=_PC_EDGE)
+        card.grid(row=r, column=c, padx=6, pady=6, sticky="nsew")
         card._img_refs = []
+        card._pc_keep_bg = True
 
-        # ── Header: icon (left) + title (after it) ──────────────────────────
-        hdr = tk.Frame(card)
+        # ── Header: »Brush N« on the left, cleaning it (the bin) on the right
+        hdr = tk.Frame(card, bg=_PC_CARD)
         hdr.pack(fill="x")
 
         def _discard(sid=source_id):
@@ -448,57 +482,44 @@ class PollenChooserPopup(Toplevel):
                 pass
             self._render()
 
-        # Remove icon (left, before the name) — matches self.remove_btn on
-        # the left panel and the same fix applied to choose_seed_for_tiles's
-        # own per-card delete button, replacing a plain tk.Button("✕") that
-        # showed macOS's unstylable native chrome (a visible box). Packed
-        # on the LEFT, before the title, with its own right-side padx as
-        # spacing to the name — pinned to the right edge (side="right") it
-        # was getting visibly clipped by the card's own border there.
-        # safe_image, not a raw tk.PhotoImage(file=...) — the latter
-        # re-loads and re-decodes the PNG from disk fresh on every single
-        # pollen card, instead of reusing the same cached image object
-        # via safe_image's own file-path cache (see icon_loader.py).
+        tk.Label(hdr, text=(f"Brush {number}" if number else "Brush"), bg=_PC_CARD, fg=_PC_INK,
+                 font=("Segoe UI", 13, "bold")).pack(side="left")
         try:
             _remove_img = safe_image(os.path.join(ICONS_DIR, "remove.png"))
         except Exception:
             _remove_img = None
         btn_x = _FlatIconButton(
-            hdr,
-            text="" if _remove_img is not None else "✕",
-            image=_remove_img,
-            compound="center",
-            bg=hdr.cget("bg"),
-            fg="red",
-            hover_bg="#DDDDDD",
-            disabled_bg=hdr.cget("bg"),
-            font=bstyle.get("font", ("Segoe UI", 12)),
-            padx=6,
-            pady=6,
-            command=_discard,
-        )
-        # Overrides _FlatIconButton's own hardcoded anchor="w" — see the
-        # matching comment in choose_seed_for_tiles for why "center" is
-        # needed here specifically for an image-only button like this.
+            hdr, text="" if _remove_img is not None else "\u2715", image=_remove_img,
+            compound="center", bg=_PC_CARD, fg="#a03020", hover_bg="#eadfc9",
+            disabled_bg=_PC_CARD, font=("Segoe UI", 12), padx=4, pady=2, command=_discard)
         btn_x.configure(anchor="center")
         if _remove_img is not None:
             btn_x.image = _remove_img
-        btn_x.pack(side="left", anchor="w", padx=(0, 8))
+        btn_x.pack(side="right")
+        self._pc_tip(btn_x, lambda: "Clean this brush (its pollen is thrown away)")
 
+        # ── The donor: plant icon and number, its flower, and its quill
+        # with the note (if it has one), as on its plot
         _fl = getattr(packets[0], "source_flower", None) if packets else None
-        tk.Label(hdr, text=(f"Brush {number}" if number else "Brush"),
-                 font=("Segoe UI", 11, "bold")).pack(side="left")
         _mix = getattr(packets[0], "mix", None) if packets else None
-        if _mix and len(_mix) > 1:
-            # the brush also touched other plants' anthers: a mix
-            _txt = "Pollen of " + ", ".join(f"plant {m.get('source_id')}" for m in _mix)
-        else:
-            _txt = f"Plant {source_id}" + (f", flower {_fl}" if _fl else "")
-        tk.Label(card, text=_txt, wraplength=200, justify="left",
-                 font=("Segoe UI", 11)).pack(anchor="w")
+        donors = ([str(m.get("source_id")) for m in _mix] if (_mix and len(_mix) > 1)
+                  else [str(source_id)])
+        drow = tk.Frame(card, bg=_PC_CARD)
+        drow.pack(anchor="w", pady=(4, 0))
+        if len(donors) > 1:
+            tk.Label(drow, text="Pollen of", bg=_PC_CARD, fg=_PC_MUTED,
+                     font=("Segoe UI", 11)).pack(side="left", padx=(0, 4))
+        for k_, did in enumerate(donors):
+            if k_:
+                tk.Label(drow, text="+", bg=_PC_CARD, fg=_PC_MUTED,
+                         font=("Segoe UI", 11)).pack(side="left", padx=2)
+            self._pc_plant_label(drow, did, card)
+        if len(donors) == 1 and _fl:
+            tk.Label(drow, text=f"flower {_fl}", bg=_PC_CARD, fg=_PC_MUTED,
+                     font=("Segoe UI", 11)).pack(side="left", padx=(6, 0))
 
         # ── Icon row: flower icon + anther icon ──────────────────────────────
-        icon_row = tk.Frame(card)
+        icon_row = tk.Frame(card, bg=_PC_CARD)
         icon_row.pack(anchor="w", pady=(4, 2))
 
         sz = self.ICON_SIZE
@@ -554,7 +575,7 @@ class PollenChooserPopup(Toplevel):
                 _pim = _pim.resize((max(1, int(_pim.width * _sc)), max(1, int(_pim.height * _sc))),
                                    _PImg.LANCZOS)
                 img = _ITk2.PhotoImage(_pim)
-                tk.Label(icon_row, image=img).pack(side="left", padx=(0, 4))
+                tk.Label(icon_row, image=img, bg=_PC_CARD).pack(side="left", padx=(0, 4))
                 self._img_refs.append(img)
                 card._img_refs.append(img)
                 flower_loaded = True
@@ -571,7 +592,7 @@ class PollenChooserPopup(Toplevel):
                                 max(1, raw.width()  // sz),
                                 max(1, raw.height() // sz),
                             )
-                            lbl = tk.Label(icon_row, image=img)
+                            lbl = tk.Label(icon_row, image=img, bg=_PC_CARD)
                             lbl.pack(side="left", padx=(0, 4))
                             self._img_refs.append(img)
                             card._img_refs.append(img)
@@ -591,7 +612,7 @@ class PollenChooserPopup(Toplevel):
             from PIL import ImageTk as _ITk
             _bim, _tip = brush_image(sz, 1.0)
             img = _ITk.PhotoImage(_bim)
-            lbl = tk.Label(icon_row, image=img)
+            lbl = tk.Label(icon_row, image=img, bg=_PC_CARD)
             lbl.pack(side="left", padx=(0, 4))
             self._img_refs.append(img)
             card._img_refs.append(img)
@@ -634,23 +655,126 @@ class PollenChooserPopup(Toplevel):
                     except Exception:
                         pass
 
-        info_row = tk.Frame(card)
-        info_row.pack(fill="x", pady=(4, 0))
+        info_row = tk.Frame(card, bg=_PC_CARD)
+        info_row.pack(fill="x", side="bottom", pady=(6, 0))
 
-        # Use button — right side, aligned under the ✕
-        btn_use = tk.Button(info_row, text="Use", fg="green",
-                            state=("normal" if pkt else "disabled"),
-                            command=_use if pkt else None, **bstyle)
-        if self.app:
-            self.app._apply_hover(btn_use)
+        # Use: the game's green flat button (right)
+        btn_use = _FlatIconButton(info_row, text="Use", command=_use if pkt else None,
+                                  bg=_PC_GREEN, hover_bg=_PC_GREEN_HOVER, fg="white",
+                                  disabled_bg="#d6d0c2", disabled_fg="#8a8070",
+                                  font=("Segoe UI", 12, "bold"), padx=16, pady=4)
+        btn_use.configure(anchor="center")
+        if not pkt:
+            btn_use.configure(state="disabled")
         btn_use.pack(side="right")
 
-        # Count text — left side
-        stale_tag = "pollen dried out" if viable_count == 0 and packets else "fresh pollen (today)"
-        tk.Label(info_row,
-                 text=stale_tag,
-                 font=("Segoe UI", 11),
-                 fg=("#b45309" if viable_count == 0 else "#444444")).pack(side="left")
+        # fresh or dried out (left), with a coloured dot
+        fresh = not (viable_count == 0 and packets)
+        tk.Label(info_row, text=("\u25cf fresh (today)" if fresh else "\u25cf dried out"),
+                 font=("Segoe UI", 11), bg=_PC_CARD,
+                 fg=("#5E8A2C" if fresh else "#b45309")).pack(side="left")
+
+    def _pc_plant_label(self, parent, pid, card):
+        """The plant icon and number of a pollen donor, and its golden
+        quill when it has a note: pointing at the quill shows the note."""
+        try:
+            import plant_id as _pid
+            ph = _pid.photo(self, 16)
+        except Exception:
+            ph = None
+        lbl = tk.Label(parent, text=str(pid), image=ph, compound="left", bg=_PC_CARD, fg=_PC_INK,
+                       font=("Segoe UI", 12, "bold"), padx=0)
+        if ph is not None:
+            card._img_refs.append(ph)
+        lbl.pack(side="left")
+        note = ""
+        try:
+            note = self.app._plant_note(pid) if self.app else ""
+        except Exception:
+            note = ""
+        if note:
+            q = None
+            try:
+                from PIL import Image as _I, ImageTk as _T
+                im = _I.open(os.path.join(ICONS_DIR, "quill.png")).convert("RGBA")
+                bb = im.getbbox()
+                if bb:
+                    im = im.crop(bb)
+                sc = 18.0 / max(im.size)
+                im = im.resize((max(1, int(im.width * sc)), max(1, int(im.height * sc))), _I.LANCZOS)
+                q = _T.PhotoImage(im, master=self)
+                card._img_refs.append(q)
+            except Exception:
+                q = None
+            ql = tk.Label(parent, image=q, text=("" if q else "\u270e"), bg=_PC_CARD,
+                          fg="#B8860B", cursor="question_arrow")
+            ql.pack(side="left", padx=(3, 0))
+            self._pc_tip(ql, lambda pid=pid: (self.app._plant_note(pid) if self.app else ""),
+                         note=True)
+        return lbl
+
+    def _pc_tip(self, widget, text_fn, note=False):
+        """A tooltip, built a moment after the hover (on the Mac a tip built
+        inside the mouse event came out empty); a note looks like the
+        quill's bubble in the garden."""
+        st = {"tip": None, "job": None}
+
+        def _hide(e=None):
+            if st["job"]:
+                try:
+                    widget.after_cancel(st["job"])
+                except Exception:
+                    pass
+                st["job"] = None
+            if st["tip"] is not None:
+                try:
+                    st["tip"].destroy()
+                except Exception:
+                    pass
+                st["tip"] = None
+
+        def _show_now():
+            st["job"] = None
+            txt = text_fn() or ""
+            if not txt or not widget.winfo_exists():
+                return
+            import textwrap
+            lines = []
+            for para in txt.splitlines() or [txt]:
+                lines.extend(textwrap.wrap(para, 40) or [""])
+            if len(lines) > 6:
+                lines = lines[:6]
+                lines[-1] = lines[-1].rstrip() + " \u2026"
+            tip = tk.Toplevel(widget)
+            tip.wm_overrideredirect(True)
+            x = widget.winfo_rootx() + 10
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+            tip.wm_geometry(f"+{x}+{y}")
+            try:
+                tip.attributes("-topmost", True)
+            except Exception:
+                pass
+            if note:
+                fr = tk.Frame(tip, bg="#FBF3D9", highlightbackground="#D9A520",
+                              highlightthickness=1, padx=8, pady=5)
+                fr.pack()
+                tk.Label(fr, text="\n".join(lines), font=("Segoe UI", 12, "italic"),
+                         bg="#FBF3D9", fg="#5a4a20", justify="left").pack(anchor="w")
+            else:
+                tk.Label(tip, text="\n".join(lines), justify="left", relief="solid",
+                         borderwidth=1, font=("Segoe UI", 12), bg="#ffffe0").pack(ipadx=4, ipady=2)
+            st["tip"] = tip
+
+        def _show(e=None):
+            _hide()
+            try:
+                st["job"] = widget.after(40, _show_now)
+            except Exception:
+                _show_now()
+        widget.bind("<Enter>", _show, add="+")
+        widget.bind("<Leave>", _hide, add="+")
+        widget.bind("<ButtonPress>", _hide, add="+")
+        widget.bind("<Destroy>", _hide, add="+")
 
     # ── Pagination ────────────────────────────────────────────────────────────
 

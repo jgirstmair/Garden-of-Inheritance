@@ -34,7 +34,20 @@ log = logging.getLogger("Birds")
 BIRDS_MIN_SECS = 60.0
 CHECK_MS = 4000                 # how often a visit is considered
 VISIT_CHANCE = 0.06             # per check: about one visit every minute or so
-STAY_S = (25, 60)               # how long a visit lasts (real seconds)
+STAY_S = (25, 60)               # how long a visit lasts (real seconds): a usual one
+# visits of every length: short, usual and long ones (real seconds, weight)
+STAY_KINDS = (((8, 20), 0.35), ((25, 60), 0.45), ((70, 150), 0.20))
+LINE_HOP_CHANCE = 0.14          # per choice: hop in a straight line over 2-4 plots
+WORM_CHANCE = 0.45              # per choice, with a worm up on the plots: go for it
+
+
+def _visit_length():
+    r, acc = random.random(), 0.0
+    for rng, w in STAY_KINDS:
+        acc += w
+        if r < acc:
+            return random.uniform(*rng)
+    return random.uniform(*STAY_S)
 TARGET_STAY_S = (8, 16)         # a visit for a sown pea: soon off to it
 STEP_MS = 40                    # animation step while moving (~25 fps)
 
@@ -295,9 +308,13 @@ class Bird:
         self.ts = max(r[3] for r in self.rects)
         self.photos = mgr.photos(species, self.ts)
         self.pw, self.ph = self.photos[("stand", 1)].width(), self.photos[("stand", 1)].height()
+        self.arrived = mgr.now()
+        # the pea it came for: only that one (a pea sown after it came is
+        # not its business)
+        self._target_plant = getattr((target or {}).get("tile"), "plant", None)
         self.until = mgr.now() + (random.uniform(*stay) if stay else
                                   random.uniform(*TARGET_STAY_S) if target
-                                  else random.uniform(*STAY_S))
+                                  else _visit_length())
         self._fly_in()
 
     # -- where things are
@@ -512,11 +529,18 @@ class Bird:
                 return
             self._take_off()
             return
+        worm = self._worm_near()
+        if worm is not None and random.random() < WORM_CHANCE:
+            self._go_for_worm(worm)
+            return
         r = random.random()
+        if r < LINE_HOP_CHANCE:
+            if self._line_hops():
+                return
         if r < 0.45:
-            self._hops(random.randint(1, 3))
+            self._hops(random.choice((1, 1, 2, 2, 3, 4, 5)))
         elif r < 0.75:
-            self._peck(random.randint(1, 3))
+            self._peck(random.choice((1, 2, 2, 3, 4, 6)))
         else:
             self._look()
 
@@ -577,8 +601,8 @@ class Bird:
             if random.random() < 0.5:
                 self.facing = -self.facing              # turned round
             self._draw()
-            self._later(random.randint(600, 1400), self._next)
-        self._later(random.randint(500, 1100), back)
+            self._later(random.randint(400, 2200), self._next)
+        self._later(random.randint(400, 1800), back)
 
     def _target_rect(self):
         t = (self.target or {}).get("tile")
@@ -587,12 +611,147 @@ class Bird:
                 return r
         return None
 
+    def _target_still_there(self):
+        """The pea it came for is still in that plot (not removed, nor
+        replaced by one sown after it came)."""
+        t = (self.target or {}).get("tile")
+        if t is None:
+            return False
+        p = getattr(t, "plant", None)
+        if p is None:
+            return False
+        if self._target_plant is not None and p is not self._target_plant:
+            return False
+        return True
+
+    # -- a straight line of hops over 2-4 plots
+    def _line_hops(self):
+        """Hops in a straight line, one plot each, over 2-4 plots (along a
+        row, a column or a diagonal). False if there is no room."""
+        cands = [r for r in self.rects if getattr(r[0], "special_object", None) is None]
+        if not cands:
+            return False
+        rw = sum(r[3] for r in cands) / len(cands)
+        rh = sum(r[4] for r in cands) / len(cands)
+
+        def on_plot(x, y):
+            return any(rx <= x < rx + w and ry + h * 0.35 <= y < ry + h * 0.92
+                       for _t, rx, ry, w, h in cands)
+        dirs = [(1, 0), (-1, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1),
+                (1, -1), (-1, -1)]
+        random.shuffle(dirs)
+        for dx, dy in dirs:
+            n = random.randint(2, 4)
+            while n >= 2:
+                pts = [(self.X + dx * rw * k, self.Y + dy * rh * k) for k in range(1, n + 1)]
+                if all(on_plot(x, y) for x, y in pts):
+                    self._hop_along(pts)
+                    return True
+                n -= 1
+        return False
+
+    def _hop_along(self, pts):
+        if not pts or not self._ok():
+            self._later(random.randint(200, 500), self._next)
+            return
+        x, y = pts[0]
+        self.pose = "crouch"
+        if abs(x - self.X) > 0.5:
+            self.facing = 1 if x > self.X else -1
+        self._draw()
+
+        def go():
+            if not self._ok():
+                return
+            self._move(x, y, random.randint(330, 430),
+                       lambda t: "hop" if t < 0.92 else "crouch",
+                       arc=self.ts * random.uniform(0.12, 0.18), ease=False,
+                       then=lambda: self._landed_line(pts[1:]))
+        self._later(90, go)
+
+    def _landed_line(self, rest):
+        self.pose = "stand"
+        self._note_visit()
+        self._draw()
+        self._later(random.randint(90, 200), lambda: self._hop_along(rest))
+
+    # -- earthworms (worms.py)
+    def _worm_near(self):
+        wm = getattr(self.mgr.app, "worms", None)
+        if wm is None or self.target is not None:
+            return None
+        best, bd = None, None
+        for w in wm.visible():
+            pos = w.screen_pos()
+            if pos is None:
+                continue
+            d = math.hypot(pos[0] - self.X, pos[1] - self.Y)
+            if d < self.ts * 12 and (bd is None or d < bd):
+                best, bd = w, d
+        return best
+
+    def _go_for_worm(self, worm):
+        """To a worm (a hop when close, a short flight when not), a few
+        pecks, and it is eaten. Nothing happens to the plants."""
+        pos = worm.screen_pos()
+        if pos is None:
+            self._later(200, self._next)
+            return
+        x, y = pos[0] - self.facing * self.ts * 0.04, pos[1] + 1
+        dist = math.hypot(x - self.X, y - self.Y)
+        self.pose = "crouch"
+        self._draw()
+
+        def go():
+            if not self._ok():
+                return
+            if dist < self.ts * 0.9:
+                self._move(x, y, random.randint(260, 360),
+                           lambda tt: "hop" if tt < 0.92 else "crouch",
+                           arc=self.ts * 0.08, then=lambda: self._peck_worm(worm, random.randint(2, 4)))
+            else:
+                dur = max(650, dist / 0.30)
+                self._move(x, y, dur,
+                           lambda tt: ("land" if tt > 0.85 else
+                                       ("flap_down" if int(tt * dur / FLAP_MS) % 2 == 0
+                                        else "flap_up")),
+                           arc=self.ts * 0.22,
+                           then=lambda: self._peck_worm(worm, random.randint(2, 4)), ease="out")
+        self._later(110, go)
+
+    def _peck_worm(self, worm, n):
+        if not self._ok():
+            return
+        if not worm.alive or worm.leaving:
+            self.pose = "stand"
+            self._draw()
+            self._later(random.randint(300, 700), self._next)     # (it got away)
+            return
+        if n <= 0:
+            worm.eat()
+            self.pose = "stand"
+            self._draw()
+            self.mgr.caw(0.25)
+            self._later(random.randint(400, 900), self._next)
+            return
+        self.pose = "peck"
+        self._draw()
+
+        def up():
+            if not self._ok():
+                return
+            self.pose = "crouch"
+            self._draw()
+            self._later(random.randint(160, 300), lambda: self._peck_worm(worm, n - 1))
+        self._later(random.randint(220, 380), up)
+
     def _go_for_pea(self):
         """To the plot with the sown pea: a hop when it is close, a short
         flight when not; there it pecks, and flies off with the pea."""
         r = self._target_rect()
-        if r is None:
+        if r is None or not self._target_still_there():
             self._miss("gone")
+            self._later(random.randint(300, 700), self._take_off)
             return
         t, rx, ry, rw, rh = r
         x = rx + rw * random.uniform(0.40, 0.60)
@@ -622,6 +781,13 @@ class Bird:
         if not self._ok():
             return
         self._note_visit()
+        if not self._target_still_there():
+            # (dug up / replaced meanwhile: a new pea is not its business)
+            self._miss("gone")
+            self.pose = "stand"
+            self._draw()
+            self._later(random.randint(400, 800), self._take_off)
+            return
         if n <= 0:
             self.carrying = (self.target or {}).get("pea") or "yellow"
             self.pose = "stand"

@@ -2953,7 +2953,20 @@ class TileCanvas(tk.Canvas):
         """
         if getattr(self, 'special_object', None):
             return False
+        # (snow on the plot: nothing can be sown into it until it melts)
+        if self.snowed_in():
+            return False
         return self.plant is None or not getattr(self.plant, 'alive', True)
+
+    # Snow this deep or deeper on a plot: no sowing (see is_free_for_planting)
+    SNOW_NO_SOWING = 0.3
+
+    def snowed_in(self):
+        """True while snow covers the plot: seeds can't be sown into it."""
+        try:
+            return float(getattr(self, "snow_cover", 0.0) or 0.0) >= self.SNOW_NO_SOWING
+        except Exception:
+            return False
 
     def _render_special_object(self):
         """Render a beehive/measuring-station icon in place of a plant —

@@ -638,9 +638,8 @@ def panel_growth(L, y, letter, P):
               ("Stage 5", "Flowering", 34.5, 5), ("Stage 6", "Pod\ndevelopment", 40, 6),
               ("Stage 7", "Mature\nseeds", 52, 7),
               ("after 7", "Ageing", 82, "dead" if P.classic else 7)]
-    thr = {"Casual": [0, 4, 8, 13, 18, 25, 30], "Moderate": [0, 5, 10, 20, 30, 42, 55],
-           "Realistic": [0, 7, 14, 28, 42, 60, 85]}
-    death = {"Casual": "dies 60–90", "Moderate": "dies 85–115", "Realistic": "dies 125–160"}
+    thr = {"Casual": [0, 4, 8, 13, 18, 25, 30], "Realistic": [0, 7, 14, 28, 42, 60, 85]}
+    death = {"Casual": "dies 60–90", "Realistic": "dies 125–160"}
     seen = ["seed\nshape", "–", "plant\nheight", "flower\ncolour,\nposition", "–",
             "pod\ncolour", "pod shape,\nseed\ncolour", "–"]
     x0 = 0.78                     # narrow label column: the plants get the width
@@ -819,20 +818,19 @@ def panel_water(L, y, letter, P):
 
 
 def panel_season(L, y, letter, P):
-    panel_title(L, y, letter, "Ageing and season on the three difficulty levels")
+    panel_title(L, y, letter, "Ageing and season on the two difficulty levels")
     cols = ["Lifespan and ageing", "Sowing", "Weather and season", "Autumn"]
     rows = [("Casual",
              "Dies at day 60–90. Ageing in the last 10 days: health −2 per day, after that −8 to −15 per day.",
-             "Any time of year.", "No season model: only water and weather.", "No autumn decline."),
-            ("Moderate",
-             "Dies at day 85–115. Ageing starts once the plant's heat sum (degree days) is reached; "
-             "it then dies within 30–50 days.",
-             "Season model: open March–May; otherwise blocked by the frost window, cold soil or summer heat.",
-             "Frost and heat stress (noon ≥ 34 °C) cost health, at most −12 per day.",
-             "No autumn decline."),
-            ("Realistic", "Dies at day 125–160. Ageing as on Moderate.",
-             "As Moderate. Sowing takes time (15 min per seed).",
-             "As Moderate. 7 % of seeds do not sprout, 3 % of plants set no pods.",
+             "Any time except 15 November to the end of February (frozen ground).",
+             "No season model: only water and weather.", "No autumn decline."),
+            ("Realistic",
+             "Dies at day 125–160. Ageing starts once the plant's heat sum (degree days) is "
+             "reached; it then dies within 30–50 days.",
+             "Season model: open March–May; otherwise blocked by the frost window, cold soil or "
+             "summer heat. Sowing takes time (15 min per seed).",
+             "Frost and heat stress (noon ≥ 34 °C) cost health, at most −12 per day. 7 % of seeds "
+             "do not sprout, 3 % of plants set no pods.",
              "From 15 Sep health falls: −1 to −3 per day, Oct −5 to −8, Nov −10 to −15, "
              "Dec −20 to −30; all plants die in January.")]
     ex0 = 1.10

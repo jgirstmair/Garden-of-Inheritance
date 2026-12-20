@@ -3603,8 +3603,8 @@ class TraitInheritanceExplorer(_TIEBase):
         n = sum(len(v) for v in (pods or {}).values())
         P = ("id", pid)
         if own:
-            parts = ([P, f"'s own pods: the {n} pea{'s' if n != 1 else ''} it bore "
-                         "(harvested, sown or not)."] if n else [P, "'s own pods."])
+            parts = ([P, f"'s own harvest: the {n} pea{'s' if n != 1 else ''} it bore "
+                         "(harvested, sown or not)."] if n else [P, "'s own harvest."])
             btn_parts, target = ["\u25c0  Back to the pods ", P, " grew from"], None
         else:
             m, f = g(sel, "mother_id"), g(sel, "father_id")
@@ -3626,7 +3626,8 @@ class TraitInheritanceExplorer(_TIEBase):
             if not has_own:
                 plants = (getattr(self.app, "archive", {}) or {}).get("plants", {}) or {}
                 has_own = any(str(g(c_, "mother_id")) == str(pid) for c_ in plants.values())
-            btn_parts, target = (["Show the own pods of ", P], str(pid)) if has_own else (None, None)
+            btn_parts, target = ((["Show ", P, "'s own harvest  \u25b6"], str(pid)) if has_own
+                                 else (None, None))
         self._inline(cap, parts, ("Segoe UI", 11), self.FG, self.PANEL).pack(side="left", anchor="w")
         # the switch sits in the row below, beside Minimize (room enough there)
         old = getattr(self, "_pods_own_btn", None)
@@ -3645,6 +3646,95 @@ class TraitInheritanceExplorer(_TIEBase):
                                               ("Segoe UI", 11, "bold"), self.FG, "#d9e6c3",
                                               click=_go, padx=10, pady=1)
             self._pods_own_btn.pack(side="left", padx=(10, 0))
+
+    OWN_BAG_COLS = 12
+
+    def _render_own_bag(self, pid, pods, tkey, frame, val, _norm, _lookup_trait,
+                        unsown_total=0):
+        """A plant's own harvest in the Pod Seeds view: a seed bag (all
+        green, all yellow or mixed, from the peas' colour), the total
+        below it, every pea as a small icon of the chosen trait in neat
+        rows (sorted by form), and the ratio box."""
+        from collections import Counter
+        snaps = [sn for lst in (pods or {}).values() for _c, sn in lst]
+        n = len(snaps)
+        cnt = Counter(val(sn) for sn in snaps)
+        colours = {_norm(_lookup_trait(sn, "seed_color")) for sn in snaps}
+        colours &= {"green", "yellow"}
+        kind = (colours.pop() if len(colours) == 1 else "mixed") if colours else "mixed"
+        row = tk.Frame(frame, bg=self.PANEL)
+        row.pack(side="left", anchor="n", padx=(10, 0), pady=8)
+        # the bag, its total below
+        bag_col = tk.Frame(row, bg=self.PANEL)
+        bag_col.pack(side="left", anchor="n", padx=(0, 14))
+        img = None
+        try:
+            img = self.app._seed_bag_image(kind, f"own-{pid}", height=_tsc(92))
+        except Exception:
+            img = None
+        if img is not None:
+            lb = tk.Label(bag_col, image=img, bg=self.PANEL)
+            lb.image = img
+            lb.pack(anchor="center")
+        _seedish = tkey in ("seed_color", "seed_shape")
+        tk.Label(bag_col, text=(f"{n} pea{'s' if n != 1 else ''}" if _seedish else
+                                f"{n} sown"), bg=self.PANEL, fg=self.FG,
+                 font=("Segoe UI", 13, "bold")).pack(anchor="center", pady=(4, 0))
+        npods = len([k for k in (pods or {}) if k is not None]) or len(pods or {})
+        tk.Label(bag_col, text=f"from {npods} pod{'s' if npods != 1 else ''}",
+                 bg=self.PANEL, fg=self.MUTED, font=("Segoe UI", 11)
+                 ).pack(anchor="center")
+        # the peas, one small icon each, grouped by form
+        card = tk.Frame(row, bg=self.CARD, highlightthickness=1,
+                        highlightbackground="#d8ccb0", padx=10, pady=8)
+        card.pack(side="left", anchor="n")
+        order = sorted(cnt.items(), key=lambda kv: (kv[0] == "?", -kv[1], str(kv[0])))
+        px = _tsc(24)
+        cols = self.OWN_BAG_COLS
+        for form, c in order:
+            grp = tk.Frame(card, bg=self.CARD)
+            grp.pack(anchor="w", pady=(0, 6))
+            sample = next((sn for sn in snaps if val(sn) == form), None)
+            im = None
+            try:
+                im = (self._icon_for_snap(tkey, sample, target_px=px) if sample is not None
+                      else None)
+            except Exception:
+                im = None
+            if im is None and form == "?":
+                im = self._unknown_icon(px)
+            hdr = tk.Label(grp, text=f"{c} {form if form != '?' else 'not yet known'}",
+                           bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 10, "bold"))
+            hdr.grid(row=0, column=0, columnspan=cols, sticky="w")
+            for i in range(c):
+                l_ = tk.Label(grp, image=im, bg=self.CARD, bd=0) if im is not None else \
+                    tk.Label(grp, text="\u2022", bg=self.CARD)
+                if im is not None:
+                    l_.image = im
+                l_.grid(row=1 + i // cols, column=i % cols, padx=1, pady=1)
+        # the ratio, as everywhere in the TIE
+        ratio_inline = tk.Frame(row, bg=self.PANEL)
+        ratio_inline.pack(side="left", anchor="n", padx=(16, 10))
+        unknown = cnt.pop("?", 0)
+        ordered = sorted(cnt.items(), key=lambda kv: (-kv[1], str(kv[0])))
+        notes = []
+        if unsown_total and tkey not in ("seed_color", "seed_shape"):
+            notes.append(f"{unsown_total} not sown yet: their {tkey.replace('_', ' ')} is "
+                         "not known.")
+        try:
+            self._render_ratio_box(ratio_inline, tkey, ordered, sum(cnt.values()), [],
+                                   compact=True, unknown=unknown, notes=notes, plants=snaps)
+        except Exception:
+            pass
+        frame._ratio_inline = ratio_inline
+        try:
+            frame.update_idletasks()
+            self._pods_content_w = min(row.winfo_reqwidth() + 60, 5 * 190 + 260)
+            self._pods_content_h = row.winfo_reqheight() + 120
+            self.pods_scroll_canvas.configure(height=max(row.winfo_reqheight() + 40,
+                                                         self.pods_scroll_canvas.winfo_height()))
+        except Exception:
+            pass
 
     def _unknown_icon(self, px, h=None):
         """A grey "?" picture, px wide and h (default px) tall — the size of
@@ -6167,6 +6257,27 @@ class TraitInheritanceExplorer(_TIEBase):
 
         # ===== Use persistent canvas/row (set up in __init__) =====
         pods_row = pods_row_frame
+
+        # »Its own harvest«: not pods but a seed bag, the peas in rows
+        # beside it, and their ratio
+        if _own:
+            _clear_pod_row()
+            def _val(sn):
+                try:
+                    if self._trait_hidden(sn, _sib_trait_key):
+                        return "?"
+                except Exception:
+                    pass
+                v = _norm(_lookup_trait(sn, _sib_trait_key))
+                return v if v not in (None, "", "none", "unknown") else "?"
+            self._render_own_bag(pid, pods, _sib_trait_key, pods_row_frame, _val,
+                                 _norm, _lookup_trait, _unsown_total)
+            try:
+                self.pods_scroll_canvas.itemconfig(self._pods_win, state="normal")
+            except Exception:
+                pass
+            self._schedule_auto_resize(200)
+            return
 
         # --- render pods left-to-right with pagination (max 7 per page) ---
         grand_counter = Counter()

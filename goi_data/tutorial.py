@@ -696,7 +696,7 @@ LECTURE_6_DIALOGUE = [
     ("Cyril", "Every seed you gather can be planted again.",
      {"highlight_words": ["planted again"], "pause": True}),
     # Fast Forward is handed over only now, at the very end of part 3.
-    ("Cyril", "But waiting that long for a garden takes patience…",
+    ("Cyril", "But waiting for several generations takes patience…",
      {"auto_advance_ms": 3000}),
     # Speed and Fast Forward told apart (players took Fast Forward for
     # another word for speeding up the clock)
@@ -768,9 +768,9 @@ LECTURE_AGEING_DIALOGUE = [
      {"highlight_words": ["in April"], "auto_advance_ms": 2500}),
     # Ends once Fast Forward has been started (it stops by itself on
     # 15 April, see _play_ageing_lecture / _watch_for_spring).
-    ("Cyril", lambda app: (f"Now let the winter pass: Fast Forward {_days_until_spring(app)} "
-                           f"days, until next spring."),
-     {"highlight_words": ["Fast Forward", "next spring"], "highlight_target": "fast_button",
+    ("Cyril", lambda app: ("For the sake of this exercise, let us skip winter and advance to "
+                           f"the following spring: Fast Forward {_days_until_spring(app)} days."),
+     {"highlight_words": ["Fast Forward", "following spring"], "highlight_target": "fast_button",
       "pause": True, "no_skip": True, "wait_for_condition": "ff_used", "release_sun": True}),
 ]
 
@@ -1135,11 +1135,14 @@ def _encourage_ff_dialogue(days):
     d = f"{days} day" + ("" if days == 1 else "s")
     return [
         ("Cyril", "Splendid! For the next lesson, your plants must grow a little older.",
-         {"mood": 2, "highlight_words": ["grow a little older"]}),
+         {"mood": 2, "highlight_words": ["grow a little older"], "auto_advance_ms": 2600}),
+        # (the arrow points at »▶▶« from here on, and it can be used at once)
         ("Cyril", f"Use Fast Forward for about {d} and watch what happens to them.",
-         {"highlight_words": ["Fast Forward", d]}),
+         {"highlight_words": ["Fast Forward", d], "highlight_target": "fast_button",
+          "unlock_buttons": ["fast_btn"], "auto_advance_ms": 3200}),
         ("Cyril", "I shall come back when the time is right.",
-         {"highlight_target": "fast_button", "auto_advance_ms": 5000}),
+         {"highlight_target": "fast_button", "unlock_buttons": ["fast_btn"],
+          "auto_advance_ms": 2500}),
     ]
 
 
@@ -1524,10 +1527,30 @@ def _choose_mother_colour(app):
     c = getattr(app, "_tut_mother_colour", None)
     if c in ("white", "purple"):
         return c
-    cols = {_flower_colour(p) for p in _budding_plants(app)}
-    c = "white" if ("white" in cols or "purple" not in cols) else "purple"
+    # white whenever a white-flowering plant grows (its buds may still
+    # come): purple children from a white mother are the stronger sight
+    c = "white" if (_white_plant_growing(app)
+                    or "purple" not in {_flower_colour(p) for p in _budding_plants(app)}) \
+        else "purple"
     app._tut_mother_colour = c
     return c
+
+
+def _white_plant_growing(app):
+    """A living white-flowering plant (not a child of the cross) that has
+    buds to come or to emasculate."""
+    for p in _living_plant_list(app):
+        try:
+            if _is_cross_child(p) or _flower_colour(p) != "white":
+                continue
+            if int(getattr(p, "stage", 0) or 0) < 4:
+                return True
+            if any(st in ("bud", "not yet") and not _hand_emasc(f)
+                   for _k, st, f in _flower_info(app, p)):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _tut_mother_colour(app):
@@ -2900,6 +2923,7 @@ _WAIT_CONDITIONS = {
     "genotype_viewer_closed": lambda app, baseline: _live_widget(
         getattr(app, "_genotype_viewer_win", None)) is None,
     "f1_harvested": lambda app, baseline: _f1_harvested(app),
+    "f1_three_harvested": lambda app, baseline: _f1_three_harvested(app),
     "tie_open": lambda app, baseline: _tie(app) is not None,
     # the help window (H) has been opened
     "help_opened": lambda app, baseline: _live_widget(getattr(app, "_help_win", None)) is not None,
@@ -6181,6 +6205,8 @@ class _StatusBarDialogue:
         elif not extra.get("question"):
             _close_question(self.app)
         self._wait_condition_name = extra.get("wait_for_condition")
+        # the control the arrow points at (a highlighted control can be used)
+        self._line_highlight = extra.get("highlight_target")
         self._wait_baseline = (
             getattr(self.app, "available_seeds", 0)
             if self._wait_condition_name else None
@@ -9127,6 +9153,8 @@ def _watch_for_cross_visit(app, n):
         return
     # the mother of Cyril's colour, the father of the other (see cross_gate)
     app._tut_cross_gate = n <= 2
+    if n == 1 and getattr(app, "_tut_mother_colour", None) not in ("white", "purple"):
+        _choose_mother_colour(app)        # white, if a white plant grows
 
     def _cross_days():
         living = _living_plant_list(app)
@@ -9451,6 +9479,74 @@ def _f1_ripe_left(app):
     return sum(int(p.ripe_pods() or 0) for p in _f1_plants(app))
 
 
+F1_HARVEST_PLANTS = 3      # young plants whose pods are all picked (part 5)
+
+
+def _f1_need(app):
+    """How many young plants must have all their pods picked: three, or
+    every one if fewer grow."""
+    return max(1, min(F1_HARVEST_PLANTS, len(_f1_plants(app))))
+
+
+def _f1_ripe_plants(app):
+    return [p for p in _f1_plants(app) if int(p.ripe_pods() or 0) > 0]
+
+
+def _f1_fully_harvested(app, quiet=False):
+    """Young plants with pods picked and no ripe pod left on them. Each
+    newly finished one is told (k of 3)."""
+    done = []
+    for p in _f1_plants(app):
+        try:
+            if (any(f.get("harvested") for f in p.ensure_flowers())
+                    and int(p.ripe_pods() or 0) == 0):
+                done.append(p)
+        except Exception:
+            pass
+    if quiet:
+        return done
+    seen = getattr(app, "_tut_f1_done_ids", None)
+    if seen is None:
+        seen = app._tut_f1_done_ids = set()
+    need = _f1_need(app)
+    for p in done:
+        pid = str(getattr(p, "id", ""))
+        if pid not in seen:
+            seen.add(pid)
+            try:
+                app._toast(f"Plant {pid}: all its pods harvested "
+                           f"({min(len(seen), need)} of {need}).", level="info")
+            except Exception:
+                pass
+    return done
+
+
+def _f1_visit2_ready(app):
+    """Three young plants with ripe pods (all of them if fewer grow) — or,
+    if no more will ripen, as many as there are."""
+    ripe = _f1_ripe_plants(app)
+    got = {id(p) for p in ripe} | {id(p) for p in _f1_fully_harvested(app, quiet=True)}
+    if len(got) >= _f1_need(app):
+        return True
+    return bool(ripe) and _f1_all_past_pods(app)
+
+
+def _f1_three_harvested(app):
+    done = len(_f1_fully_harvested(app))
+    if done >= _f1_need(app):
+        return True
+    # (fewer can't be helped: none ripe any more, and none still to ripen)
+    return bool(done) and not _f1_ripe_plants(app) and _f1_all_past_pods(app)
+
+
+def _f1_all_past_pods(app):
+    """Every young plant is past the time its pods ripen (none to come)."""
+    try:
+        return all(int(getattr(p, "stage", 0) or 0) >= 7 for p in _f1_plants(app))
+    except Exception:
+        return False
+
+
 def _f1_harvested(app):
     """Every ripe pod of the crossed plants picked (at least one)."""
     try:
@@ -9645,13 +9741,26 @@ def _true_breed_flower_colour(app):
         _fix(getattr(p, "genotype", None), _flower_colour(p))
 
 
+def _seed_count_line(app):
+    """Mendel, at the seed counter: how many seeds he has by now."""
+    try:
+        n = len(app.harvest_inventory) + int(getattr(app, "available_seeds", 0) or 0)
+    except Exception:
+        n = 0
+    if n > 1:
+        return f"I already have {n} seeds! Keeping track of them all will be quite a task."
+    return "Keeping track of all these seeds will be quite a task."
+
+
 def _p5_season_line(app):
     try:
         mo = int(app.garden.month)
     except Exception:
         mo = 7
-    if 3 <= mo <= 5:
+    if 3 <= mo <= 4:
         return "Spring is just the right time to sow them."
+    if mo == 5:
+        return "There is still time to sow them this season."
     if 6 <= mo <= 8:
         return "And there is still time to sow them this summer."
     return "It is late in the year, but we shall sow them all the same."
@@ -9738,13 +9847,22 @@ LECTURE_P5_VISIT_1_DIALOGUE = [
 LECTURE_P5_VISIT_2_DIALOGUE = [
     ("Mendel", "Cyril, the pods of the young plants are ripe.",
      {"portrait": "mendel", "highlight_words": ["ripe"], "highlight_plants": "f1_ripe", "pause": True}),
-    # Waits until every ripe pod of the crossed plants is harvested.
-    ("Cyril", "Then harvest them, every one.",
-     {"highlight_words": ["harvest them"], "portrait": "mendel", "pause": True,
+    # Waits until all the ripe pods of three young plants (or of every one,
+    # if fewer grow) are harvested.
+    ("Cyril", lambda app: ("Excellent, Gregor! But let us not draw conclusions from a single "
+                           "plant. Harvest all the pods from at least "
+                           + ({1: "one", 2: "two", 3: "three"}.get(_f1_need(app),
+                                                                   str(_f1_need(app))))
+                           + " of these young plants, so that we have a larger number of "
+                           "peas to examine."),
+     {"highlight_words": ["all the pods", "three of these young plants",
+                          "two of these young plants"],
+      "portrait": "mendel", "pause": True,
       "no_skip": True, "unlock_buttons": ["harvest_btn", "inspect_btn"],
-      "highlight_plants": "f1_ripe", "wait_for_condition": "f1_harvested"}),
-    ("Mendel", "But keeping track of them all will be a lot of work.",
-     {"portrait": "mendel", "pause": True}),
+      "highlight_plants": "f1_ripe", "wait_for_condition": "f1_three_harvested"}),
+    ("Mendel", lambda app: _seed_count_line(app),
+     {"portrait": "mendel", "pause": True, "highlight_target": "seed_count",
+      "highlight_words": ["seeds"]}),
     ("Cyril", "Indeed, but let me show you something.",
      {"mood": 2}),
     # The TIE is the player's from here on (also in the tutorial).
@@ -9881,8 +9999,8 @@ LECTURE_P5_VISIT_3_DIALOGUE = [
     ("Cyril", lambda app: _predict_verdict(app),
      {"mood": 2, "highlight_words": ["Just as you guessed", "the white is back"],
       "skip_if": "no_f2_prediction", "pause": True}),
-    ("Cyril", "How peculiar! Perhaps the white flower was never truly lost.",
-     {"mood": 2, "highlight_words": ["never truly lost"], "auto_advance_ms": 3000}),
+    ("Mendel", "How peculiar! Perhaps the white flower was never truly lost.",
+     {"highlight_words": ["never truly lost"], "auto_advance_ms": 3000}),
     ("Cyril", "Open the »TIE« tab once more, for one of the white-flowering grandchildren.",
      {"highlight_words": ["TIE"], "highlight_target": "inspect_button",
       "glow_targets": ["inspector_tie_button"], "allow_tie": True,
@@ -10042,7 +10160,8 @@ def _p5_table(app):
         1: (lambda: _p5_reached(app, tgt), LECTURE_P5_SPRING_1_DIALOGUE, False),
         2: (lambda: any(int(getattr(p, "stage", 0) or 0) >= 5 for p in _f1_plants(app)),
             LECTURE_P5_VISIT_1_DIALOGUE, True),
-        3: (lambda: _f1_ripe_left(app) > 0, LECTURE_P5_VISIT_2_DIALOGUE, True),
+        # (three young plants with ripe pods, or all of them if fewer grow)
+        3: (lambda: _f1_visit2_ready(app), LECTURE_P5_VISIT_2_DIALOGUE, True),
         4: (lambda: _p5_reached(app, tgt), LECTURE_P5_SPRING_2_DIALOGUE, False),
         5: (lambda: _f2_bloom_ready(app), LECTURE_P5_VISIT_3_DIALOGUE, True),
     }
@@ -10065,8 +10184,9 @@ def _watch_p5(app):
             app._ff_suggest_days = lambda: _p5_days_to(app, tgt)
     elif step == 2:                            # the F1 flowers
         _suggest_ff(app, lambda: _days_until_n_at(_f1_plants(app), 5, 1))
-    elif step == 3:                            # the F1 pods ripen
-        _suggest_ff(app, lambda: _days_until_n_at(_f1_plants(app), 7, 1))
+    elif step == 3:                            # the F1 pods ripen (on three plants)
+        app._tut_f1_done_ids = set()
+        _suggest_ff(app, lambda: _days_until_n_at(_f1_plants(app), 7, _f1_need(app)))
     elif step == 5:                            # three grandchildren in flower
         _suggest_ff(app, lambda: _days_until_n_at(_f2_plants(app), 5, 3))
 
@@ -10141,14 +10261,10 @@ def _play_p5_visit(app, step, dialogue):
     _play_cyril_visit(app, dialogue, after=_after)
 
 
-def _watch_for_ageing(app):
-    """After part 3: waits (once a second) until enough plants have grown
-    old, then Cyril comes back for the start of part 4. A long Fast Forward
-    stops right there. Cyril only comes by in the morning (7:00-11:59)."""
-    _cancel_seedling_watch(app)
-    if getattr(app, "_tutorial_ageing_seen", False):
-        return
-
+def _arm_ageing_ff(app):
+    """A Fast Forward stops when the plants are old (Cyril's morning), and
+    its window suggests the days until then. Set before Cyril asks for it:
+    »▶▶« can be used while he is still speaking. Returns the check."""
     def _ready():
         try:
             hour = int(app.garden.clock_hour) % 24
@@ -10160,6 +10276,18 @@ def _watch_for_ageing(app):
     # The Fast Forward window suggests the days until the plants are old —
     # the number Cyril names (a longer Fast Forward stops right there)
     app._ff_suggest_days = lambda: max(1, int(_days_until_ageing(app)))
+    return _ready
+
+
+def _watch_for_ageing(app):
+    """After part 3: waits (once a second) until enough plants have grown
+    old, then Cyril comes back for the start of part 4. A long Fast Forward
+    stops right there. Cyril only comes by in the morning (7:00-11:59)."""
+    _cancel_seedling_watch(app)
+    if getattr(app, "_tutorial_ageing_seen", False):
+        return
+
+    _ready = _arm_ageing_ff(app)
 
     def _check():
         app._tutorial_seedling_job = None
@@ -10186,6 +10314,7 @@ def _play_part_4(app):
         _play_ageing_lecture(app)
         return
     days = max(1, _days_until_ageing(app))
+    _arm_ageing_ff(app)
     _play_cyril_visit(app, _encourage_ff_dialogue(days),
                       after=lambda: _watch_for_ageing(app))
 
@@ -10339,14 +10468,18 @@ def _resume_part_4(app, session):
             return
         days = max(1, _days_until_ageing(app))
         d = f"{days} day" + ("" if days == 1 else "s")
+        _arm_ageing_ff(app)
         _play_cyril_visit(app, [
-            ("Cyril", "Welcome back, Gregor! Let us go on with the next lesson.", {"mood": 2}),
+            ("Cyril", "Welcome back, Gregor! Let us go on with the next lesson.",
+             {"mood": 2, "auto_advance_ms": 2400}),
             ("Cyril", "For it, your plants must grow a little older.",
-             {"highlight_words": ["grow a little older"]}),
+             {"highlight_words": ["grow a little older"], "auto_advance_ms": 2400}),
             ("Cyril", f"Use Fast Forward for about {d} and watch what happens to them.",
-             {"highlight_words": ["Fast Forward", d]}),
+             {"highlight_words": ["Fast Forward", d], "highlight_target": "fast_button",
+              "unlock_buttons": ["fast_btn"], "auto_advance_ms": 3200}),
             ("Cyril", "I shall come back when the time is right.",
-             {"highlight_target": "fast_button", "auto_advance_ms": 5000}),
+             {"highlight_target": "fast_button", "unlock_buttons": ["fast_btn"],
+              "auto_advance_ms": 2500}),
         ], after=lambda: _watch_for_ageing(app))
     try:
         app.root.after(1800, _go)

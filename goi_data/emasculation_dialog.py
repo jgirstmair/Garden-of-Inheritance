@@ -395,7 +395,7 @@ FLOWER_PART_LABELS = [
     ("Style", "\u2640", (428, 346), (430, 228),
      "The stalk of the pistil, between stigma and ovary: the pollen grows "
      "down through it to the ovules."),
-    ("Ovary", "\u2640", (335, 380), (205, 150),
+    ("Ovary", "\u2640", (357, 359), (205, 150),
      "Holds the ovules. Once they are fertilised it grows into the pod, "
      "and the ovules into the peas."),
     ("Anthers", "\u2642", (510, 462), (630, 560),

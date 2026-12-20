@@ -346,6 +346,45 @@ class PlantWindow(tk.Toplevel):
                 return
         self.destroy()                        # nothing left to show
 
+    def lift(self, *a):
+        """Raise the window. When it raises itself (a refresh, a pane
+        shown) rather than being clicked, a questionnaire, congratulation or
+        other on-top dialog that is open stays in front of it."""
+        try:
+            tk.Toplevel.lift(self, *a)
+        except Exception:
+            return
+        if getattr(self, "_user_raise", False):
+            return
+        try:
+            self.after_idle(self._dialogs_back_on_top)
+        except Exception:
+            pass
+
+    tkraise = lift
+
+    def _dialogs_back_on_top(self):
+        try:
+            root = self._root()
+            names = root.tk.splitlist(root.tk.call("wm", "stackorder", "."))
+        except Exception:
+            return
+        for n in names:
+            try:
+                w = root.nametowidget(n)
+            except Exception:
+                continue
+            if (not isinstance(w, tk.Toplevel) or isinstance(w, PlantWindow)
+                    or getattr(w, "_tool_window", False)):
+                continue
+            try:
+                if (int(w.wm_overrideredirect() or 0) or not w.winfo_viewable()
+                        or not int(w.attributes("-topmost"))):
+                    continue
+                w.lift()
+            except Exception:
+                pass
+
     def show(self, key):
         p = self.panes.get(key)
         if p is None:
