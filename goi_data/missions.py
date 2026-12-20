@@ -3089,8 +3089,16 @@ def note_weevil_in_flower(app):
         _wparams(app)["crept"] += 1
 
 
+WEEVIL_HARD_NEED = 15             # on Realistic (and more weevils, quicker: wildlife.py)
+
+
+def _weevil_need(par):
+    return int(par.get("need", WEEVIL_NEED) or WEEVIL_NEED)
+
+
 def setup_weevils(app):
-    return {"caught": 0, "crept": 0}
+    return {"caught": 0, "crept": 0,
+            "need": WEEVIL_HARD_NEED if _realistic(app) else WEEVIL_NEED}
 
 
 # The first weevil that gets into a flower really spoils it (elsewhere in
@@ -3220,7 +3228,8 @@ def check_weevils(app):
         getattr(app, "_active_mission_params", None) or {})
     n = int(par.get("caught", 0) or 0)
     crept = int(par.get("crept", 0) or 0)
-    items = [(f"Pea weevils caught: {min(n, WEEVIL_NEED)}/{WEEVIL_NEED}", n >= WEEVIL_NEED)]
+    need = _weevil_need(par)
+    items = [(f"Pea weevils caught: {min(n, need)}/{need}", n >= need)]
     sf = _spoiled_flower(app, par)
     clean = True
     if sf is not None:
@@ -3228,7 +3237,7 @@ def check_weevils(app):
         clean = gone
         who = f"plant {plant.id}" if plant is not None else "its plant"
         items.append((f"The flower a weevil spoiled ({who}, flower {k + 1}) removed", gone))
-    done = n >= WEEVIL_NEED and clean
+    done = n >= need and clean
     if done:
         hint = ""
     elif not clean:
@@ -3376,6 +3385,14 @@ CROW_WAVES = 10
 CROW_PASS_SHARE = 0.5            # peas to save (of all sown) to pass
 CROW_WAVE_PAUSE_MS = 2600        # between two waves
 CROW_STAY_S = (1.0, 2.6)         # how long a crow looks round before it digs
+# On Realistic: two thirds of the peas to save, bolder crows, shorter breaks
+CROW_HARD_PASS_SHARE = 2 / 3
+CROW_HARD_WAVE_PAUSE_MS = 1800
+CROW_HARD_STAY_S = (0.7, 1.8)
+
+
+def _realistic(app):
+    return getattr(app, "_season_mode", "off") == "enforce"
 
 
 def crow_patrol(app):
@@ -3399,12 +3416,15 @@ def _crow_peas_for(rows, cols):
 
 
 def _crow_need(par):
-    return int(-(-int(par.get("total", 0) or 0) * CROW_PASS_SHARE // 1))
+    share = float(par.get("share", CROW_PASS_SHARE) or CROW_PASS_SHARE)
+    return int(-(-int(par.get("total", 0) or 0) * share // 1))
 
 
 def setup_crows(app):
+    hard = _realistic(app)
     return {"wave": 0, "total": 0, "left": 0, "taken": 0, "scared": 0,
-            "finished": False, "pattern": ""}
+            "finished": False, "pattern": "", "hard": hard,
+            "share": CROW_HARD_PASS_SHARE if hard else CROW_PASS_SHARE}
 
 
 # -- the patterns -----------------------------------------------------------
@@ -3896,7 +3916,8 @@ def _crow_wave(app, n):
                 par["scared"] = int(par.get("scared", 0) or 0) + 1
             one_done()
         birds.swarm_visit({"tile": tile, "pea": col if col in ("yellow", "green") else "yellow",
-                           "on_take": took, "on_safe": safe}, stay=CROW_STAY_S)
+                           "on_take": took, "on_safe": safe},
+                          stay=(CROW_HARD_STAY_S if par.get("hard") else CROW_STAY_S))
 
     delay = 0
     for t in targets:
@@ -3961,7 +3982,8 @@ def _crow_wave_done(app, n):
         except Exception:
             pass
         return
-    _crow_schedule(app, CROW_WAVE_PAUSE_MS, lambda: _crow_wave(app, n + 1))
+    _crow_schedule(app, (CROW_HARD_WAVE_PAUSE_MS if par.get("hard") else CROW_WAVE_PAUSE_MS),
+                   lambda: _crow_wave(app, n + 1))
 
 
 def _crow_resume(app):
@@ -6223,14 +6245,17 @@ def check_test_cross(app):
     plants, fam = _cross_families(app)
     from collections import Counter
     pooled, pairs_of = {}, {}
+    started = set()          # test crosses made for a trait, offspring or not yet
     for (m, f), traits in fam.items():
         for key, h, o in _test_pairs(plants, m, f):
+            started.add(key)
             c = traits.get(key)
             if not c:
                 continue
             pooled.setdefault(key, Counter()).update(c)
             pairs_of.setdefault(key, (h, o))
     pollinated = _test_pollinated(plants)
+    started.update(pollinated)
     if not pooled:
         n_f1 = sum(1 for s in plants.values() if _is_cross(s))
         crossed = bool(pollinated)
@@ -6256,15 +6281,34 @@ def check_test_cross(app):
         share = c.get(_recessive(key), 0) / tot if tot else 0
         ok = tot >= TEST_NEED and TEST_REC_RANGE[0] <= share <= TEST_REC_RANGE[1]
         return (ok, min(tot, TEST_NEED), tot)
-    key, c = max(pooled.items(), key=score)
+    par = _testx_params(app)
+    pk_ = par.get("quiz_trait_picked")
+    # (the trait the player chose for Cyril's questions leads; else the best)
+    key, c = (pk_, pooled[pk_]) if pk_ in pooled else max(pooled.items(), key=score)
     tot = sum(c.values())
     rec = c.get(_recessive(key), 0)
     share = rec / tot if tot else 0
     data_ok = tot >= TEST_NEED and TEST_REC_RANGE[0] <= share <= TEST_REC_RANGE[1]
-    par = _testx_params(app)
-    if data_ok and not par.get("quiz_set"):
-        h, o = pairs_of[key]
-        par["quiz_set"] = {"key": key, "hyb": h, "other": o}
+    answered = bool(par.get("quiz_ok"))
+    # every trait whose test cross is complete: Cyril's questions are about
+    # one of them, the player's choice when there are several (see
+    # open_testx_quiz). Until answered, it may still change.
+    qual = [k_ for k_, c_ in pooled.items() if score((k_, c_))[0]]
+    if not answered:
+        par["quiz_pairs"] = {k_: list(pairs_of[k_]) for k_ in qual}
+        # (a trait crossed for but with no offspring showing it yet counts
+        # too: 0/12, e.g. flower colour while its peas are still unsown)
+        par["quiz_pending"] = {
+            k_: f"{min(sum((pooled.get(k_) or {}).values()), TEST_NEED)}/{TEST_NEED} offspring"
+            for k_ in started if k_ not in qual}
+        cur_ = (par.get("quiz_set") or {}).get("key")
+        if qual and cur_ not in qual:
+            pick_ = par.get("quiz_trait_picked")
+            k_ = pick_ if pick_ in qual else key if key in qual else qual[0]
+            h_, o_ = pairs_of[k_]
+            par["quiz_set"] = {"key": k_, "hyb": h_, "other": o_}
+        elif not qual:
+            par.pop("quiz_set", None)
     answered = bool(par.get("quiz_ok"))
     h, o = pairs_of[key]
     items = [(f"Hybrid crossed with a recessive plant (plants {h} \u00d7 {o})", True),
@@ -6347,15 +6391,161 @@ def testx_quiz_pending(app):
 
 
 def open_testx_quiz(app):
-    """The Test Cross: Cyril asks what was done and what came of it."""
+    """The Test Cross: Cyril asks what was done and what came of it. With
+    more than one trait's test cross complete, the player first says which
+    one the questions shall be about."""
     if not testx_quiz_pending(app):
         return None
-    k = (_testx_params(app).get("quiz_set") or {}).get("key")
+    par = _testx_params(app)
+    pairs = par.get("quiz_pairs") or {}
+    pending = par.get("quiz_pending") or {}
+    # several traits complete, or one complete and another still under way:
+    # the player chooses (or waits for the other)
+    if ((len(pairs) > 1 or (pairs and pending))
+            and par.get("quiz_trait_picked") not in pairs):
+        return _open_testx_trait_choice(app, pairs, pending)
+    k = (par.get("quiz_set") or {}).get("key")
     return _open_cyril_quiz(
         app, "testx", k, lambda: _testx_questions(app), lambda: _testx_params(app),
         "Your test cross, Gregor! Three questions.",
         "Tell me what you did and what came of it. The TIE shows the hybrid's family and "
         "the offspring of the cross. Answer all three rightly, and the mission is yours.")
+
+
+def _open_testx_trait_choice(app, pairs, pending=None):
+    """»Which of your test crosses shall we talk about?« — one button for
+    each trait whose test cross is complete; the ones still under way shown
+    faint, to wait for."""
+    def _set(par, k):
+        h, o = (pairs.get(k) or [None, None])[:2]
+        par["quiz_set"] = {"key": k, "hyb": h, "other": o}
+    return _open_quiz_trait_choice(
+        app, "testx", _testx_params, list(pairs), _set, lambda: open_testx_quiz(app),
+        "Your test cross, Gregor!",
+        {k: f"plants {(pairs.get(k) or ['?', '?'])[0]} \u00d7 {(pairs.get(k) or ['?', '?'])[1]}"
+         for k in pairs}, pending=pending)
+
+
+def _open_quiz_trait_choice(app, name, par_fn, keys, set_fn, reopen, title, captions=None,
+                            pending=None):
+    """Before Abbot Cyril's questions, when the player's results are
+    complete for more than one trait: »Which one shall we talk about?«
+    One card per trait; the choice is kept (par["quiz_trait_picked"])."""
+    old = getattr(app, f"_{name}_q_win", None)
+    try:
+        if old is not None and old.winfo_exists():
+            old.lift()
+            return old
+    except Exception:
+        pass
+    import time as _t
+    bg = getattr(app, "INSPECTOR_BG", BG)
+    win = tk.Toplevel(app.root)
+    win.withdraw()
+    setattr(app, f"_{name}_q_win", win)
+    win.title("Abbot Cyril Napp asks")
+    win.configure(bg=bg)
+    win.resizable(False, False)
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    outer = tk.Frame(win, bg=bg, padx=24, pady=18)
+    outer.pack(fill="both", expand=True)
+    tk.Label(outer, text=title, font=("Segoe UI", 18, "bold"),
+             bg=bg, fg=INK).pack(anchor="w")
+    pending = {k: v for k, v in (pending or {}).items() if k not in keys}
+    tk.Label(outer, text=(("Your results are complete for more than one trait. Which "
+                           "one shall we talk about?") if len(keys) > 1 else
+                          (f"Your {_TRAIT_NAME.get(keys[0], keys[0])} results are complete. "
+                           "Shall we talk about them now? If you would rather go on with "
+                           "another trait still under way, wait for it.")),
+             font=("Segoe UI", 14), bg=bg, fg=INK, wraplength=560, justify="left"
+             ).pack(anchor="w", pady=(6, 12))
+    row = tk.Frame(outer, bg=bg)
+    row.pack(anchor="w")
+
+    def _close():
+        setattr(app, f"_{name}_q_closed", _t.time())
+        setattr(app, f"_{name}_q_wait", 45)
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
+    def _pick(k):
+        par = par_fn(app)
+        if par.get("quiz_trait_picked") != k:
+            par.pop("quiz_draft", None)          # (answers for another trait go)
+            par.pop("quiz_stage", None)
+        par["quiz_trait_picked"] = k
+        set_fn(par, k)
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        try:
+            app.root.after(150, reopen)
+        except Exception:
+            pass
+    order = [t for t, *_r in TRAITS]
+    for k in sorted(keys, key=lambda t: order.index(t) if t in order else 99):
+        card = tk.Frame(row, bg=CARD, highlightthickness=1, highlightbackground="#d8ccb0",
+                        padx=12, pady=8, cursor="hand2")
+        card.pack(side="left", padx=(0, 10))
+        pics = tk.Frame(card, bg=CARD)
+        pics.pack()
+        for f_ in (_dominant(k), _recessive(k)):
+            try:
+                _photo_label(pics, _trait_pil(k, f_, 34), CARD).pack(side="left", padx=2)
+            except Exception:
+                pass
+        tk.Label(card, text=_TRAIT_NAME.get(k, k).capitalize(), font=("Segoe UI", 13, "bold"),
+                 bg=CARD, fg=INK).pack()
+        if (captions or {}).get(k):
+            tk.Label(card, text=captions[k], font=("Segoe UI", 11), bg=CARD,
+                     fg=MUTED).pack()
+        for w_ in [card, pics] + list(card.winfo_children()) + list(pics.winfo_children()):
+            _click(app, w_, lambda e=None, k=k: _pick(k))
+    # traits still under way: faint, not to choose yet
+    for k in sorted(pending, key=lambda t: order.index(t) if t in order else 99):
+        card = tk.Frame(row, bg=bg, highlightthickness=1, highlightbackground="#e2d9c4",
+                        padx=12, pady=8)
+        card.pack(side="left", padx=(0, 10))
+        pics = tk.Frame(card, bg=bg)
+        pics.pack()
+        for f_ in (_dominant(k), _recessive(k)):
+            try:
+                im_ = _trait_pil(k, f_, 34)
+                if im_ is not None:
+                    a_ = im_.getchannel("A").point(lambda v: int(v * 0.35))
+                    im_ = im_.copy()
+                    im_.putalpha(a_)
+                _photo_label(pics, im_, bg).pack(side="left", padx=2)
+            except Exception:
+                pass
+        tk.Label(card, text=_TRAIT_NAME.get(k, k).capitalize(), font=("Segoe UI", 13, "bold"),
+                 bg=bg, fg=MUTED).pack()
+        tk.Label(card, text=f"still under way: {pending[k]}", font=("Segoe UI", 11, "italic"),
+                 bg=bg, fg=MUTED).pack()
+    bar = tk.Frame(outer, bg=bg)
+    bar.pack(fill="x", pady=(14, 0))
+    later = tk.Label(bar, text=("Wait for it" if pending and len(keys) == 1 else "Later"),
+                     font=("Segoe UI", 14), bg="#e8e0cf", fg=INK,
+                     padx=14, pady=5, cursor="hand2")
+    later.pack(side="right")
+    _click(app, later, _close)
+    win.protocol("WM_DELETE_WINDOW", _close)
+    try:
+        win.update_idletasks()
+        ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - ww) // 2
+        y = app.root.winfo_rooty() + (app.root.winfo_height() - wh) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except Exception:
+        pass
+    win.deiconify()
+    return win
 
 
 # ---------------------------------------------------------------------------
@@ -6846,14 +7036,28 @@ def check_one_two_one(app):
         _k, e = item
         n = len(e["pure"]) + len(e["hyb"])
         return (n >= OTO_NEED and e["pure"] and e["hyb"], min(n, OTO_NEED), len(e["open"]))
-    key, e = max(tests.items(), key=score)
+    pk_ = par.get("quiz_trait_picked")
+    # (the trait the player chose for Cyril's questions leads; else the best)
+    key, e = (pk_, tests[pk_]) if pk_ in tests else max(tests.items(), key=score)
     pure, hyb, opn = e["pure"], e["hyb"], e["open"]
     n = len(pure) + len(hyb)
     dom, rec = _dominant(key), _recessive(key)
     data_ok = n >= OTO_NEED and bool(pure) and bool(hyb)
-    if data_ok and not par.get("quiz_set"):
-        par["quiz_set"] = {"key": key}
     answered = bool(par.get("quiz_ok"))
+    if not answered:
+        # every trait tested enough: the questions are about one of them,
+        # the player's choice when there are several (open_oto_quiz)
+        qual = [k_ for k_, e_ in tests.items() if score((k_, e_))[0]]
+        par["quiz_traits"] = qual
+        par["quiz_pending"] = {
+            k_: f"{min(len(e_['pure']) + len(e_['hyb']), OTO_NEED)}/{OTO_NEED} tested"
+            for k_, e_ in tests.items()
+            if k_ not in qual and (e_["pure"] or e_["hyb"] or e_["open"])}
+        cur_ = (par.get("quiz_set") or {}).get("key")
+        if qual and cur_ not in qual:
+            par["quiz_set"] = {"key": pk_ if pk_ in qual else key if key in qual else qual[0]}
+        elif not qual:
+            par.pop("quiz_set", None)
     need = OTO_PURE_SEEDS if key in SEED_TRAITS else OTO_PURE_PLANTS
     unit = "peas" if key in SEED_TRAITS else "offspring"
 
@@ -7050,7 +7254,15 @@ def oto_quiz_pending(app):
 def open_oto_quiz(app):
     if not oto_quiz_pending(app):
         return None
-    k = (_oto_params(app).get("quiz_set") or {}).get("key")
+    par = _oto_params(app)
+    qual = par.get("quiz_traits") or []
+    pending = par.get("quiz_pending") or {}
+    if ((len(qual) > 1 or (qual and pending))
+            and par.get("quiz_trait_picked") not in qual):
+        return _open_quiz_trait_choice(
+            app, "oto", _oto_params, qual, lambda p, k: p.__setitem__("quiz_set", {"key": k}),
+            lambda: open_oto_quiz(app), "Your F2 plants, Gregor!", pending=pending)
+    k = (par.get("quiz_set") or {}).get("key")
     def _pic(parent, bg):
         import mission_diagrams as _md
         return _md.F2F3Picture(parent, bg, reveal_at=2)
@@ -8939,7 +9151,8 @@ def ex_weevils(app, parent, bg):
     # the helix in small: purple and white flowers
     _ex_row(f, bg, parts + [("i", "flower_color", "purple", 40), ("i", "flower_color", "white", 40),
                             ("i", "flower_color", "purple", 40)]).pack()
-    _caption(f, bg, f"catch {WEEVIL_NEED} weevils before they creep into the flowers")
+    _caption(f, bg, f"catch {WEEVIL_NEED} weevils ({WEEVIL_HARD_NEED} on Realistic) before "
+                    "they creep into the flowers")
     return f
 
 
@@ -9204,7 +9417,9 @@ MISSIONS = [
         "title": "Weevil Patrol",
         "short": "Weevil Patrol",
         "aim": (f"A garden in full bloom, laid out as a double helix, and pea weevils "
-                f"everywhere: catch {WEEVIL_NEED} of them before they creep into the flowers."),
+                f"everywhere: catch {WEEVIL_NEED} of them ({WEEVIL_HARD_NEED} on Realistic, "
+                "where they come in greater numbers and faster) before they creep into the "
+                "flowers."),
         "background": (
             "Mendel feared the pea weevil, Bruchus pisi: it creeps into the flowers to eat "
             "the pollen and may carry pollen from one flower to another, spoiling a careful "
@@ -9216,15 +9431,18 @@ MISSIONS = [
             "Click a weevil to catch it, before it creeps into a flower.",
             "If one gets in, Abbot Cyril shows you the spoiled flower: remove it in the "
             "Inspect window (it is marked with a little beetle).",
-            f"Needed: {WEEVIL_NEED} weevils caught (and a spoiled flower, if one got in, "
-            "removed).",
+            f"Needed: {WEEVIL_NEED} weevils caught, {WEEVIL_HARD_NEED} on Realistic (and a "
+            "spoiled flower, if one got in, removed).",
+            f"On Realistic the weevils come more often, up to seven at once, and they are "
+            "quicker on their feet.",
         ],
         "setup": setup_weevils,
         "after_accept": build_weevil_garden,
         "check": check_weevils,
         "achievement": "Weevil Patrol",
-        "congrats": (f"{WEEVIL_NEED} weevils caught! Not one of your crosses will be spoiled "
-                     "by them. Keeping your experiments clean is half the work, Gregor."),
+        "congrats": (lambda app: f"{_weevil_need(getattr(app, '_active_mission_params', None) or {})} "
+                     "weevils caught! Not one of your crosses will be spoiled by them. Keeping "
+                     "your experiments clean is half the work, Gregor."),
     },
     {
         "key": CROW_KEY,
@@ -9234,7 +9452,7 @@ MISSIONS = [
         "short": "Crow Patrol",
         "aim": ("Freshly sown peas, laid out in a pattern, and hungry crows: first one, then "
                 f"two, up to {CROW_WAVES} at once. Scare them off and save at least half "
-                "of the peas."),
+                "of the peas (two thirds on Realistic)."),
         "background": (
             "Crows and rooks follow the sower: a freshly sown pea lies just under the "
             "soil, and a crow finds it at once. In Mendel's day boys were paid a few "
@@ -9247,6 +9465,8 @@ MISSIONS = [
             "Click a crow to scare it off, before it has dug up its pea.",
             f"Needed: at least half of the peas still in the ground after wave {CROW_WAVES}. "
             "Your best result is kept.",
+            "On Realistic: two thirds of the peas to save, and the crows are bolder (they "
+            "dig sooner) and come with shorter breaks between the waves.",
         ],
         "diagram": "diagram_crow_waves",
         "setup": setup_crows,
@@ -10340,7 +10560,12 @@ def check_all(app, announce=True):
     app._garden_mission_short = str(m.get("short") or m.get("title") or "")
     _refresh_indicator(app)
     if announce:
-        extra = [f"\u2605  Achievement unlocked: {m['achievement']}"] if new else []
+        extra = ([] if not new else
+                 [f"\u2605  Earned again, on Realistic: {m['achievement']} (a gold laurel wreath)"]
+                 if m["key"] in (before or {}) else
+                 [f"\u2605  Achievement unlocked: {m['achievement']}"
+                  + (" \u2014 on Realistic, with a gold laurel wreath"
+                     if app._earns_realistic(m["key"]) else "")])
         try:
             after = app._load_achievements()
         except Exception:

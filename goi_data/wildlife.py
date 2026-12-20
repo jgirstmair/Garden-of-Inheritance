@@ -113,6 +113,10 @@ PATROL_DEFS = [
 ]
 PATROL_SPAWN_CHANCE = 0.55
 PATROL_MAX_ACTIVE = 5
+# On Realistic: more of them at once, more often, and quicker on their feet
+PATROL_HARD_SPAWN_CHANCE = 0.75
+PATROL_HARD_MAX_ACTIVE = 7
+PATROL_HARD_WALK = 1.35
 
 # ---------------------------------------------------------------------------
 # Timing (milliseconds)
@@ -828,6 +832,11 @@ class _Creature:
         dx, dy = tx - self.cx, ty - self.cy
         dist = math.hypot(dx, dy)
         step_px = BRUCHUS_WALK_PX * _walk_step_ms() / BRUCHUS_WALK_STEP_MS
+        try:
+            if self.mgr._patrol_hard():
+                step_px *= PATROL_HARD_WALK          # (Weevil Patrol on Realistic)
+        except Exception:
+            pass
         if dist <= step_px:
             self.cx, self.cy = tx, ty
             self._move_item()
@@ -1059,7 +1068,7 @@ class WildlifeManager:
             eligible = self._count_eligible_tiles()
             patrol = self._patrol()
             dynamic_cap = max(1, min(6 if DEBUG_ALL_BRUCHUS else
-                                     (PATROL_MAX_ACTIVE if patrol else MAX_ACTIVE), eligible))
+                                     (self._patrol_max() if patrol else MAX_ACTIVE), eligible))
 
             defs = CREATURE_DEFS
             if DEBUG_ALL_BRUCHUS:
@@ -1078,7 +1087,7 @@ class WildlifeManager:
                 if pods_only and not self._any_pods():
                     continue
                 chance = (0.9 if DEBUG_ALL_BRUCHUS else
-                          PATROL_SPAWN_CHANCE * (weight / 8.0) if patrol else
+                          self._patrol_spawn() * (weight / 8.0) if patrol else
                           SPAWN_CHANCE * (weight / 8.0))
                 if random.random() < chance:
                     self._spawn(type_name, pods_only, random.choice(pool))
@@ -1199,7 +1208,7 @@ class WildlifeManager:
         if not self._is_daytime() or not self._is_season() or self._is_wet():
             return
         eligible = self._count_eligible_tiles()
-        if len(self._active) >= max(1, min(PATROL_MAX_ACTIVE if self._patrol() else MAX_ACTIVE,
+        if len(self._active) >= max(1, min(self._patrol_max() if self._patrol() else MAX_ACTIVE,
                                            eligible)):
             return
         # The next visitor is drawn afresh by the usual weights — otherwise a
@@ -1529,6 +1538,16 @@ class WildlifeManager:
             return bool(_ms.weevil_patrol(self.app))
         except Exception:
             return False
+
+    def _patrol_hard(self) -> bool:
+        """Weevil Patrol on Realistic."""
+        return self._patrol() and getattr(self.app, "_season_mode", "off") == "enforce"
+
+    def _patrol_max(self) -> int:
+        return PATROL_HARD_MAX_ACTIVE if self._patrol_hard() else PATROL_MAX_ACTIVE
+
+    def _patrol_spawn(self) -> float:
+        return PATROL_HARD_SPAWN_CHANCE if self._patrol_hard() else PATROL_SPAWN_CHANCE
 
     def _count_eligible_tiles(self) -> int:
         """Plants in flower, and plots with flowers in their grass."""

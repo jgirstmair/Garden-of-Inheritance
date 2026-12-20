@@ -4499,10 +4499,20 @@ class GardenApp(InspectorMixin):
                 and not str(key).startswith("tutorial")):
             return False
         data = self._load_achievements()
-        if key in data:
-            return False
         import datetime
-        data[key] = datetime.datetime.now().strftime("%d %b %Y")
+        today = datetime.datetime.now().strftime("%d %b %Y")
+        real = self._earns_realistic(key)
+        rd = data.get(self.REALISTIC_ACH_KEY)
+        rd = rd if isinstance(rd, dict) else {}
+        new_basic = key not in data
+        new_real = real and key not in rd
+        if not (new_basic or new_real):
+            return False
+        if new_basic:
+            data[key] = today
+        if new_real:
+            rd[key] = today
+            data[self.REALISTIC_ACH_KEY] = rd
         try:
             os.makedirs(os.path.dirname(self._achievements_file()), exist_ok=True)
             with open(self._achievements_file(), "w", encoding="utf-8") as f:
@@ -4510,7 +4520,107 @@ class GardenApp(InspectorMixin):
         except Exception:
             pass
         self._ring_bell()
+        if new_real:
+            try:
+                self.root.after(400, lambda: self._show_laurel_popup(key, again=not new_basic))
+            except Exception:
+                pass
         return True
+
+    # Achievements earned on Realistic get a gold laurel wreath: the ones of
+    # the garden itself (missions, laws, crossing), in a garden on Realistic
+    # the whole time. Stored in achievements.json under this key.
+    REALISTIC_ACH_KEY = "__realistic__"
+    REALISTIC_ACH_EXTRA = ("crows_all", "first_cross", "self_by_hand", "pooled_three",
+                           "lucky_proof")
+
+    def _realistic_eligible(self, key):
+        k = str(key)
+        return (k.startswith("mission_") or k.startswith("law_")
+                or k in self.REALISTIC_ACH_EXTRA)
+
+    def _earns_realistic(self, key):
+        return (self._realistic_eligible(key)
+                and getattr(self, "_season_mode", "off") == "enforce"
+                and bool(getattr(self, "_garden_all_realistic", False))
+                and not getattr(self, "_tutorial_active", False))
+
+    def _laurel_photo(self, size=24, dim=False):
+        cache = self.__dict__.setdefault("_laurel_photos", {})
+        k = (size, dim)
+        if k not in cache:
+            try:
+                import laurel
+                cache[k] = ImageTk.PhotoImage(laurel.laurel_image(size, dim=dim),
+                                              master=self.root)
+            except Exception:
+                cache[k] = None
+        return cache[k]
+
+    def _show_laurel_popup(self, key, again=False):
+        """A small golden note at the top of the garden: an achievement
+        earned on Realistic (»Earned again, on Realistic« when it was
+        already there from Casual). Goes by itself after a few seconds, or
+        on a click."""
+        title = next((t for k, t, _d in self.ACHIEVEMENTS if k == key), str(key))
+        # one at a time: a second (a law and its mission together) waits
+        try:
+            old = getattr(self, "_laurel_win", None)
+            if old is not None and old.winfo_exists():
+                self.__dict__.setdefault("_laurel_queue", []).append((key, again))
+                return
+        except Exception:
+            pass
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+        self._laurel_win = win
+        bg = "#FBF3D9"
+        fr = tk.Frame(win, bg=bg, highlightthickness=2, highlightbackground="#D4A017",
+                      padx=16, pady=10)
+        fr.pack()
+        ph = self._laurel_photo(56)
+        if ph is not None:
+            tk.Label(fr, image=ph, bg=bg).pack(side="left", padx=(0, 12))
+        col = tk.Frame(fr, bg=bg)
+        col.pack(side="left")
+        tk.Label(col, text=("Earned again, on Realistic" if again else
+                            "Achievement unlocked on Realistic"),
+                 font=("Segoe UI", 11, "italic"), bg=bg, fg="#8a6a10").pack(anchor="w")
+        tk.Label(col, text=title, font=("Segoe UI", 15, "bold"), bg=bg,
+                 fg="#3b2a1a").pack(anchor="w")
+        tk.Label(col, text="A gold laurel wreath for it, under Mendel's own conditions.",
+                 font=("Segoe UI", 10), bg=bg, fg="#6b5a44").pack(anchor="w")
+
+        def _close(e=None):
+            try:
+                if not win.winfo_exists():
+                    return
+                win.destroy()
+            except Exception:
+                return
+            q_ = self.__dict__.get("_laurel_queue") or []
+            if q_:
+                k_, a_ = q_.pop(0)
+                self.root.after(300, lambda: self._show_laurel_popup(k_, again=a_))
+        for w in (win, fr, col) + tuple(col.winfo_children()) + tuple(fr.winfo_children()):
+            try:
+                w.bind("<Button-1>", _close)
+            except Exception:
+                pass
+        try:
+            win.update_idletasks()
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
+            y = self.root.winfo_rooty() + 90
+            win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except Exception:
+            pass
+        win.deiconify()
+        win.after(6000, _close)
 
     def _ring_bell(self, full=True):
         """Rings one of the monastery bells (sounds/bell1.ogg or bell2.ogg,
@@ -5222,10 +5332,19 @@ class GardenApp(InspectorMixin):
         head = tk.Frame(win, bg=BG, padx=22, pady=14)
         head.pack(fill="x")
         n_got = len([k for k, *_ in self.ACHIEVEMENTS if k in got])
+        real = got.get(self.REALISTIC_ACH_KEY)
+        real = real if isinstance(real, dict) else {}
+        n_real = len([k for k, *_ in self.ACHIEVEMENTS if k in real])
         tk.Label(head, text="Achievements", font=("Segoe UI", 16, "bold"), bg=BG,
                  fg=INK).pack(side="left")
         tk.Label(head, text=f"{n_got} of {len(self.ACHIEVEMENTS)} earned",
                  font=("Segoe UI", 11, "italic"), bg=BG, fg="#6b5a44").pack(side="left", padx=(12, 0), pady=(4, 0))
+        if n_real:
+            ph_ = self._laurel_photo(22)
+            if ph_ is not None:
+                tk.Label(head, image=ph_, bg=BG).pack(side="left", padx=(12, 2), pady=(4, 0))
+            tk.Label(head, text=f"{n_real} on Realistic", font=("Segoe UI", 11, "italic"),
+                     bg=BG, fg="#8a6a10").pack(side="left", pady=(4, 0))
 
         # scrolling area
         body = tk.Frame(win, bg=BG)
@@ -5277,6 +5396,18 @@ class GardenApp(InspectorMixin):
                 if earned:
                     tk.Label(top, text=got.get(key, ""), font=("Segoe UI", 12, "italic"),
                              bg=cbg, fg="#8a7a50").pack(side="right")
+                # the laurel wreath: earned on Realistic (faint: not yet)
+                if self._realistic_eligible(key) and (earned or key in real):
+                    on_ = key in real
+                    ph_ = self._laurel_photo(24, dim=not on_)
+                    if ph_ is not None:
+                        lw_ = tk.Label(top, image=ph_, bg=cbg)
+                        lw_.pack(side="right", padx=(0, 8))
+                        try:
+                            _attach_tooltip(lw_, (f"Earned on Realistic ({real[key]})" if on_
+                                                  else "Not yet earned on Realistic"))
+                        except Exception:
+                            pass
                 tk.Label(txt, text=desc, font=("Segoe UI", 11), bg=cbg,
                          fg=("#5a4a20" if earned else "#9a9080"), wraplength=480,
                          justify="left").pack(anchor="w")
@@ -11208,6 +11339,9 @@ class GardenApp(InspectorMixin):
         _hk('<Shift-G>', lambda e: self._on_genetics())
         
         # Select all tiles (plants + empty + dead)
+        # Ctrl+F: find a plant by its number (see _open_find_plant)
+        _hk('<Control-f>', lambda e: self._open_find_plant())
+        _hk('<Control-F>', lambda e: self._open_find_plant())
         _hk('<Control-a>', lambda e: self._on_select_all())
         _hk('<Control-A>', lambda e: self._on_select_all())
         if sys.platform == "darwin":   # ⌘A on the Mac
@@ -11957,6 +12091,8 @@ class GardenApp(InspectorMixin):
 
         view_menu.add_command(label="Monastery (Map)…", command=self._open_monastery_popup)
         view_menu.add_separator()
+        view_menu.add_command(label="Find a Plant…", accelerator="Ctrl+F",
+                              command=self._open_find_plant)
         view_menu.add_command(label="Inspect Plant…", accelerator="I",
                               command=self._on_inspect_button)
         view_menu.add_command(label="Genotype Viewer…", accelerator="Shift+G",
@@ -18245,6 +18381,9 @@ class GardenApp(InspectorMixin):
         plantable_tiles = [t for t in self.selected_tiles if t.is_free_for_planting()]
 
         menu = tk.Menu(self.root, tearoff=False, font=("Segoe UI", 12))
+        menu.add_command(label="Find a Plant…", accelerator="Ctrl+F",
+                         command=self._open_find_plant)
+        menu.add_separator()
 
         if len(plantable_tiles) > 0:
             # Mirror empty-tile actions
@@ -18372,6 +18511,173 @@ class GardenApp(InspectorMixin):
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             menu.grab_release()
+
+    def _open_find_plant(self):
+        """»Find a Plant«: the player types a plant's number, and that plant
+        is selected (its garden, »1« or »2«, shown first if it grows in the
+        other one)."""
+        if getattr(self, "_tutorial_active", False):
+            try:
+                if self._tut_blocks_tile(None):
+                    return
+            except Exception:
+                pass
+        old = getattr(self, "_find_plant_win", None)
+        try:
+            if old is not None and old.winfo_exists():
+                old.lift()
+                old._entry.focus_force()
+                return
+        except Exception:
+            pass
+        bg = "#F5EEE0"
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        self._find_plant_win = win
+        win.title("Find a Plant")
+        win.configure(bg=bg)
+        win.resizable(False, False)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        outer = tk.Frame(win, bg=bg, padx=22, pady=16)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="Find a plant", font=("Segoe UI", 16, "bold"), bg=bg,
+                 fg="#3b2a1a").pack(anchor="w")
+        tk.Label(outer, text="Enter its number: the plant is selected in the garden.",
+                 font=("Segoe UI", 11), bg=bg, fg="#6b5a44").pack(anchor="w", pady=(2, 10))
+        row = tk.Frame(outer, bg=bg)
+        row.pack(anchor="w")
+        try:
+            import plant_id as _pid
+            ph = _pid.photo(win, 32)
+            if ph is not None:
+                lb = tk.Label(row, image=ph, bg=bg)
+                lb.image = ph
+                lb.pack(side="left", padx=(0, 6))
+        except Exception:
+            pass
+        var = tk.StringVar(win)
+        ent = tk.Entry(row, textvariable=var, width=8, font=("Segoe UI", 16), justify="center",
+                       relief="solid", bd=1)
+        ent.pack(side="left")
+        win._entry = ent
+        msg = tk.Label(outer, text="", font=("Segoe UI", 11, "italic"), bg=bg, fg="#a0522d",
+                       wraplength=320, justify="left")
+        msg.pack(anchor="w", pady=(8, 0))
+        bar = tk.Frame(outer, bg=bg)
+        bar.pack(fill="x", pady=(10, 0))
+
+        def _go(e=None):
+            txt = re.sub(r"[^0-9]", "", var.get() or "")
+            if not txt:
+                msg.configure(text="Please enter a plant number, e.g. 137.")
+                return "break"
+            found, why = self._select_plant_by_number(txt)
+            if found:
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+            else:
+                msg.configure(text=why)
+                ent.select_range(0, "end")
+            return "break"
+
+        def _cancel(e=None):
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        _make_flat_button_raw(bar, "Find", _go, bg="#7A9A3C", fg="white",
+                              font=("Segoe UI", 12, "bold")).pack(side="right")
+        _make_flat_button_raw(bar, "Cancel", _cancel, bg="#e8e0cf", fg="#3b2a1a",
+                              font=("Segoe UI", 12)).pack(side="right", padx=(0, 8))
+        ent.bind("<Return>", _go)
+        ent.bind("<KP_Enter>", _go)
+        win.bind("<Escape>", _cancel)
+        win.protocol("WM_DELETE_WINDOW", _cancel)
+        try:
+            win.update_idletasks()
+            ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - ww) // 2
+            y = self.root.winfo_rooty() + (self.root.winfo_height() - wh) // 3
+            win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except Exception:
+            pass
+        win.deiconify()
+        try:
+            win.after(50, ent.focus_force)
+        except Exception:
+            pass
+
+    def _select_plant_by_number(self, num):
+        """Selects the growing plant with this number (in whichever bed it
+        is). (True, "") — or (False, why not)."""
+        num = str(num).strip()
+        hit = None
+        for pi, tiles_ in enumerate(getattr(self, "_plot_tiles", None) or [self.tiles]):
+            for t in tiles_:
+                p = getattr(t, "plant", None)
+                if p is not None and str(getattr(p, "id", "")) == num:
+                    hit = (pi, t)
+                    break
+            if hit:
+                break
+        if hit is None:
+            known = False
+            try:
+                arch = (self._serialize_garden_state().get("archive") or {}).get("plants") or {}
+                known = num in arch or any(str(k) == num for k in arch)
+            except Exception:
+                pass
+            return False, (f"Plant {num} is no longer growing in the garden. The TIE still "
+                           "knows it." if known else f"There is no plant {num} in this garden.")
+        pi, tile = hit
+        if pi != getattr(self, "active_plot_index", 0):
+            if not self._plot_open(pi):
+                return False, f"Plant {num} grows in a part of the garden not open yet."
+            self._switch_to_plot(pi)
+        try:
+            for t in list(getattr(self, "selected_tiles", set()) or []):
+                t.selected = False
+            self.selected_tiles = {tile}
+            tile.selected = True
+        except Exception:
+            pass
+        self.selected_index = getattr(tile, "idx", None)
+        self.multi_selected_indices = ({self.selected_index}
+                                       if self.selected_index is not None else set())
+        try:
+            self._kb_anchor_index = self.selected_index
+        except Exception:
+            pass
+        try:
+            self.render_all()
+        except Exception:
+            pass
+        self._flash_tile(tile)
+        bed = (f" (garden {pi + 1})" if len(getattr(self, "_plot_tiles", []) or []) > 1 else "")
+        self._toast(f"Plant {num} selected{bed}.", level="info")
+        return True, ""
+
+    def _flash_tile(self, tile, n=6):
+        """A few gold blinks round a tile: »here it is«."""
+        def step(k):
+            try:
+                if not tile.winfo_exists():
+                    return
+                tile.delete("find_flash")
+                if k % 2 == 0 and k < n:
+                    w, h = tile.winfo_width(), tile.winfo_height()
+                    tile.create_rectangle(3, 3, w - 3, h - 3, outline="#E8B931", width=4,
+                                          tags=("find_flash",))
+                if k < n:
+                    tile.after(220, lambda: step(k + 1))
+            except Exception:
+                pass
+        step(0)
 
     def _select_all_siblings(self, tile: TileCanvas):
         """
@@ -22199,6 +22505,16 @@ class GardenApp(InspectorMixin):
             data.setdefault("ui_settings", {})["weather_seed"] = random.randrange(1, 10 ** 9)
         except Exception:
             pass
+        # the difficulty the player is on now, not the launch's (a mission's
+        # garden on Realistic stays on Realistic)
+        try:
+            if not getattr(self, "_tutorial_active", False):
+                data["ui_settings"]["season_mode"] = getattr(self, "_season_mode", "off")
+                # (a brand-new garden: on Realistic from the start, if it is on it)
+                data["ui_settings"]["all_realistic"] = (
+                    getattr(self, "_season_mode", "off") == "enforce")
+        except Exception:
+            pass
         return data
 
     def _on_new_garden_now(self):
@@ -25076,6 +25392,7 @@ class GardenApp(InspectorMixin):
             'grid_rows': ROWS,
             'grid_cols': COLS,
             'season_mode': getattr(self, '_season_mode', 'off'),
+            'all_realistic': bool(getattr(self, '_garden_all_realistic', False)),
             # random weather: which of Mendel's months each month plays
             'weather_seed': int(getattr(getattr(self, '_climate_v2', None), 'play_seed', 0) or 0),
         }
@@ -25418,6 +25735,11 @@ class GardenApp(InspectorMixin):
                 self._difficulty_var.set(_sm)
             except Exception:
                 pass
+        # On Realistic the whole time (achievements earned here get the
+        # laurel wreath). Older saves on Realistic: given the benefit.
+        if not getattr(self, "_tutorial_active", False):
+            self._garden_all_realistic = (
+                str(_sm) == "enforce" and bool(ui_settings.get("all_realistic", True)))
         self.auto_water_ff.set(ui_settings.get('auto_water_ff', False))
         self.auto_water_normal.set(ui_settings.get('auto_water_normal', False))
         # self.cross_random removed (non-functional legacy setting)
@@ -25942,7 +26264,8 @@ class GardenApp(InspectorMixin):
                 "a mission runs, its badge sits there too: rest the mouse on it for the "
                 "checklist, click it for the mission card.",
                 "Middle: the garden. Click a plot to select it; the arrow keys move the "
-                "selection, Shift + arrows select a row or column, " + mod + " + A everything.",
+                "selection, Shift + arrows select a row or column, " + mod + " + A everything. "
+                "Find a plant by its number: " + mod + " + F, or right-click ▸ Find a Plant.",
                 "Right of the garden: »1« / »2« switch between your two gardens (keys 1, 2).",
                 "Bottom: messages, and the row of Mendel's laws with »Unlock«.",
                 "Right-click a plot for a menu of everything you can do there.",
@@ -26507,6 +26830,14 @@ class GardenApp(InspectorMixin):
             h("Achievements")
             p("View ▸ Achievements: each mission brings one, and so do many things along "
               "the way — the laws, weevils caught, a plant every visitor has been to …")
+            try:
+                import laurel as _lr
+                strip([(_lr.laurel_image(96), "earned on Realistic", 40)])
+            except Exception:
+                pass
+            p("Earned on Realistic, the missions, the laws and your crosses get a gold laurel "
+              "wreath as well, even if you have them from Casual already: the garden must "
+              "have been on Realistic the whole time.")
 
         def ch_visitors():
             p("Now and then visitors come into the garden (Game Settings ▸ Wildlife). The "
@@ -26545,6 +26876,7 @@ class GardenApp(InspectorMixin):
                 ("Arrow keys", "Move the selection"),
                 ("Shift + arrows", "Select a row / column"),
                 (mod + " + A", "Select all plots"),
+                (mod + " + F", "Find a plant by its number"),
                 ("1 / 2", "Switch garden"),
                 ("I / Enter", "Inspect"),
                 ("w / Shift+W", "Water selected / all"),
@@ -27379,6 +27711,18 @@ class GardenApp(InspectorMixin):
             self._toast("The tutorial always runs in Casual.", level="info")
             return
         self._season_mode = new_mode
+        # Laurel wreaths only for a garden on Realistic the whole time: a
+        # switch once something grew ends that (an empty garden may still
+        # choose)
+        try:
+            if new_mode != "enforce":
+                self._garden_all_realistic = False
+            elif not self._garden_has_plants():
+                self._garden_all_realistic = True
+            else:
+                self._garden_all_realistic = False
+        except Exception:
+            self._garden_all_realistic = False
         
         # Update existing plants to match new difficulty
         self._update_plants_for_difficulty_change()
