@@ -2824,6 +2824,22 @@ class _PortraitLabel(tk.Label):
         _PortraitLabel._cache[key] = out
         return out
 
+    # (Weevil Patrol: the corner picture is [bud n] [jar n]: how wide the
+    # bud part is, so a hover over it can say what it counts)
+    _overlay_split = 0
+
+    def overlay_part(self, x, y):
+        """"bud", "jar" or None: which part of the corner picture (x, y) is on."""
+        if not self.overlay_hit(x, y):
+            return None
+        split = int(_PortraitLabel._overlay_split or 0)
+        if split <= 0:
+            return "jar"
+        x0 = getattr(self, "_ov_x0", None)
+        if x0 is None:
+            return "jar"
+        return "bud" if x < x0 + split else "jar"
+
     def overlay_hit(self, x, y):
         """True if (x, y) on the label is on the corner picture."""
         ov = _PortraitLabel._overlay
@@ -2839,6 +2855,7 @@ class _PortraitLabel(tk.Label):
         oy = (self.winfo_height() - ih) / 2
         m = self.OVERLAY_MARGIN
         x0, y0 = ox + iw - ov.width - m, oy + ih - ov.height - m
+        self._ov_x0 = x0
         return x0 - 3 <= x <= x0 + ov.width + 3 and y0 - 3 <= y <= y0 + ov.height + 3
 
     def _shown_img(self):
@@ -3709,6 +3726,17 @@ class GardenApp(InspectorMixin):
                 pass
         return locked
 
+    def _weevil_pause_locked(self):
+        """Weevil Patrol, while the weevils still come and time runs: no
+        pausing (it would stop the weevils in their tracks)."""
+        if not getattr(self, "running", False) or getattr(self, "_tutorial_active", False):
+            return False
+        try:
+            import missions as _ms
+            return bool(_ms.weevil_lesson_due(self))
+        except Exception:
+            return False
+
     def _mission_locked_time_buttons(self):
         """The time buttons a mission refuses right now: Weevil Patrol all of
         them, A Season in the Garden Fast Forward (and the sunny skip),
@@ -3717,7 +3745,10 @@ class GardenApp(InspectorMixin):
         if getattr(self, "_tutorial_active", False):
             return frozenset()
         if self._mission_time_locked(quiet=True):
-            return frozenset(("fast_btn", "sunny_ff_btn", "slower_btn", "faster_btn"))
+            out = {"fast_btn", "sunny_ff_btn", "slower_btn", "faster_btn"}
+            if self._weevil_pause_locked():
+                out.add("pause_btn")
+            return frozenset(out)
         try:
             import missions as _ms
             if _ms.crow_time_blocked(self):
@@ -3738,7 +3769,8 @@ class GardenApp(InspectorMixin):
         if locked == shown:
             return
         self._time_lock_shown = locked
-        for attr in ("fast_btn", "sunny_ff_btn", "slower_btn", "faster_btn", "next_phase_btn"):
+        for attr in ("fast_btn", "sunny_ff_btn", "slower_btn", "faster_btn", "next_phase_btn",
+                     "pause_btn"):
             if attr not in locked and attr not in shown:
                 continue                          # (not this lock's business)
             b_ = getattr(self, attr, None)
@@ -5069,15 +5101,58 @@ class GardenApp(InspectorMixin):
                         f = _IF.load_default()
                 txt = str(n)
                 tw = int(_ID.Draw(jar).textlength(txt, font=f)) + 4
-                pil = Image.new("RGBA", (jar.width + tw + 4, jar.height), (0, 0, 0, 0))
-                pil.alpha_composite(jar, (0, 0))
+                # left of the jar: a bud, with the number of weevils that got in
+                bud, btw, btxt = None, 0, ""
+                try:
+                    import missions as _ms
+                    sc = _ms.patrol_score_text(self)
+                    if sc is not None:
+                        btxt = str(sc[2])
+                        bud = Image.open(os.path.join(ICONS_DIR, "bud_purple.png")).convert("RGBA")
+                        bb = bud.getbbox()
+                        if bb:
+                            bud = bud.crop(bb)
+                        k = (jar.height - 8) / float(bud.height)
+                        bud = bud.resize((max(1, int(bud.width * k)), jar.height - 8), Image.LANCZOS)
+                        # a weevil sitting on the bud
+                        try:
+                            wv = Image.open(os.path.join(ICONS_DIR, "wildlife",
+                                                         "bruchus_pisi_frame1.png")).convert("RGBA")
+                            wb = wv.getbbox()
+                            if wb:
+                                wv = wv.crop(wb)
+                            ws = max(8, int(bud.height * 0.42))
+                            wv.thumbnail((ws, ws), Image.LANCZOS)
+                            pad = max(0, wv.width - bud.width // 2)
+                            canvas = Image.new("RGBA", (bud.width + pad, bud.height), (0, 0, 0, 0))
+                            canvas.alpha_composite(bud, (0, 0))
+                            canvas.alpha_composite(wv, (max(0, int(bud.width * 0.55) - wv.width // 2 + pad // 2),
+                                                        max(0, int(bud.height * 0.08))))
+                            bud = canvas
+                        except Exception:
+                            pass
+                        btw = int(_ID.Draw(jar).textlength(btxt, font=f)) + 4
+                except Exception:
+                    bud = None
+                split = (bud.width + btw + 10) if bud is not None else 0
+                pil = Image.new("RGBA", (split + jar.width + tw + 4, jar.height), (0, 0, 0, 0))
                 d = _ID.Draw(pil)
+                if bud is not None:
+                    pil.alpha_composite(bud, (0, jar.height - bud.height - 2))
+                    d.text((bud.width + 2, jar.height - 4), btxt, font=f,
+                           fill=(255, 236, 226, 255), anchor="ls", stroke_width=2,
+                           stroke_fill=(70, 22, 12, 255))
+                pil.alpha_composite(jar, (split, 0))
                 # the number beside the jar: light, with a dark edge (it sits on the picture)
-                d.text((jar.width + 3, jar.height - 4), txt, font=f, fill=(255, 250, 236, 255),
+                d.text((split + jar.width + 3, jar.height - 4), txt, font=f,
+                       fill=(255, 250, 236, 255),
                        anchor="ls", stroke_width=2, stroke_fill=(40, 28, 16, 255))
+                _PortraitLabel._overlay_split = split
             except Exception:
                 logging.debug("weevil jar on the portrait failed", exc_info=True)
                 pil = None
+        if pil is None:
+            _PortraitLabel._overlay_split = 0
         _PortraitLabel._overlay = pil
         _PortraitLabel._overlay_ver += 1
         if host is None:
@@ -5092,18 +5167,57 @@ class GardenApp(InspectorMixin):
             def _click(e):
                 try:
                     if (getattr(self, "_active_mission", None) == "mission_weevils"
-                            and host.overlay_hit(e.x, e.y)):
+                            and host.overlay_part(e.x, e.y) == "jar"):
+                        _tip_hide()
                         self._open_weevil_jar()
                 except Exception:
                     pass
 
+            tip = {"obj": None, "part": None}
+
+            def _tip_text(part):
+                try:
+                    import missions as _ms
+                    sc = _ms.patrol_score_text(self)
+                except Exception:
+                    sc = None
+                if part == "bud":
+                    n = sc[2] if sc else 0
+                    fail = (f"\nThe patrol fails once {sc[3]} have got in." if sc and len(sc) > 3
+                            else "")
+                    return (f"Weevils that got into a bud or flower: {n}.{fail}\n"
+                            "Each such plant is marked with a quill; its note says which flower.")
+                if sc:
+                    return (f"Weevils caught: {sc[0]} of {sc[1]}.\n"
+                            "Click to open the weevil jar.")
+                return "Your weevil jar (click to open it)."
+
+            def _tip_hide(e=None):
+                o = tip["obj"]
+                tip["obj"], tip["part"] = None, None
+                if o is not None:
+                    try:
+                        o._hide()
+                    except Exception:
+                        pass
+
             def _motion(e):
                 try:
-                    host.configure(cursor="hand2" if host.overlay_hit(e.x, e.y) else "")
+                    part = host.overlay_part(e.x, e.y)
+                    host.configure(cursor="hand2" if part == "jar" else "")
+                    if part != tip["part"]:
+                        _tip_hide()
+                        if part is not None:
+                            t = _Tooltip.__new__(_Tooltip)
+                            t.widget, t.text, t.above, t.tip, t._job = (
+                                host, (lambda p=part: _tip_text(p)), False, None, None)
+                            tip["obj"], tip["part"] = t, part
+                            t._show()
                 except Exception:
                     pass
             host.bind("<ButtonRelease-1>", _click, add="+")
             host.bind("<Motion>", _motion, add="+")
+            host.bind("<Leave>", _tip_hide, add="+")
 
     def _refresh_mission_indicator(self):
         """The active mission: a "Mission" badge centred at the top of the
@@ -5543,6 +5657,38 @@ class GardenApp(InspectorMixin):
         if text in old:
             return False
         notes[pid] = (old.rstrip() + "\n" + text) if old.strip() else text
+        try:
+            upd = getattr(self, "_insp_update_note", None)
+            if upd and upd[0] == pid:
+                upd[1]()
+        except Exception:
+            pass
+        try:
+            self.render_all()
+        except Exception:
+            pass
+        return True
+
+    def _remove_auto_note(self, pid, pattern):
+        """Takes a line the game wrote (a compiled regex, or exact text) out
+        of the plant's note; the note goes when nothing is left."""
+        pid = str(pid)
+        notes = getattr(self, "plant_notes", None) or {}
+        old = notes.get(pid)
+        if not old:
+            return False
+        if isinstance(pattern, str):
+            lines = [l for l in old.split("\n") if l.strip() != pattern.strip()]
+            new = "\n".join(lines)
+        else:
+            new = pattern.sub("", old)
+        new = "\n".join(l for l in new.split("\n") if l.strip())
+        if new == old.strip():
+            return False
+        if new:
+            notes[pid] = new
+        else:
+            notes.pop(pid, None)
         try:
             upd = getattr(self, "_insp_update_note", None)
             if upd and upd[0] == pid:
@@ -9289,6 +9435,8 @@ class GardenApp(InspectorMixin):
     
     def _confirm_remove_all(self):
         """Ask once before clearing the entire grid."""
+        if self._mission_blocks_removal():
+            return
         try:
             ok = self._silent_askyesno(
                 "Remove all plants",
@@ -9314,6 +9462,8 @@ class GardenApp(InspectorMixin):
 # Event Handlers
 # ============================================================================
     def _on_remove_all_plants(self):
+        if self._mission_blocks_removal():
+            return
         try:
             self._ga_snapshot_all_live_plants()
         except Exception:
@@ -9613,6 +9763,11 @@ class GardenApp(InspectorMixin):
             plant.sync_reproduction()
         except Exception:
             pass
+        try:
+            import missions as _ms
+            _ms.drop_weevil_notes(self, plant)
+        except Exception:
+            pass
         for attr in ("img_obj", "_icon_key"):
             try:
                 setattr(plant, attr, None)
@@ -9637,6 +9792,11 @@ class GardenApp(InspectorMixin):
         if n:
             try:
                 plant.sync_reproduction()
+            except Exception:
+                pass
+            try:
+                import missions as _ms
+                _ms.drop_weevil_notes(self, plant)
             except Exception:
                 pass
             for attr in ("img_obj", "_icon_key"):
@@ -19371,9 +19531,25 @@ class GardenApp(InspectorMixin):
         except Exception:
             pass
 
+    def _mission_blocks_removal(self):
+        """Weevil Patrol: no plant may be removed (the patrol keeps count of
+        the plants and their spoiled flowers). True (and a word why) then."""
+        if (getattr(self, "_active_mission", None) == "mission_weevils"
+                and not getattr(self, "_tutorial_active", False)):
+            try:
+                self._toast("Not during Weevil Patrol: every plant stays in the bed. "
+                            "(Spoiled flowers are picked off in the Inspect window.)",
+                            level="info")
+            except Exception:
+                pass
+            return True
+        return False
+
     def _on_remove_selected(self):
         indices = self._selected_indices()
         if not indices:
+            return
+        if self._mission_blocks_removal():
             return
 
         removed = 0
@@ -21442,6 +21618,13 @@ class GardenApp(InspectorMixin):
             self._update_speed_colours()        # (»<« grey while paused)
 
     def _toggle_run(self):
+        if self._weevil_pause_locked():
+            try:
+                self._toast("No pausing during Weevil Patrol: the weevils don't wait either.",
+                            level="info")
+            except Exception:
+                pass
+            return
         self.running = not getattr(self, "running", True)
         try:
             # Update button label
@@ -22509,10 +22692,13 @@ class GardenApp(InspectorMixin):
         # garden on Realistic stays on Realistic)
         try:
             if not getattr(self, "_tutorial_active", False):
-                data["ui_settings"]["season_mode"] = getattr(self, "_season_mode", "off")
+                # (a mission card's »Play on« choice, else the current one)
+                mode_ = getattr(self, "_next_garden_mode", None)
+                if mode_ not in ("off", "enforce"):
+                    mode_ = getattr(self, "_season_mode", "off")
+                data["ui_settings"]["season_mode"] = mode_
                 # (a brand-new garden: on Realistic from the start, if it is on it)
-                data["ui_settings"]["all_realistic"] = (
-                    getattr(self, "_season_mode", "off") == "enforce")
+                data["ui_settings"]["all_realistic"] = (mode_ == "enforce")
         except Exception:
             pass
         return data

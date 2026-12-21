@@ -242,9 +242,19 @@ class GardenEnvironment:
         except Exception:
             pass
         
+        # Weevil Patrol: the bed holds still (mostly buds, some open flowers)
+        # until enough weevils are caught
+        hold = False
+        try:
+            import missions as _ms
+            hold = bool(_ms.weevil_lesson_due(getattr(self, "_app", None)))
+        except Exception:
+            hold = False
         # Update all plants for new day
         for plant in list(self.plants):
             if plant.alive:
+                if hold:
+                    continue
                 # Age the plant
                 plant.days_since_planting = int(plant.days_since_planting) + 1
                 

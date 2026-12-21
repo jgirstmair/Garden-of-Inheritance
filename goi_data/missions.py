@@ -3077,7 +3077,10 @@ def _wparams(app):
 
 def note_weevil_caught(app):
     if weevil_patrol(app):
+        if weevil_patrol_over(app):
+            return                        # (the patrol is over: not counted)
         _wparams(app)["caught"] += 1
+        _patrol_score(app)
         try:
             check_all(app)
         except Exception:
@@ -3085,8 +3088,34 @@ def note_weevil_caught(app):
 
 
 def note_weevil_in_flower(app):
-    if weevil_patrol(app):
-        _wparams(app)["crept"] += 1
+    if weevil_patrol(app) and not weevil_patrol_over(app):
+        par = _wparams(app)
+        par["crept"] += 1
+        by_day = par.setdefault("in_by_day", {})
+        dk = _today_key(app)
+        by_day[dk] = int(by_day.get(dk, 0) or 0) + 1
+        _patrol_score(app)
+        try:
+            app.root.after(200, lambda: check_all(app))      # (too many: the patrol fails)
+        except Exception:
+            pass
+
+
+def _patrol_score(app):
+    try:
+        app._refresh_jar_chip()
+    except Exception:
+        pass
+
+
+def patrol_score_text(app):
+    """Weevil Patrol's scoreboard: caught n/need, got in m (None when no
+    patrol runs)."""
+    if not weevil_patrol(app):
+        return None
+    par = _wparams(app)
+    n, need = int(par.get("caught", 0) or 0), _weevil_need(par)
+    return min(n, need), need, int(par.get("crept", 0) or 0), _weevil_fail_in(par)
 
 
 WEEVIL_HARD_NEED = 15             # on Realistic (and more weevils, quicker: wildlife.py)
@@ -3096,57 +3125,178 @@ def _weevil_need(par):
     return int(par.get("need", WEEVIL_NEED) or WEEVIL_NEED)
 
 
+# Weevil Patrol's bed: this share of the flowers open, the rest buds (it
+# holds still until enough weevils are caught: see garden.py)
+WEEVIL_OPEN_SHARE = 0.25
+
+
+# At most this many weevils get into a bud or flower on one day (the rest
+# that reach one turn away); the patrol fails once this many got in.
+WEEVIL_IN_PER_DAY = 3
+WEEVIL_FAIL_IN = 4
+WEEVIL_HARD_FAIL_IN = 2
+
+
 def setup_weevils(app):
+    hard = _realistic(app)
     return {"caught": 0, "crept": 0,
-            "need": WEEVIL_HARD_NEED if _realistic(app) else WEEVIL_NEED}
+            "need": WEEVIL_HARD_NEED if hard else WEEVIL_NEED,
+            "fail_in": WEEVIL_HARD_FAIL_IN if hard else WEEVIL_FAIL_IN}
 
 
-# The first weevil that gets into a flower really spoils it (elsewhere in
-# missions weevils do no harm): Abbot Cyril shows Gregor the flower, and
-# picking it off (or its pod) becomes part of the mission.
+def _weevil_fail_in(par):
+    try:
+        return int(par.get("fail_in") or WEEVIL_FAIL_IN)
+    except Exception:
+        return WEEVIL_FAIL_IN
+
+
+def _today_key(app):
+    try:
+        return str(int(getattr(app.garden, "day", 0) or 0))
+    except Exception:
+        return "0"
+
+
+def weevil_may_creep_in(app):
+    """False while Weevil Patrol is on and today's weevils that got in are
+    used up (WEEVIL_IN_PER_DAY): a weevil that reaches a flower then turns
+    away. True otherwise (also outside the patrol)."""
+    if not weevil_lesson_due(app):
+        return True
+    by_day = _wparams(app).get("in_by_day") or {}
+    return int(by_day.get(_today_key(app), 0) or 0) < WEEVIL_IN_PER_DAY
+
+
+def weevil_failed_text(app):
+    par = getattr(app, "_active_mission_params", None) or {}
+    crept = int(par.get("crept", 0) or 0)
+    return (f"{crept} weevils got into the buds and flowers, Gregor: too many. Each of them "
+            "may have carried pollen from one flower to another, and a cross from such a "
+            "bed could no longer be trusted. Try again, and be quicker!")
+
+
+# In Weevil Patrol every weevil that gets into a flower really spoils it
+# (elsewhere in missions weevils do no harm). Each such plant gets a quill
+# note; once enough weevils are caught, no more come, and Abbot Cyril sends
+# Gregor to pick the spoiled flowers off (or their pods).
+
+def weevil_patrol_over(app):
+    """Weevil Patrol, and enough weevils caught."""
+    if not weevil_patrol(app):
+        return False
+    par = _wparams(app)
+    return int(par.get("caught", 0) or 0) >= _weevil_need(par)
+
 
 def weevil_lesson_due(app):
-    """True while the first weevil of Weevil Patrol has yet to spoil a flower."""
-    return weevil_patrol(app) and not _wparams(app).get("spoiled")
+    """True while Weevil Patrol is still on: a weevil that gets in spoils a
+    flower."""
+    return weevil_patrol(app) and not weevil_patrol_over(app)
+
+
+def _spoiled_list(par):
+    """[[plant id, flower index], ...] — every flower spoiled in the patrol
+    (an older garden's single »spoiled« included)."""
+    lst = par.get("spoiled_list")
+    if not isinstance(lst, list):
+        lst = []
+        old = par.get("spoiled")
+        if old:
+            lst.append([str(old[0]), int(old[1])])
+        par["spoiled_list"] = lst
+    return lst
 
 
 def weevil_spoiled(app, plant, k):
-    """A weevil laid its eggs in flower k of plant (Weevil Patrol): Cyril
-    points to it."""
+    """A weevil laid its eggs in flower k of plant (Weevil Patrol): the plant
+    gets a quill note saying so, and a short message."""
     if not weevil_patrol(app):
         return
     par = _wparams(app)
-    if par.get("spoiled"):
+    lst = _spoiled_list(par)
+    pid = str(getattr(plant, "id", ""))
+    if [pid, int(k)] in lst:
         return
-    par["spoiled"] = [str(getattr(plant, "id", "")), int(k)]
+    lst.append([pid, int(k)])
+    par["spoiled"] = lst[0]                       # (older code reads the first)
     try:
-        app.root.after(300, lambda: _open_weevil_lesson(app))
+        day = getattr(app.garden, "day", None)
+        app._add_auto_note(pid, (f"Weevil Patrol: a weevil got into flower {k + 1} and laid its "
+                                 f"eggs there" + (f" (day {day})" if day is not None else "")
+                                 + ". Remove that flower (or its pod) in the Inspect window: "
+                                 "it is marked with a little beetle."))
+    except Exception:
+        pass
+    try:
+        app._toast(f"A weevil got into plant {pid}: marked with a quill.", level="warn")
     except Exception:
         pass
 
 
-def _spoiled_flower(app, par):
-    """(plant, k, picked off?) for the flower the first weevil spoiled."""
-    sp = par.get("spoiled")
-    if not sp:
-        return None
-    pid, k = str(sp[0]), int(sp[1])
+def drop_weevil_notes(app, plant):
+    """A spoiled flower (or its pod) was picked off: its Weevil Patrol line
+    leaves the plant's note (the quill goes once nothing is left)."""
+    import re
+    try:
+        fl = plant.ensure_flowers()
+    except Exception:
+        return
+    pid = str(getattr(plant, "id", ""))
+    for k, f in enumerate(fl):
+        if f.get("removed") or f.get("harvested"):
+            try:
+                app._remove_auto_note(pid, re.compile(
+                    r"^Weevil Patrol: a weevil got into flower " + str(k + 1) + r" and .*$",
+                    re.M))
+            except Exception:
+                pass
+    try:
+        check_all(app)
+    except Exception:
+        pass
+
+
+def _spoiled_flowers(app, par):
+    """[(plant id, plant or None, k, picked off?), ...] for every spoiled flower."""
     try:
         tiles = app._all_plot_tiles()
     except Exception:
         tiles = list(getattr(app, "tiles", []) or [])
+    by_id = {}
     for t in tiles:
         p = getattr(t, "plant", None)
-        if p is not None and str(getattr(p, "id", "")) == pid:
-            try:
-                f = p.ensure_flowers()[k]
-            except Exception:
-                return (p, k, True)
-            return (p, k, bool(f.get("removed")) or not getattr(p, "alive", True))
-    return (None, k, True)            # (the plant is gone: nothing left to spoil)
+        if p is not None:
+            by_id[str(getattr(p, "id", ""))] = p
+    out = []
+    for pid, k in _spoiled_list(par):
+        p = by_id.get(str(pid))
+        if p is None or not getattr(p, "alive", True):
+            out.append((str(pid), p, int(k), True))       # (the plant is gone)
+            continue
+        try:
+            f = p.ensure_flowers()[int(k)]
+            gone = bool(f.get("removed"))
+        except Exception:
+            gone = True
+        out.append((str(pid), p, int(k), gone))
+    return out
+
+
+def _spoiled_flower(app, par):
+    """(plant, k, picked off?) for the first spoiled flower still there (or
+    the first of all): for older callers."""
+    lst = _spoiled_flowers(app, par)
+    if not lst:
+        return None
+    left = [x for x in lst if not x[3]]
+    pid, p, k, gone = (left or lst)[0]
+    return (p, k, gone)
 
 
 def _open_weevil_lesson(app):
+    """Enough weevils caught: Abbot Cyril lists the plants weevils got into
+    (each marked with a quill) for the spoiled flowers to be picked off."""
     old = getattr(app, "_weevil_lesson_win", None)
     try:
         if old is not None and old.winfo_exists():
@@ -3155,10 +3305,9 @@ def _open_weevil_lesson(app):
     except Exception:
         pass
     par = _wparams(app)
-    sf = _spoiled_flower(app, par)
-    if not sf or sf[0] is None:
+    left = [x for x in _spoiled_flowers(app, par) if not x[3] and x[1] is not None]
+    if not left:
         return None
-    plant, k, _gone = sf
     bg = getattr(app, "INSPECTOR_BG", BG)
     win = tk.Toplevel(app.root)
     win.withdraw()
@@ -3172,13 +3321,24 @@ def _open_weevil_lesson(app):
         pass
     outer = tk.Frame(win, bg=bg, padx=24, pady=18)
     outer.pack(fill="both", expand=True)
-    tk.Label(outer, text=f"One got in, Gregor: plant {plant.id}.",
+    n = _weevil_need(par)
+    tk.Label(outer, text=f"{n} weevils caught, Gregor! But some got in.",
              font=("Segoe UI", 18, "bold"), bg=bg, fg=INK).pack(anchor="w")
-    tk.Label(outer, text=f"A weevil laid its eggs in flower {k + 1} of plant {plant.id}.",
+    plants_ = sorted({x[0] for x in left}, key=lambda v: int(v) if str(v).isdigit() else 0)
+    tk.Label(outer, text=(f"A weevil laid its eggs in a flower of "
+                          + (f"plant {plants_[0]}" if len(plants_) == 1 else
+                             "plants " + ", ".join(plants_[:-1]) + " and " + plants_[-1])
+                          + ". Each is marked with a quill: its note says which flower."),
              font=("Segoe UI", 13), bg=bg, fg=INK, wraplength=520,
              justify="left").pack(anchor="w", pady=(8, 6))
-    tk.Label(outer, text=("Open its Inspect window and remove that flower (or its pod): it is "
-                          "marked with a little beetle. Then back to the patrol!"),
+    tk.Label(outer, text=("Pick those flowers off now, Gregor, before their eggs hatch! The grub "
+                          "eats the peas in the pod, and the weevil may have brought pollen "
+                          "from another flower: a pea from such a flower could spoil a cross."),
+             font=("Segoe UI", 13), bg=bg, fg=INK, wraplength=520,
+             justify="left").pack(anchor="w", pady=(2, 6))
+    tk.Label(outer, text=("Open the plant's Inspect window and remove the flower (or its pod) "
+                          "marked with a little beetle. The mission is done when every one is "
+                          "gone, and the quill goes with it."),
              font=("Segoe UI", 13, "bold"), bg=bg, fg="#a0522d", wraplength=520,
              justify="left").pack(anchor="w", pady=(4, 0))
     bar = tk.Frame(outer, bg=bg)
@@ -3193,16 +3353,15 @@ def _open_weevil_lesson(app):
     def _show():
         _close()
         try:
-            idx = next(i for i, t in enumerate(app.tiles) if getattr(t, "plant", None) is plant)
-            app._apply_drag_selection({idx})
+            app._select_plant_by_number(left[0][0])
             app._on_inspect_unified()
         except Exception:
             try:
-                app._toast(f"Select plant {plant.id} and press I.", level="info")
+                app._toast(f"Select plant {left[0][0]} and press I.", level="info")
             except Exception:
                 pass
-    show = tk.Label(bar, text="Show me", font=("Segoe UI", 14, "bold"), bg="#7A9A3C",
-                    fg="white", padx=14, pady=5, cursor="hand2")
+    show = tk.Label(bar, text=f"Show me plant {left[0][0]}", font=("Segoe UI", 14, "bold"),
+                    bg="#7A9A3C", fg="white", padx=14, pady=5, cursor="hand2")
     show.pack(side="right")
     _click(app, show, _show)
     later = tk.Label(bar, text="Later", font=("Segoe UI", 14), bg="#e8e0cf", fg=INK,
@@ -3230,23 +3389,40 @@ def check_weevils(app):
     crept = int(par.get("crept", 0) or 0)
     need = _weevil_need(par)
     items = [(f"Pea weevils caught: {min(n, need)}/{need}", n >= need)]
-    sf = _spoiled_flower(app, par)
-    clean = True
-    if sf is not None:
-        plant, k, gone = sf
-        clean = gone
-        who = f"plant {plant.id}" if plant is not None else "its plant"
-        items.append((f"The flower a weevil spoiled ({who}, flower {k + 1}) removed", gone))
+    sp = _spoiled_flowers(app, par) if isinstance(par, dict) else []
+    left = [x for x in sp if not x[3]]
+    clean = not left
+    if sp:
+        plants_ = ", ".join(sorted({x[0] for x in left},
+                                   key=lambda v: int(v) if str(v).isdigit() else 0))
+        items.append((f"Spoiled flowers removed: {len(sp) - len(left)}/{len(sp)}"
+                       + (f" (still: plant{'s' if len({x[0] for x in left}) > 1 else ''} "
+                          f"{plants_})" if left else ""), clean))
+    fail_in = _weevil_fail_in(par)
+    items.insert(1, (f"Weevils that got in: {crept} (the patrol fails at {fail_in})",
+                     crept < fail_in))
+    if crept >= fail_in and weevil_patrol(app):
+        prog = Progress(False, items, "")
+        prog.failed = True
+        return prog
     done = n >= need and clean
     if done:
         hint = ""
-    elif not clean:
-        hint = (f"Flower {sf[1] + 1} of plant {sf[0].id} was spoiled by a weevil: select the plant, "
-                "press I and remove the flower (or pod) marked with a little beetle.")
+    elif n >= need:
+        hint = (f"No more weevils come. Now the spoiled flowers: plant {left[0][0]} first "
+                "(marked with a quill) — select it (Ctrl+F), press I and remove the flower "
+                "(or pod) with the little beetle.")
+        # Abbot Cyril comes once, when the last weevil was caught
+        if weevil_patrol(app) and not par.get("lesson_shown"):
+            par["lesson_shown"] = True
+            try:
+                app.root.after(500, lambda: _open_weevil_lesson(app))
+            except Exception:
+                pass
     else:
         hint = ("Click a weevil to catch it, before it creeps into a flower."
-                + (f" {crept} {'has' if crept == 1 else 'have'} slipped in so far."
-                   if crept else ""))
+                + (f" {crept} {'has' if crept == 1 else 'have'} slipped in so far: each such "
+                   "plant is marked with a quill." if crept else ""))
     return Progress(done, items, hint)
 
 
@@ -3330,12 +3506,23 @@ def build_weevil_garden(app):
             p.genotype = {k: tuple(v) for k, v in geno.items()}
             p.health, p.water = 100, 75
             p.germination_delay = 0
+            p.stage = 5
             if get_lifecycle_settings is not None:
-                th = get_lifecycle_settings(p.difficulty)["base_thresholds"]
-                p.stage = 5
-                p.days_since_planting = th[5] + random.uniform(0.0, 0.25) * (th[6] - th[5])
-            else:
-                p.stage = 5
+                try:
+                    th = p.stage_thresholds()
+                except Exception:
+                    th = get_lifecycle_settings(p.difficulty)["base_thresholds"]
+                # just into flowering: about one flower in four open, the
+                # rest still buds (the buds are what crosses are made from)
+                try:
+                    n = (sum(1 for f in p.ensure_flowers() if f.get("born") is None)
+                         or int(getattr(p, "pods_total", 0) or 0))
+                except Exception:
+                    n = 0
+                n = max(1, n)
+                o = max(1, int(round(WEEVIL_OPEN_SHARE * n)))
+                f5 = max(0.0, (o / float(n) - 0.2) / 0.8)
+                p.days_since_planting = th[5] + f5 * (th[6] - th[5]) + 0.001
             try:
                 p.reveal_all_available()
             except Exception:
@@ -9416,7 +9603,7 @@ MISSIONS = [
         "tier": "easy",
         "title": "Weevil Patrol",
         "short": "Weevil Patrol",
-        "aim": (f"A garden in full bloom, laid out as a double helix, and pea weevils "
+        "aim": (f"A garden coming into flower, laid out as a double helix, and pea weevils "
                 f"everywhere: catch {WEEVIL_NEED} of them ({WEEVIL_HARD_NEED} on Realistic, "
                 "where they come in greater numbers and faster) before they creep into the "
                 "flowers."),
@@ -9426,19 +9613,30 @@ MISSIONS = [
             "cross. He named it in his paper; in his garden it rarely did harm, but he kept "
             "watch."),
         "steps": [
-            "The new garden starts on a sunny June morning, already in flower, purple and "
-            "white, at a pace of 1 sec = 1 hour.",
-            "Click a weevil to catch it, before it creeps into a flower.",
-            "If one gets in, Abbot Cyril shows you the spoiled flower: remove it in the "
-            "Inspect window (it is marked with a little beetle).",
-            f"Needed: {WEEVIL_NEED} weevils caught, {WEEVIL_HARD_NEED} on Realistic (and a "
-            "spoiled flower, if one got in, removed).",
+            "The new garden starts on a sunny June morning, purple and white, at a pace of "
+            "1 sec = 1 hour: mostly buds (three in four), the first flowers open. The buds "
+            "are what your crosses are made from, so they matter most. The bed holds still "
+            "until the patrol is done.",
+            "Click a weevil to catch it, before it creeps into a bud or flower. The jar on "
+            "Mendel's picture counts the weevils caught, the bud beside it those that got in.",
+            "Every plant a weevil got into is marked with a quill. Once you have caught "
+            "enough, no more come: then remove the spoiled flowers in the Inspect window "
+            "(each is marked with a little beetle).",
+            f"Needed: {WEEVIL_NEED} weevils caught, {WEEVIL_HARD_NEED} on Realistic, and every "
+            "spoiled flower removed.",
+            f"At most {WEEVIL_IN_PER_DAY} weevils get in on one day, but the patrol fails "
+            f"once {WEEVIL_FAIL_IN} have got in ({WEEVIL_HARD_FAIL_IN} on Realistic). Time "
+            "can't be paused while the weevils come.",
+            "Tip: watch for the weevils walking towards a bud, and catch those first. If the "
+            "patrol fails, the marked plants keep their quills: remove the spoiled flowers "
+            "all the same.",
             f"On Realistic the weevils come more often, up to seven at once, and they are "
             "quicker on their feet.",
         ],
         "setup": setup_weevils,
         "after_accept": build_weevil_garden,
         "check": check_weevils,
+        "failed_text": weevil_failed_text,
         "achievement": "Weevil Patrol",
         "congrats": (lambda app: f"{_weevil_need(getattr(app, '_active_mission_params', None) or {})} "
                      "weevils caught! Not one of your crosses will be spoiled by them. Keeping "
@@ -10274,6 +10472,124 @@ def restart_asked(app, key, parent=None):
     return restart(app, key)
 
 
+# ---------------------------------------------------------------------------
+# »Play on: Casual | Realistic« on the mission card
+# ---------------------------------------------------------------------------
+
+PLAY_ON_KEY = "__play_on__"           # in missions_record.json: the last choice
+
+# what Realistic changes, for the missions where it is more than growth
+PLAY_ON_NOTES = {
+    "mission_weevils": "Realistic: 15 weevils, more of them at once, and faster; it fails once 2 got in.",
+    "mission_crows": "Realistic: save two thirds of the peas; bolder crows, shorter breaks.",
+}
+
+
+def play_on_mode(app):
+    """The difficulty a mission is started on: the card's choice, else the
+    garden's own."""
+    m = getattr(app, "_play_on_mode", None)
+    if m in ("off", "enforce"):
+        return m
+    try:
+        m = load_records(app).get(PLAY_ON_KEY)
+    except Exception:
+        m = None
+    if m in ("off", "enforce"):
+        app._play_on_mode = m
+        return m
+    m = getattr(app, "_season_mode", "off")
+    return m if m in ("off", "enforce") else "off"
+
+
+def _remember_play_on(app, mode):
+    import json, os
+    app._play_on_mode = mode
+    p = _records_path(app)
+    if not p:
+        return
+    data = load_records(app)
+    data[PLAY_ON_KEY] = mode
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def _difficulty_panel(app, parent, cbg, key, is_active, refill):
+    """The card's Difficulty tab: Casual or Realistic for the mission's
+    garden, each with what it means; the choice is kept for every mission.
+    While the mission runs: on which it is being played."""
+    W = 760                                   # (the board's card width)
+    if is_active:
+        on_real = getattr(app, "_season_mode", "off") == "enforce"
+        tk.Label(parent, text=("This mission is being played on Realistic."
+                               if on_real else "This mission is being played on Casual."),
+                 font=("Segoe UI", 14, "bold"), bg=cbg, fg=INK).pack(anchor="w")
+        tk.Label(parent, text=("Its achievement gets the gold laurel wreath, as long as the "
+                               "garden stays on Realistic." if on_real else
+                               "To play it on Realistic, restart it after choosing Realistic "
+                               "here — or accept it again later."),
+                 font=F_TEXT, bg=cbg, fg=MUTED, wraplength=W - 80, justify="left"
+                 ).pack(anchor="w", pady=(4, 0))
+        if not on_real:
+            is_active = False                     # (the choice below, for next time)
+        else:
+            return
+    tk.Label(parent, text="Play this mission on:", font=("Segoe UI", 14, "bold"), bg=cbg,
+             fg=INK).pack(anchor="w", pady=(0 if not is_active else 10, 8))
+    row = tk.Frame(parent, bg=cbg)
+    row.pack(fill="x")
+    cur = play_on_mode(app)
+    opts = (
+        ("off", "Casual",
+         "Quick growth: ripe pods after about 30 days. No frost, heat or weak plants; "
+         "you can sow any time except in the frozen winter."),
+        ("enforce", "Realistic",
+         "Mendel's own conditions in Brno: the seasons and the weather count, frost and heat "
+         "can harm, some plants are weak, ripe pods after about 85 days. Achievements earned "
+         "here get a gold laurel wreath."),
+    )
+    for mode, name, text in opts:
+        on = mode == cur
+        card = tk.Frame(row, bg=("#EEF3E2" if on else cbg), cursor="hand2",
+                        highlightthickness=(3 if on else 1),
+                        highlightbackground=("#7A9A3C" if on else "#d8ccb0"), padx=12, pady=10)
+        card.pack(side="left", fill="both", expand=True, padx=(0, 10))
+        head = tk.Frame(card, bg=card["bg"])
+        head.pack(anchor="w")
+        tk.Label(head, text=("\u25c9" if on else "\u25cb"), font=("Segoe UI", 15),
+                 bg=card["bg"], fg=("#4f7d3a" if on else MUTED)).pack(side="left", padx=(0, 6))
+        if mode == "enforce":
+            try:
+                ph_ = app._laurel_photo(26)
+                if ph_ is not None:
+                    tk.Label(head, image=ph_, bg=card["bg"]).pack(side="left", padx=(0, 4))
+            except Exception:
+                pass
+        tk.Label(head, text=name, font=("Segoe UI", 15, "bold"), bg=card["bg"],
+                 fg=INK).pack(side="left")
+        tk.Label(card, text=text, font=("Segoe UI", 12), bg=card["bg"], fg=INK,
+                 wraplength=(W - 140) // 2, justify="left").pack(anchor="w", pady=(6, 0))
+        note = PLAY_ON_NOTES.get(key) if mode == "enforce" else None
+        if note:
+            tk.Label(card, text=note.replace("Realistic: ", "In this mission: "),
+                     font=("Segoe UI", 12, "italic"), bg=card["bg"], fg="#8a6a10",
+                     wraplength=(W - 140) // 2, justify="left").pack(anchor="w", pady=(6, 0))
+
+        def _set(e=None, md=mode):
+            _remember_play_on(app, md)
+            refill()
+        for w_ in [card, head] + list(card.winfo_children()) + list(head.winfo_children()):
+            _click(app, w_, _set)
+    tk.Label(parent, text="Your choice is kept for the next missions too. The garden you "
+                          "leave behind keeps its own difficulty.",
+             font=F_SMALL, bg=cbg, fg=MUTED, wraplength=W - 80, justify="left"
+             ).pack(anchor="w", pady=(10, 0))
+
+
 def accept(app, key, parent=None, save_before=True):
     """Accepting a mission starts a new garden for it (the current one is
     saved as "Before the mission" first)."""
@@ -10659,10 +10975,14 @@ def _save_record(app, m, prog):
         if len(it) > 2:
             row.append([list(x) for x in it[2]])
         items.append(row)
+    mode = getattr(app, "_season_mode", "off")
     data[m["key"]] = {"date": datetime.datetime.now().strftime("%d %b %Y"),
                       "times": int(old.get("times", 0) or 0) + 1,
                       "items": items,
-                      "params": getattr(app, "_active_mission_params", None)}
+                      "params": getattr(app, "_active_mission_params", None),
+                      "mode": mode,
+                      # (once on Realistic, always shown so)
+                      "realistic": bool(old.get("realistic")) or mode == "enforce"}
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w", encoding="utf-8") as f:
@@ -10973,6 +11293,19 @@ def open_board(app, focus=None, tab=None):
                  fg=("#B8860B" if done else "#b5ab95")).pack(side="left", padx=(0, 8))
         tk.Label(top, text=m["title"], font=F_TITLE, bg=cbg,
                  fg=("#9a9080" if locked else INK)).pack(side="left")
+        # completed on Realistic: the laurel wreath beside the title
+        try:
+            if done and (load_records(app).get(m["key"]) or {}).get("realistic"):
+                ph_ = app._laurel_photo(24)
+                if ph_ is not None:
+                    lw_ = tk.Label(top, image=ph_, bg=cbg)
+                    lw_.pack(side="left", padx=(8, 0))
+                    import sys as _sys
+                    _tt = getattr(_sys.modules.get("__main__"), "_attach_tooltip", None)
+                    if _tt is not None:
+                        _tt(lw_, "Completed on Realistic")
+        except Exception:
+            pass
         if locked:
             # a locked mission: its title and aim only (and why, if only it is locked)
             tk.Label(card, text=m["aim"], font=F_TEXT, bg=cbg, fg="#9a9080",
@@ -10994,7 +11327,8 @@ def open_board(app, focus=None, tab=None):
         # wheel is a tab of its own (and the one shown)
         wheel_tab = (is_active and key == "mission_roulette"
                      and _rparams(app).get("x") is None)
-        card_tabs = TABS + (("Roulette",) if wheel_tab else ())
+        card_tabs = (TABS + (("Roulette",) if wheel_tab else ())
+                     + (() if getattr(app, "_tutorial_active", False) else ("Difficulty",)))
         cur = tabs.get(key) or ("Roulette" if wheel_tab else
                                 ("Progress" if is_active else "Aim"))
         if cur not in card_tabs:
@@ -11273,6 +11607,8 @@ def open_board(app, focus=None, tab=None):
                 rec = load_records(app).get(key)
                 if rec and rec.get("items"):
                     tk.Label(p, text=f"How you completed it ({rec.get('date', '')}"
+                                     + (", on Realistic" if rec.get("mode") == "enforce" else
+                                        ", on Casual" if rec.get("mode") == "off" else "")
                                      + (f", {rec.get('times')} times" if int(rec.get("times", 1) or 1) > 1
                                         else "") + "):",
                              font=F_BOLD, bg=cbg, fg=MUTED).pack(anchor="w", pady=(0, 4))
@@ -11312,6 +11648,10 @@ def open_board(app, focus=None, tab=None):
         page_h = max(_measure(_aim), _measure(_progress),
                      240) + 2 * PAD + 8
         page_h = min(page_h, cap)
+        if cur == "Difficulty":
+            page_h = max(page_h, _measure(lambda f: _difficulty_panel(
+                app, tk.Frame(f, bg=cbg, padx=14, pady=PAD), cbg, key, is_active, _fill)
+                or [c.pack() for c in f.winfo_children()]) + 2 * PAD + 4)
         if cur == "Roulette":
             # the wheel needs its full height
             page_h = max(page_h, _measure(lambda f: roulette_panel(app, f, cbg).pack())
@@ -11340,6 +11680,8 @@ def open_board(app, focus=None, tab=None):
             body.pack(fill="both", expand=True)
             if cur == "Roulette":
                 roulette_panel(app, body, cbg).pack(anchor="n")
+            elif cur == "Difficulty":
+                _difficulty_panel(app, body, cbg, key, is_active, _fill)
             else:
                 (_aim if cur == "Aim" else _progress)(body)
 
@@ -11376,7 +11718,15 @@ def open_board(app, focus=None, tab=None):
                 # once, already on it
                 before = tabs.get(k)
                 tabs[k] = "Roulette" if k == "mission_roulette" else "Progress"
-                if not accept(app, k, parent=win):
+                # the mission's garden on the difficulty chosen on the card
+                # (»Play on«); the garden left behind keeps its own
+                app._next_garden_mode = (None if getattr(app, "_tutorial_active", False)
+                                         else play_on_mode(app))
+                try:
+                    ok_ = accept(app, k, parent=win)
+                finally:
+                    app._next_garden_mode = None
+                if not ok_:
                     if before is None:
                         tabs.pop(k, None)
                     else:
@@ -11392,13 +11742,38 @@ def open_board(app, focus=None, tab=None):
                             w_.destroy()
                     except Exception:
                         pass
-            _btn(bar, "Accept mission" if not done else "Accept again", _acc,
-                 primary=True).pack(side="right")
-            tk.Label(bar, text=("Leaves the practice garden and saves your own garden."
+            acc_b = _btn(bar, "Accept mission" if not done else "Accept again", _acc,
+                         primary=True)
+            acc_b.pack(side="right")
+            # (what accepting does to the garden: a hover tip, not a line)
+            try:
+                import sys as _sys
+                _tt = getattr(_sys.modules.get("__main__"), "_attach_tooltip", None)
+                if _tt is not None:
+                    _tt(acc_b, ("Leaves the practice garden and saves your own garden."
                                 if getattr(app, "_tutorial_active", False) else
-                                "Saves your current garden."),
-                     font=F_SMALL, bg=cbg, fg=MUTED, wraplength=W - 260, justify="left"
-                     ).pack(side="left", anchor="w")
+                                "Saves your current garden, then starts a new one for "
+                                "the mission."))
+            except Exception:
+                pass
+            if not getattr(app, "_tutorial_active", False):
+                # which difficulty it starts on (chosen on the Difficulty tab)
+                md_ = play_on_mode(app)
+                pl = tk.Frame(bar, bg=cbg, cursor="hand2")
+                pl.pack(side="right", padx=(0, 12))
+                if md_ == "enforce":
+                    try:
+                        ph_ = app._laurel_photo(18)
+                        if ph_ is not None:
+                            tk.Label(pl, image=ph_, bg=cbg, cursor="hand2").pack(side="left",
+                                                                              padx=(0, 3))
+                    except Exception:
+                        pass
+                tk.Label(pl, text=("on Realistic" if md_ == "enforce" else "on Casual"),
+                         font=("Segoe UI", 12, "underline"), bg=cbg, fg="#4f7d3a",
+                         cursor="hand2").pack(side="left")
+                for w_ in (pl,) + tuple(pl.winfo_children()):
+                    _click(app, w_, lambda k=key: (tabs.__setitem__(k, "Difficulty"), _fill()))
 
     win._fill = _fill
 

@@ -3458,7 +3458,11 @@ class TraitInheritanceExplorer(_TIEBase):
             return cache[1]
         m = {}
         try:
-            for t in getattr(self.app, "tiles", []) or []:
+            try:
+                tiles = self.app._all_plot_tiles()      # (every garden, not only the one shown)
+            except Exception:
+                tiles = getattr(self.app, "tiles", []) or []
+            for t in tiles:
                 pl = getattr(t, "plant", None)
                 rt = getattr(pl, "revealed_traits", None) if pl is not None else None
                 if isinstance(rt, dict):

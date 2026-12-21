@@ -877,6 +877,14 @@ class _Creature:
         """First half-hidden behind the petals, then gone inside."""
         if not self._alive or self._item is None:
             return
+        try:
+            import missions as _ms
+            if not _ms.weevil_may_creep_in(self.mgr.app):
+                # (Weevil Patrol: enough got in today) it turns away
+                self._leave()
+                return
+        except Exception:
+            pass
         self._inside = True
         self._lay_eggs()
         try:
@@ -1065,6 +1073,18 @@ class WildlifeManager:
             if not self._is_season() and not DEBUG_ALL_BRUCHUS:
                 return
 
+            # Weevil Patrol: enough caught: no new weevils, and the ones
+            # still about go
+            if self._patrol_over():
+                for c in list(self._active):
+                    try:
+                        c._leave()
+                    except Exception:
+                        try:
+                            c.destroy()
+                        except Exception:
+                            pass
+                return
             eligible = self._count_eligible_tiles()
             patrol = self._patrol()
             dynamic_cap = max(1, min(6 if DEBUG_ALL_BRUCHUS else
@@ -1536,6 +1556,14 @@ class WildlifeManager:
         try:
             import missions as _ms
             return bool(_ms.weevil_patrol(self.app))
+        except Exception:
+            return False
+
+    def _patrol_over(self) -> bool:
+        """Weevil Patrol with its weevils all caught."""
+        try:
+            import missions as _ms
+            return bool(_ms.weevil_patrol_over(self.app))
         except Exception:
             return False
 
