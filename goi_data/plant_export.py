@@ -322,6 +322,41 @@ def _chromosome_data(app):
 # --------------------------------------------------------------------------
 # the import data (packed, signed)
 # --------------------------------------------------------------------------
+def _curio_view(app, s, revealed):
+    """A Curiosity Garden plant's invented genes (curiosity.py): what it
+    shows, and — once the genotype was revealed — its genes and alleles
+    (mutant allele: the gene's symbol; normal allele: +). None elsewhere."""
+    geno = s.get("genotype")
+    p = s.get("_plant")
+    if p is not None and isinstance(getattr(p, "genotype", None), dict):
+        geno = p.genotype
+    if not (getattr(app, "_curiosity", False) or (isinstance(geno, dict) and "_curio" in geno)):
+        return None
+    try:
+        import curiosity as cu
+    except Exception:
+        return None
+    reg = cu.registry()
+    looks, fx, rows = cu.effects(geno, reg)
+    shows = [{"name": m["name"], "what": m["what"]} for m, n, sh, gid in rows
+             if sh and m["id"] != "silent"]
+    genes = []
+    if revealed:
+        c = cu.curio(geno) or {"genes": {}}
+        for gid, e in c["genes"].items():
+            info = reg.get(gid) or {}
+            m = cu.MUT.get(info.get("mut"), cu.SILENT)
+            if cu.copies(e) == 0:
+                continue
+            sym = str(info.get("sym", "?"))
+            al = "/".join(sym if a not in ("+", None, "") else "+" for a in e[:2])
+            genes.append({"sym": sym, "name": m["name"], "what": m["what"],
+                          "inh": cu.INH_NAME.get(m["inh"], ""), "chrom": info.get("chrom"),
+                          "mb": info.get("mb"), "landmark": info.get("landmark"),
+                          "r": info.get("r"), "alleles": al})
+    return {"shows": shows, "genes": genes, "revealed": bool(revealed)}
+
+
 def pack_payload(data):
     raw = json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
     body = base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
@@ -506,6 +541,7 @@ def build(app, pid):
         "notes": _notes(app, pid),
         "chrom": _chromosome_data(app),
         "inherit": _inheritance_svgs(app, plants, pid) if revealed else {},
+        "curio": _curio_view(app, s, revealed),
     }
     # the import data: the plant and the records of its whole family
     family = {q: _clean_snapshot(plants[q]) for q in ({str(pid)} | anc) if q in plants}
@@ -855,7 +891,7 @@ const LOCKED = `<div class="card lock"><b>The alleles were not shown in this gar
 let gTrait='flower_color';
 function gametes(a){return a?[a[0],a[1]]:['?','?'];}
 function drawGenotype(){
-  if(!V.revealed){ $('s-genotype').innerHTML=LOCKED; return; }
+  if(!V.revealed){ $('s-genotype').innerHTML=LOCKED+curioCard(); return; }
   const me=P[String(F.id)], mo=F.mom!=null?P[String(F.mom)]:null, fa=F.dad!=null&&!F.selfed?P[String(F.dad)]:null;
   const cols=[['This plant',me],[F.selfed?'Parent (selfed) #'+F.mom:'Mother #'+(F.mom??'?'),mo]];
   if(!F.selfed) cols.push(['Father #'+(F.dad??'?'),fa]);
@@ -881,6 +917,15 @@ function drawGenotype(){
    <div class="card"><h2>Punnett square of the parents' cross: ${esc(t.name)}</h2>${pun||'<div class="muted">The parents\' alleles are not in this file (a starter seed).</div>'}
    <div class="muted" style="margin-top:6px">Green: the dominant form shows · orange: the recessive form.</div></div>`;
   $('s-genotype').querySelectorAll('tr[data-k]').forEach(r=>r.onclick=()=>{gTrait=r.dataset.k;drawGenotype();});
+  $('s-genotype').insertAdjacentHTML('beforeend', curioCard());
+}
+// ---------- the Curiosity Garden's invented genes ----------
+function curioCard(){
+  const C=V.curio; if(!C) return '';
+  const sh=C.shows.length?C.shows.map(x=>`<li><b>${esc(x.name)}</b>: ${esc(x.what)}</li>`).join(''):'<li class="muted">no invented gene shows on it</li>';
+  const g=C.genes.length?`<table><tr><th>Gene</th><th>Mutation</th><th>Inheritance</th><th>Where</th><th>This plant</th></tr>${C.genes.map(x=>`<tr><td><b>${esc(x.sym)}</b></td><td>${esc(x.name)}</td><td>${esc(x.inh)}</td><td>chromosome ${esc(x.chrom)}, ${esc(x.mb)} Mb${x.landmark?' (near '+esc(x.landmark)+', about '+Math.round((x.r||0.5)*100)+' % recombination)':''}</td><td><span class="al">${esc(x.alleles)}</span></td></tr>`).join('')}</table><div class="muted" style="margin-top:6px">Mutant allele: the gene's symbol · normal allele: +</div>`
+    :(C.revealed?'<div class="muted">It carries no invented gene.</div>':'<div class="muted">Its invented genes are hidden like all its genes (»Show alleles« in the game).</div>');
+  return `<div class="card"><h2>✦ Curiosity Garden: invented genes</h2><p>These genes were made up in the game's Gene Workshop; they follow the real rules of inheritance.</p><h3>It shows</h3><ul>${sh}</ul><h3>Its invented genes</h3>${g}</div>`;
 }
 
 // ---------- inheritance (the TIE's diagram, one trait at a time) ----------
@@ -928,6 +973,19 @@ function drawChrom(){
        <text x="${x+th/2+22}" y="${y+21}" font-size="13" font-weight="700" fill="#2d1a0a">${esc(a)}</text></g>`;
     });
   });
+  // the Curiosity Garden's invented genes this plant carries, on the left
+  if(V.curio&&V.curio.genes.length){
+    nums.forEach((n,i)=>{
+      const [L]=C.chroms[n]; const x=gap*(i+0.7), h=len*L/maxL, th=34;
+      V.curio.genes.filter(gq=>String(gq.chrom)===n).forEach(gq=>{
+        const yg=top+h*gq.mb/L;
+        const info=`<b>✦ ${esc(gq.name)}</b> — invented gene <b>${esc(gq.sym)}</b> at ${esc(gq.mb)} Mb<br>${esc(gq.what)} (${esc(gq.inh)})<br>This plant: <b>${esc(gq.alleles)}</b>`;
+        s+=`<g class="locus" data-info="${esc(info)}" style="cursor:help"><line x1="${x-th/2}" y1="${yg}" x2="${x-th/2-14}" y2="${yg}" stroke="#5a3478" stroke-width="2"/>
+          <circle cx="${x}" cy="${yg}" r="6" fill="#5a3478" stroke="#fff" stroke-width="2"/>
+          <text x="${x-th/2-18}" y="${yg+5}" text-anchor="end" font-size="13" font-weight="800" fill="#5a3478">${esc(gq.sym)}</text></g>`;
+      });
+    });
+  }
   s+='</svg>';
   const links=(C.links||[]).map(x=>`<li>${esc(x.text)}</li>`).join('');
   $('s-chrom').innerHTML=`<div class="card"><h2>The seven pea chromosomes</h2>

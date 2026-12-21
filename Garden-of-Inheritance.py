@@ -2518,6 +2518,19 @@ def child_genotype(maternal_geno, pollen_gamete, rng, egg=None):
     except Exception:
         pass
     return child
+def _render_traits(plant):
+    """The plant's traits for the drawing (pea_render): its own, plus the
+    looks of a Curiosity Garden's invented genes (curiosity.py), if any."""
+    g = getattr(plant, "genotype", None)
+    if isinstance(g, dict) and "_curio" in g:
+        try:
+            import curiosity as _cu
+            return _cu.render_traits(plant)
+        except Exception:
+            pass
+    return dict(getattr(plant, "traits", {}) or {})
+
+
 def phenotype_from_genotype(geno):
     # Resolve phenotype strings from genotype with simple dominance/epistasis
     def has_dom(loc):
@@ -2606,7 +2619,8 @@ class _Tooltip:
             self.tip.attributes("-topmost", True)   # also above the (topmost) Inspect window
         except Exception:
             pass
-        lbl = tk.Label(self.tip, text=resolved, justify="left",
+        # (long texts wrap: a tooltip as wide as the screen is hard to read)
+        lbl = tk.Label(self.tip, text=resolved, justify="left", wraplength=520,
                        relief="solid", borderwidth=1, font=("Segoe UI", 12), bg="#ffffe0")
         lbl.pack(ipadx=4, ipady=2)
         _keep_tip_on_screen(self.tip, self.widget, x, y, self.above)
@@ -2657,7 +2671,7 @@ class _DelayedTip:
                 self.tip.attributes("-topmost", True)
             except Exception:
                 pass
-            tk.Label(self.tip, text=self.text, font=("Segoe UI", 11), bg="#fff8dc",
+            tk.Label(self.tip, text=self.text, font=("Segoe UI", 11), bg="#fff8dc", wraplength=480,
                      relief="solid", borderwidth=1).pack(ipadx=5, ipady=2)
             _keep_tip_on_screen(self.tip, self.widget, x, y)
         except Exception:
@@ -3702,6 +3716,14 @@ class GardenApp(InspectorMixin):
         # Patrol (full of weevils) nor in the tutorial
         if not self._in_weevil_patrol() and not getattr(self, "_tutorial_active", False):
             self._bruchus_free = int(getattr(self, "_bruchus_free", 0) or 0) + 1
+        # ... and go to the tally for mutation points (all gardens; never
+        # Weevil Patrol, the tutorial or the Curiosity Garden)
+        if self._weevil_counts_for_points():
+            try:
+                import curiosity as _cu
+                _cu.add_weevil()
+            except Exception:
+                logging.debug("weevil tally", exc_info=True)
         try:
             self.root.after(10, lambda: self._after_bruchus_catch(beetle_img))
         except Exception:
@@ -3795,6 +3817,20 @@ class GardenApp(InspectorMixin):
         except Exception:
             return False
 
+    def _weevil_counts_for_points(self):
+        """A weevil caught here goes to the tally for mutation points: in
+        Free Play and the missions, never in Weevil Patrol (not even once it
+        is over), the tutorial or the Curiosity Garden."""
+        if getattr(self, "_tutorial_active", False) or getattr(self, "_curiosity", False):
+            return False
+        if self._in_weevil_patrol():
+            return False
+        if getattr(self, "_active_mission", None) == "mission_weevils":
+            return False
+        if "weevil" in str(getattr(self, "_garden_mission_short", "") or "").lower():
+            return False
+        return True
+
     def _open_weevil_jar(self, parent=None):
         """The jar of the weevils caught in this garden, crawling about, and
         the notes: when and on which plant each one was caught."""
@@ -3873,6 +3909,61 @@ class GardenApp(InspectorMixin):
         tk.Label(outer, text=(f"Weevil Hunter: {free} caught   {goals}"
                               + ("   (Weevil Patrol: not counted)" if patrol else "")),
                  font=("Segoe UI", 12), bg=BG, fg=MUT).pack(anchor="w", pady=(12, 0))
+        # the weevils of all gardens, to trade for mutation points
+        trade = tk.Frame(outer, bg="#F4ECFA", padx=12, pady=8,
+                         highlightthickness=1, highlightbackground="#cdb8e0")
+        trade.pack(fill="x", pady=(10, 0))
+        t_lbl = tk.Label(trade, text="", font=("Segoe UI", 12), bg="#F4ECFA", fg="#3d2452",
+                         justify="left", wraplength=470)
+        t_lbl.pack(side="left", anchor="w")
+        t_btn = [None]
+
+        def _trade_refresh():
+            try:
+                import curiosity as _cu
+                k_ = _cu.weevils()
+                per = _cu.WEEVILS_PER_POINT
+            except Exception:
+                k_, per = 0, 3
+            why = ("" if self._weevil_counts_for_points() else
+                   "\nThe ones caught in this garden don't count (Weevil Patrol, the "
+                   "tutorial and the Curiosity Garden never do).")
+            t_lbl.configure(text=(f"\u2726 For the Gene Workshop: {k_} pea weevil"
+                                  f"{'s' if k_ != 1 else ''} from all your gardens.\n"
+                                  f"{per} weevils = 1 mutation point.{why}"))
+            pts_ = k_ // per
+            if t_btn[0] is not None:
+                try:
+                    t_btn[0].destroy()
+                except Exception:
+                    pass
+            t_btn[0] = _make_flat_button_raw(
+                trade, (f"Trade for {pts_} point{'s' if pts_ != 1 else ''}" if pts_ else
+                        f"Trade ({per} needed)"),
+                _trade, bg="#7a4f9a", fg="white", font=("Segoe UI", 12, "bold"),
+                state=("normal" if pts_ else "disabled"))
+            t_btn[0].pack(side="right", anchor="e", padx=(10, 0))
+
+        def _trade():
+            try:
+                import curiosity as _cu
+                got_ = _cu.trade_weevils()
+            except Exception:
+                got_ = 0
+            if got_:
+                try:
+                    _play_sound("click.ogg")
+                except Exception:
+                    pass
+                self._toast(f"\u2726 {got_} mutation point{'s' if got_ != 1 else ''} for "
+                            f"your weevils.", level="info")
+                try:
+                    self._refresh_mpoints_label()
+                except Exception:
+                    pass
+            _trade_refresh()
+
+        _trade_refresh()
         bar = tk.Frame(outer, bg=BG)
         bar.pack(fill="x", pady=(12, 0))
         _make_flat_button_raw(bar, "Close", win.destroy, bg="#e8e0cf", fg=INK,
@@ -4152,6 +4243,14 @@ class GardenApp(InspectorMixin):
         ("temp_year", "A Year of Readings",
          "All three daily temperature readings, by hand, a whole year (365 days) in a row."),
     ]
+    # the Curiosity Garden's own achievements (curiosity.py): earned only there
+    try:
+        import curiosity as _cu_m
+        ACHIEVEMENTS = ACHIEVEMENTS + list(_cu_m.ACHIEVEMENTS)
+        _CURIO_KEYS = tuple(_cu_m.ACH_KEYS)
+        del _cu_m
+    except Exception:
+        _CURIO_KEYS = ()
 
     # Secrets: until earned, the hall only hints at them
     SECRET_ACHIEVEMENTS = {
@@ -4182,6 +4281,7 @@ class GardenApp(InspectorMixin):
                              "species_3", "species_all", "all_on_one")),
         ("Secrets", ("mendel_birthday",)),
         ("Abbey Grounds", ("read_beehive", "read_station")),
+        ("Curiosity Garden", _CURIO_KEYS),
     )
 
     # (flag on the app, achievement key, what Abbot Cyril says)
@@ -4369,6 +4469,8 @@ class GardenApp(InspectorMixin):
     def _note_species_found(self, kind, variant=None):
         """A visitor was clicked (caught, scared off): a species not yet in
         the Wildlife table goes in, with a short note in the status bar."""
+        if getattr(self, "_curiosity", False):
+            return False
         try:
             key = self._wildlife_key(kind, variant)
             found = self._load_species_found()
@@ -4517,6 +4619,10 @@ class GardenApp(InspectorMixin):
     def _award_achievement(self, key):
         """Records an achievement (for good, across all gardens). True if it
         is new."""
+        # a Curiosity Garden is kept apart: only its own achievements are
+        # earned there (and those only there)
+        if getattr(self, "_curiosity", False) != str(key).startswith("curio_"):
+            return False
         # Once the genotype was revealed (the alleles shown) in this garden,
         # nothing more is earned there — only the tutorial's own parts.
         if (getattr(self, "_genotype_revealed", False)
@@ -5219,6 +5325,27 @@ class GardenApp(InspectorMixin):
             host.bind("<Motion>", _motion, add="+")
             host.bind("<Leave>", _tip_hide, add="+")
 
+    def _refresh_mpoints_label(self):
+        """The mutation points left, beside the seed count: shown only in the
+        Curiosity Garden."""
+        lbl = getattr(self, "mpoints_label", None)
+        if lbl is None:
+            return
+        try:
+            if not getattr(self, "_curiosity", False):
+                lbl.pack_forget()
+                return
+            import curiosity as _cu
+            earned, spent, left = _cu.points(self)
+            lbl.configure(text=f"\u2726 Points: {left}")
+            self._mpoints_tip = (f"Mutation points: {left} left ({earned} earned, {spent} "
+                                 "spent). Missions and achievements earn them. "
+                                 "Click: the Gene Workshop.")
+            if not lbl.winfo_ismapped():
+                lbl.pack(side="left", padx=(0, 6), after=self.seed_label)
+        except Exception:
+            logging.debug("mutation points label", exc_info=True)
+
     def _refresh_mission_indicator(self):
         """The active mission: a "Mission" badge centred at the top of the
         portrait (Mendel's, or Cyril's); hovered, it shows the mission's
@@ -5226,6 +5353,10 @@ class GardenApp(InspectorMixin):
         mission."""
         try:
             self._update_time_lock_buttons()
+        except Exception:
+            pass
+        try:
+            self._refresh_mpoints_label()
         except Exception:
             pass
         old = getattr(self, "_mission_badge", None)
@@ -5248,6 +5379,25 @@ class GardenApp(InspectorMixin):
         except Exception:
             m = None
         if m is None:
+            if getattr(self, "_curiosity", False):
+                # a Curiosity Garden: its own badge (click: the Gene Workshop)
+                box = tk.Frame(panel, bg="#7a4f9a", padx=2, pady=2, cursor="hand2")
+                badge = tk.Label(box, text="\u2726 Curiosity", font=("Segoe UI", 12, "bold"),
+                                 bg="#F4ECFA", fg="#5a3478", padx=12, pady=3, cursor="hand2")
+                badge.pack()
+                try:
+                    box.place(in_=self.mendel_label, relx=0.5, y=8, anchor="n")
+                except Exception:
+                    box.place(relx=0.5, y=2, anchor="n")
+                box.lift()
+                self._mission_badge = box
+                for w_ in (box, badge):
+                    w_.bind("<Button-1>", lambda e: self._open_gene_workshop())
+                try:
+                    _attach_tooltip(badge, "A garden for invented genes, kept apart from the real "
+                                           "game. Click: the Gene Workshop.")
+                except Exception:
+                    pass
             return
         BG_, ON_ = "#FBF3D9", "#4f7d3a"
         # The frame is the border (2 px of its colour around the label): a
@@ -8368,7 +8518,7 @@ class GardenApp(InspectorMixin):
             return False
         try:
             stage = int(getattr(plant, "stage", 0) or 0)
-            tr = dict(getattr(plant, "traits", {}) or {})
+            tr = _render_traits(plant)
             tr_key = tuple(sorted((k, str(v)) for k, v in tr.items()))
             _fls = list(self._plant_flowers(plant))
             # Everything below only changes with the game day, the stage or
@@ -8569,7 +8719,7 @@ class GardenApp(InspectorMixin):
         """The drawn plant picture (flip and weak / late-season tint
         included) at `size` pixels."""
         import pea_render as _pr
-        return _pr.final_image(dict(getattr(plant, "traits", {}) or {}),
+        return _pr.final_image(_render_traits(plant),
                                _pr.variant_seed(getattr(plant, "id", 0)), args, size,
                                getattr(plant, "health", 100))
 
@@ -8667,7 +8817,7 @@ class GardenApp(InspectorMixin):
             return photo
         import pea_render as _pr
         args = p.__dict__["_grown_args"]
-        tr = dict(getattr(p, "traits", {}) or {})
+        tr = _render_traits(p)
         a2 = dict(args, tframe=frame)
         seed = _pr.variant_seed(getattr(p, "id", 0))
         pil = _pr.final_image(tr, seed, a2, _plant_px(), getattr(p, "health", 100), draw=False)
@@ -9768,6 +9918,12 @@ class GardenApp(InspectorMixin):
             _ms.drop_weevil_notes(self, plant)
         except Exception:
             pass
+        if getattr(self, "_curiosity", False):
+            try:
+                import curiosity as _cu
+                _cu.check_lost(self, plant)
+            except Exception:
+                pass
         for attr in ("img_obj", "_icon_key"):
             try:
                 setattr(plant, attr, None)
@@ -9799,6 +9955,12 @@ class GardenApp(InspectorMixin):
                 _ms.drop_weevil_notes(self, plant)
             except Exception:
                 pass
+            if getattr(self, "_curiosity", False):
+                try:
+                    import curiosity as _cu
+                    _cu.check_lost(self, plant)
+                except Exception:
+                    pass
             for attr in ("img_obj", "_icon_key"):
                 try:
                     setattr(plant, attr, None)
@@ -10940,6 +11102,12 @@ class GardenApp(InspectorMixin):
             logging.debug("crow tick failed", exc_info=True)
         
         current_day = self._get_current_day_number()
+        if getattr(self, "_curiosity", False):
+            try:
+                import curiosity as _cu
+                _cu.daily_scan(self)
+            except Exception:
+                logging.debug("curiosity scan failed", exc_info=True)
         
         # Was `for i, tile in enumerate(self.tiles):` — self.tiles is a
         # property returning only the CURRENTLY VIEWED plot's tiles (see
@@ -10966,6 +11134,12 @@ class GardenApp(InspectorMixin):
                 # Skip living plants
                 if plant.alive:
                     continue
+                if getattr(self, "_curiosity", False):
+                    try:
+                        import curiosity as _cu
+                        _cu.check_lost(self, plant)
+                    except Exception:
+                        pass
 
                 # A seed that never came up: clear the plot straight away
                 if getattr(plant, "failed_to_sprout", False):
@@ -11744,9 +11918,15 @@ class GardenApp(InspectorMixin):
             i = getattr(sd, "import_info", None)
             return i.get("tag") if isinstance(i, dict) else None
 
+        def _mut(sd):
+            # (Curiosity Garden: the Gene Workshop's mutant pea, kept apart)
+            g_ = sd.get("genotype")
+            c_ = g_.get("_curio") if isinstance(g_, dict) else None
+            return c_.get("mark") if isinstance(c_, dict) else None
+
         gmap = defaultdict(list)
         for s in self.harvest_inventory:
-            gmap[(s.get('source_id'), _donor(s), _tag(s))].append(s)
+            gmap[(s.get('source_id'), _donor(s), _tag(s), _mut(s))].append(s)
 
         def _num(v):
             try:
@@ -11755,13 +11935,15 @@ class GardenApp(InspectorMixin):
                 return 0
 
         # by mother; her own peas first, then her crosses
-        for (src, donor, tag), items in sorted(
+        for (src, donor, tag, mut), items in sorted(
             gmap.items(),
-            key=lambda kv: (kv[0][2] is not None, _num(kv[0][0]), kv[0][1] is not None,
-                            _num(kv[0][1]))
+            key=lambda kv: (kv[0][3] is None, kv[0][2] is not None, _num(kv[0][0]),
+                            kv[0][1] is not None, _num(kv[0][1]))
         ):
             count = len(items)
-            if tag is not None:
+            if mut is not None:
+                label = f"\u2726 {mut} (plant {src}) — x{count}"
+            elif tag is not None:
                 _i = getattr(items[0], "import_info", None) or {}
                 label = f"Plant {_i.get('orig_id')} (!) — x{count}"
             elif donor is not None:
@@ -11770,9 +11952,9 @@ class GardenApp(InspectorMixin):
                 label = f"Plant {src} (selfed) — x{count}"
 
             # --- match function: this mother's peas with this father ---
-            def make_match_fn(_src=src, _don=donor, _tg=tag):
+            def make_match_fn(_src=src, _don=donor, _tg=tag, _mu=mut):
                 return lambda s: (s.get("source_id") == _src and _donor(s) == _don
-                                  and _tag(s) == _tg)
+                                  and _tag(s) == _tg and _mut(s) == _mu)
 
             groups.append(('M', src, donor, count, label, make_match_fn()))
 
@@ -12224,6 +12406,7 @@ class GardenApp(InspectorMixin):
         # ---- File Menu ----
         file_menu = tk.Menu(self.menubar, tearoff=0, font=_MF)
         file_menu.add_command(label="New Garden…", command=self._on_new_garden)
+        file_menu.add_command(label="Curiosity Garden…", command=self._on_new_curiosity_garden)
         file_menu.add_command(label="Save Garden…", command=self._on_save_garden)
 
         # Load submenu (dynamically populated)
@@ -12253,6 +12436,7 @@ class GardenApp(InspectorMixin):
         view_menu.add_separator()
         view_menu.add_command(label="Find a Plant…", accelerator="Ctrl+F",
                               command=self._open_find_plant)
+        view_menu.add_command(label="Gene Workshop…", command=self._open_gene_workshop)
         view_menu.add_command(label="Inspect Plant…", accelerator="I",
                               command=self._on_inspect_button)
         view_menu.add_command(label="Genotype Viewer…", accelerator="Shift+G",
@@ -13043,6 +13227,24 @@ class GardenApp(InspectorMixin):
             pady=4,
         )
         self.status_msg.pack(fill="both", expand=True, pady=(0, 4))
+        # A message too long for one line is shown a line at a time: »…« at
+        # the break, the rest after a pause; ◀ ▶ at the right end go back
+        # and forth (see _status_paging)
+        self._status_font_base = _status_font_size
+        self._status_pager = None
+        _arr = tk.Frame(self.status_msg_row, bg="#dcdcdc")
+        self._status_arrows = _arr
+        self._status_arrow_lbls = []
+        for _t, _d in (("\u25c0", -1), ("\u25b6", 1)):
+            _b = tk.Label(_arr, text=_t, font=("Segoe UI", max(10, _status_font_size - 4), "bold"),
+                          bg="#c9c9c9", fg="#7a1010", padx=6, pady=0, cursor="hand2")
+            _b.pack(side="left", padx=(0, 3))
+            _b.bind("<Button-1>", lambda e, d=_d: self._status_page_step(d))
+            self._status_arrow_lbls.append(_b)
+        try:
+            self.status_var.trace_add("write", lambda *a: self._status_paging())
+        except Exception:
+            pass
 
         # ---------- Seeds/Starter/All Buttons row ----------
         # Explicit width = the grid's actual pixel width (a known
@@ -13089,6 +13291,18 @@ class GardenApp(InspectorMixin):
         )
         # (12 px less outside than before: what follows stays in place)
         self.seed_label.pack(side="left", padx=(0, 8))
+
+        # Curiosity Garden only: the mutation points left, next to the seeds
+        # (packed by _refresh_mpoints_label; click: the Gene Workshop)
+        self.mpoints_label = tk.Label(
+            inventory_left, text="", font=self.font_seed, bg=self.grid_bg,
+            fg="#5a3478", padx=2, pady=1, cursor="hand2")
+        self.mpoints_label.bind("<Button-1>", lambda e: self._open_gene_workshop())
+        try:
+            _attach_tooltip(self.mpoints_label,
+                            lambda: getattr(self, "_mpoints_tip", "Mutation points"))
+        except Exception:
+            pass
 
         # ALL BUTTONS (moved from topbar)
         # _FlatIconButton (see near _make_flat_button_raw) instead of
@@ -14837,6 +15051,15 @@ class GardenApp(InspectorMixin):
         k = int(flower_no) - 1
         if not self._flower_action_ok(plant, k, "pollen"):
             return
+        if getattr(self, "_curiosity", False):
+            try:
+                import curiosity as _cu
+                if _cu.fx_of(plant).get("no_pollen"):
+                    self._toast(f"Plant {plant.id} makes no pollen: its anthers are empty "
+                                "(a mutation).", level="warn")
+                    return
+            except Exception:
+                pass
         try:
             n_brushes = len(self.inventory.get_all("pollen") or [])
         except Exception:
@@ -15323,6 +15546,69 @@ class GardenApp(InspectorMixin):
                        fill=fill, outline="")    # a soft highlight
         return ac
 
+    def _add_invented_genes_tab(self, nb, plant=None):
+        """A Genotype Viewer tab for a Curiosity Garden: the invented genes
+        (curiosity.py) — what this plant shows, and its alleles (mutant: the
+        gene's symbol, normal: +) once »Show alleles« is on, like all genes."""
+        import curiosity as _cu
+        BG = getattr(self, "INSPECTOR_BG", "#FAF4E0")
+        INK, MUTED, PUR = "#2D1A0A", "#7A6040", "#5a3478"
+        tab = tk.Frame(nb, bg=BG)
+        nb.add(tab, text="\u2726 Invented genes")
+        F = lambda n, *st: ("Segoe UI", _ufont(n)) + st
+        tk.Label(tab, text="The Curiosity Garden's invented genes", font=F(14, "bold"),
+                 bg=BG, fg=PUR).pack(anchor="w", padx=14, pady=(12, 0))
+        tk.Label(tab, text=("Made in the Gene Workshop. They follow the real rules: recessive, "
+                            "dominant or intermediate, linked to Mendel's genes nearby."),
+                 font=F(11, "italic"), bg=BG, fg=MUTED, wraplength=_uf(720),
+                 justify="left").pack(anchor="w", padx=14)
+        geno = getattr(plant, "genotype", None) if plant is not None else None
+        revealed = bool(getattr(self, "_genotype_revealed", False)
+                        and getattr(self, "_show_alleles", False))
+        reg = _cu.registry()
+        looks, fx, rows = _cu.effects(geno, reg)
+        shows = [r for r in rows if r[2] and r[0]["id"] != "silent"]
+        pid = getattr(plant, "id", "?") if plant is not None else "?"
+        tk.Label(tab, text=(f"Plant {pid} shows: " + ", ".join(r[0]["name"] for r in shows)
+                            if shows else f"Plant {pid} shows no invented gene."),
+                 font=F(12, "bold"), bg=BG, fg=INK).pack(anchor="w", padx=14, pady=(10, 4))
+        box = tk.Frame(tab, bg=BG)
+        box.pack(anchor="w", padx=14, pady=(4, 8))
+        mine = (_cu.curio(geno) or {}).get("genes") or {}
+        hdr = ("Gene", "Mutation", "Inheritance", "Where", "This plant")
+        for c_, t_ in enumerate(hdr):
+            tk.Label(box, text=t_, font=F(11, "bold"), bg=BG, fg=MUTED
+                     ).grid(row=0, column=c_, sticky="w", padx=(0, 14))
+        items = sorted(reg.items(), key=lambda kv: int(kv[0][1:]) if kv[0][1:].isdigit() else 0)
+        r_ = 0
+        for r_, (gid, info) in enumerate(items, start=1):
+            m = _cu.MUT.get(info.get("mut"), _cu.SILENT)
+            e = mine.get(gid, ["+", "+"])
+            sym = str(info.get("sym", "?"))
+            if revealed:
+                al = "/".join(sym if a not in ("+", None, "") else "+" for a in e[:2])
+            else:
+                al = "? / ?"
+            where = f"chr {info.get('chrom')}, {info.get('mb')} Mb"
+            if info.get("landmark"):
+                where += f" (near {info['landmark']})"
+            vals = (sym, m["name"] if m["id"] != "silent" else "silent",
+                    _cu.INH_NAME.get(m["inh"], "") if m["id"] != "silent" else "",
+                    where, al)
+            for c_, v_ in enumerate(vals):
+                tk.Label(box, text=v_, font=F(11, "bold" if c_ in (0, 4) else "normal"), bg=BG,
+                         fg=(PUR if c_ == 0 else INK)).grid(row=r_, column=c_, sticky="w",
+                                                            padx=(0, 14))
+        if not items:
+            tk.Label(box, text="No genes made yet (Gene Workshop).", font=F(11), bg=BG,
+                     fg=MUTED).grid(row=1, column=0, columnspan=5, sticky="w")
+        tk.Label(tab, text=("Mutant allele: the gene's symbol · normal allele: +. The alleles "
+                            "show once »Show alleles« is ticked, like Mendel's."
+                            if not revealed else
+                            "Mutant allele: the gene's symbol · normal allele: +."),
+                 font=F(10, "italic"), bg=BG, fg=MUTED).pack(anchor="w", padx=14, pady=(0, 10))
+        return tab
+
     def _add_chromosome_map_tab(self, nb, plant=None):
         """An extra Genotype Viewer tab: the seven pea chromosomes, a dot
         for each gene of Mendel's traits; resting the mouse on a dot (or
@@ -15496,6 +15782,43 @@ class GardenApp(InspectorMixin):
                 cv.itemconfigure(t + "dot", fill=RUST), hide_tip()))
             cv.tag_bind(tag, "<Motion>", lambda e: tip["w"] is not None and tip["w"].geometry(
                 f"+{e.x_root + 16}+{e.y_root + 12}"))
+        # a Curiosity Garden's invented genes: small purple marks on the left
+        # (every gene made there; filled where this plant carries it, once
+        # its alleles are shown)
+        if getattr(self, "_curiosity", False) or (isinstance(geno, dict) and "_curio" in geno):
+            try:
+                import curiosity as _cu
+                reg_ = _cu.registry()
+                mine_ = ((_cu.curio(geno) or {}).get("genes") or {}) if revealed else {}
+                for gid_, info_ in reg_.items():
+                    ch_ = int(info_.get("chrom", 0) or 0)
+                    if ch_ not in cx_of:
+                        continue
+                    m_ = _cu.MUT.get(info_.get("mut"), _cu.SILENT)
+                    cx = cx_of[ch_]
+                    y = top_m + float(info_.get("mb", 0) or 0) * mb_px
+                    n_ = _cu.copies(mine_.get(gid_, ["+", "+"]))
+                    col_ = "#5a3478" if m_["id"] != "silent" else "#a99bb8"
+                    tag = f"cu{gid_}"
+                    # a little band across the chromosome, its symbol on it
+                    hw, hh = cap_w / 2 + _uf(3), _uf(8)
+                    rrect(cx - hw, y - hh, cx + hw, y + hh, _uf(4),
+                          fill=(col_ if n_ else "white"), outline=col_, width=2, tags=(tag,))
+                    cv.create_text(cx, y, text=str(info_.get("sym", "?")),
+                                   fill=("white" if n_ else col_),
+                                   font=("Segoe UI", _ufont(9), "bold"), tags=(tag,))
+                    m2, pos_, lk_ = _cu.describe_gene(gid_, info_)
+                    what_ = ("no visible effect" if m2["id"] == "silent" else
+                             f"{m2['what']} ({_cu.INH_NAME.get(m2['inh'], '')})")
+                    own_ = (f"This plant: {n_} cop{'y' if n_ == 1 else 'ies'}" if revealed
+                            else "")
+                    loc_ = (ch_, info_.get("mb"), info_.get("sym"), None,
+                            f"\u2726 {m2['name']} (invented gene)", what_, lk_ + "." +
+                            (("\n" + own_) if own_ else ""))
+                    cv.tag_bind(tag, "<Enter>", lambda e, l=loc_: show_tip(e, l))
+                    cv.tag_bind(tag, "<Leave>", lambda e: hide_tip())
+            except Exception:
+                logging.debug("invented genes on the map failed", exc_info=True)
         cv.configure(cursor="hand2")
         tab.bind("<Destroy>", hide_tip, add="+")
 
@@ -16493,6 +16816,13 @@ class GardenApp(InspectorMixin):
             self._add_chromosome_map_tab(nb, plant)
         except Exception:
             logging.error("Chromosome map failed", exc_info=True)
+        # a Curiosity Garden: the invented genes (curiosity.py)
+        try:
+            _g = getattr(plant, "genotype", None) if plant is not None else None
+            if getattr(self, "_curiosity", False) or (isinstance(_g, dict) and "_curio" in _g):
+                self._add_invented_genes_tab(nb, plant)
+        except Exception:
+            logging.error("Invented genes tab failed", exc_info=True)
 
         # it grows when needed but never shrinks (e.g. looking at a parent)
         try:
@@ -18543,6 +18873,8 @@ class GardenApp(InspectorMixin):
         menu = tk.Menu(self.root, tearoff=False, font=("Segoe UI", 12))
         menu.add_command(label="Find a Plant…", accelerator="Ctrl+F",
                          command=self._open_find_plant)
+        if getattr(self, "_curiosity", False):
+            menu.add_command(label="\u2726 Gene Workshop…", command=self._open_gene_workshop)
         menu.add_separator()
 
         if len(plantable_tiles) > 0:
@@ -18671,6 +19003,138 @@ class GardenApp(InspectorMixin):
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             menu.grab_release()
+
+    def _save_curiosity_garden(self):
+        """The one Curiosity Garden, kept in its own save (whenever it is
+        left, and when the game closes)."""
+        try:
+            import curiosity as _cu
+            data = self._serialize_garden_state()
+            data["garden_name"] = "Curiosity Garden"
+            data["realm"] = "garden"
+            path = _cu.garden_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+            os.replace(tmp, path)
+            return True
+        except Exception:
+            logging.error("Saving the Curiosity Garden failed", exc_info=True)
+            return False
+
+    def _on_new_curiosity_garden(self):
+        """File > Curiosity Garden: the garden for the Gene Workshop's
+        invented genes (curiosity.py), kept apart from the real game. There
+        is one at a time: once started it always comes back, until a new one
+        is started here (which wipes the old one and all its mutations; the
+        points spent are not given back)."""
+        if getattr(self, "_tutorial_active", False):
+            self._toast("Leave the tutorial first (Monastery > Mendel's Garden).", level="info")
+            return
+        try:
+            import curiosity as _cu
+        except Exception:
+            return
+        if _cu.started():
+            path = _cu.garden_path()
+            here = bool(getattr(self, "_curiosity", False))
+            if here:
+                ans = self._ask_styled(
+                    "\u2726  Curiosity Garden",
+                    "You are in your Curiosity Garden. Start a new one instead? The old one "
+                    "would be wiped.",
+                    "Start a new one\u2026")
+                if ans is not True:
+                    return
+            elif os.path.exists(path):
+                ans = self._ask_styled(
+                    "\u2726  Curiosity Garden",
+                    "Open your Curiosity Garden, or start a new one? A new one wipes the old "
+                    "one completely.",
+                    "Open it", alt_text="Start a new one\u2026")
+                if ans is True:
+                    self._load_garden_from_file(path, confirm=True)
+                    return
+                if ans != "alt":
+                    return
+            if not self._ask_confirm(
+                    "New Curiosity Garden",
+                    "Are you sure? Your Curiosity Garden is wiped completely: its plants, its "
+                    "seeds and every mutation you made. The mutation points you spent are not "
+                    "given back. (The Curiosity achievements you earned stay yours.)",
+                    yes_text="Yes, wipe it and start anew"):
+                return
+            self._restart_curiosity_garden()
+            return
+        try:
+            if not self._leave_mission_for_free_play(curiosity=True):
+                return
+            try:
+                _cu.mark_started(self._sim_when())
+            except Exception:
+                _cu.mark_started()
+            self._save_curiosity_garden()
+        except Exception as e:
+            logging.error(f"Failed to start a Curiosity Garden: {e}", exc_info=True)
+            self._silent_showerror("Curiosity Garden", f"Could not start the garden:\n{e}")
+
+    def _restart_curiosity_garden(self):
+        """A new Curiosity Garden in place of the old one (asked before):
+        the old garden and every invented gene are gone for good."""
+        try:
+            import curiosity as _cu
+            if not self._leave_mission_for_free_play(curiosity=True):
+                return
+            # (leaving the old one saved it once more: now it is wiped)
+            try:
+                _cu.wipe(self._sim_when())
+            except Exception:
+                _cu.wipe()
+            try:
+                os.remove(_cu.garden_path())
+            except Exception:
+                pass
+            self._save_curiosity_garden()
+            try:
+                self._refresh_mpoints_label()
+            except Exception:
+                pass
+        except Exception as e:
+            logging.error(f"Failed to restart the Curiosity Garden: {e}", exc_info=True)
+            self._silent_showerror("Curiosity Garden", f"Could not start the garden:\n{e}")
+
+    def _curiosity_welcome(self):
+        try:
+            import curiosity as _cu
+            earned, spent, left = _cu.points(self)
+        except Exception:
+            left = 0
+        msg = ("Welcome to the Curiosity Garden, Gregor. Here we may play with the peas' "
+               "inheritance: in the Gene Workshop, mutation points (earned with missions, achievements, species and weevils) "
+               "put a new, invented gene into one pea of a budding plant. Nothing here counts "
+               "for missions or achievements, and nothing leaves this garden. "
+               f"You have {left} mutation point{'s' if left != 1 else ''}.")
+        try:
+            self._show_cyril_congrats("The Curiosity Garden", msg, header="\u2726  A garden for "
+                                      "curious minds")
+            for w_ in self.root.winfo_children():
+                if isinstance(w_, tk.Toplevel) and w_.title() == "Achievement":
+                    w_.title("Curiosity Garden")
+        except Exception:
+            self._toast(msg, level="info")
+
+    def _open_gene_workshop(self):
+        if not getattr(self, "_curiosity", False):
+            self._toast("The Gene Workshop works only in a Curiosity Garden "
+                        "(File \u25b8 New Curiosity Garden).", level="info")
+            return
+        try:
+            import gene_workshop as _gw
+            _gw.open_workshop(self)
+        except Exception as e:
+            logging.error("Gene Workshop failed", exc_info=True)
+            self._silent_showerror("Gene Workshop", f"The workshop could not open:\n{e}")
 
     def _open_find_plant(self):
         """»Find a Plant«: the player types a plant's number, and that plant
@@ -19979,6 +20443,15 @@ class GardenApp(InspectorMixin):
 
             # Helpers to get maternal genotype
             maternal_geno = getattr(plant, 'genotype', None) or infer_genotype_from_traits(dict(getattr(plant, 'traits', {})), random)
+            # A Curiosity Garden: its invented genes are passed on too
+            _cu_on = bool(getattr(self, "_curiosity", False))
+            _cu, _cu_nopollen, _cu_seeds0 = None, False, len(self.harvest_inventory)
+            if _cu_on:
+                try:
+                    import curiosity as _cu
+                    _cu_nopollen = bool(_cu.fx_of(plant).get("no_pollen"))
+                except Exception:
+                    _cu_on = False
 
             # Pollen put on THIS flower (mixed donors allowed)
             donors = []
@@ -20057,7 +20530,13 @@ class GardenApp(InspectorMixin):
                         donor_id = d.get("donor_id", "?")
                         donor_geno = d.get("donor_genotype", {})
                         pol_gam = random_gamete(donor_geno, random)
-                        child = child_genotype(maternal_geno, pol_gam, random)
+                        if _cu_on:
+                            # (the egg made here, so the Curiosity genes can follow it)
+                            _egg = random_gamete(maternal_geno, random)
+                            child = child_genotype(maternal_geno, pol_gam, random, egg=_egg)
+                            _cu.inherit(child, maternal_geno, _egg, donor_geno, pol_gam)
+                        else:
+                            child = child_genotype(maternal_geno, pol_gam, random)
                     try:
                         pheno = phenotype_from_genotype(child)
                     except Exception:
@@ -20085,10 +20564,16 @@ class GardenApp(InspectorMixin):
                                     pod_index, child, parent_chain)
 
                 else:
+                    # (Curiosity: a plant without pollen can't pollinate itself)
+                    if _cu_on and _cu_nopollen:
+                        aborted += 1
+                        continue
                     # Selfed seed with true Mendelian segregation
                     egg = random_gamete(maternal_geno, random)
                     pollen = random_gamete(maternal_geno, random)
                     child = child_genotype(maternal_geno, pollen, random, egg=egg)
+                    if _cu_on:
+                        _cu.inherit(child, maternal_geno, egg, maternal_geno, pollen)
                     try:
                         pheno = phenotype_from_genotype(child)
                     except Exception:
@@ -20118,6 +20603,20 @@ class GardenApp(InspectorMixin):
                     except Exception:
                         pass
                     aborted += 1
+
+            # (Curiosity: a plant without pollen that set seed from a cross)
+            if _cu_on and _cu_nopollen and made:
+                try:
+                    _cu.award(self, "curio_mother")
+                except Exception:
+                    pass
+            # (Curiosity: the mutated pea of this pod, if it has one)
+            if _cu_on and isinstance(flower, dict) and flower.get("curio_mut"):
+                try:
+                    _cu.on_pod_harvested(self, plant, flower,
+                                         list(self.harvest_inventory[_cu_seeds0:]))
+                except Exception:
+                    logging.debug("mutant pea failed", exc_info=True)
 
             # Which plant a pod came from (the tutorial counts plants)
             try:
@@ -20530,6 +21029,35 @@ class GardenApp(InspectorMixin):
                 p.genotype = dict(infer_genotype_from_traits(dict(getattr(p, "traits", {}) or {}), random))
             except Exception:
                 pass
+        # A Curiosity Garden's invented genes (curiosity.py): they act only
+        # there (anywhere else they are dropped: the real game stays clean)
+        _g = getattr(p, "genotype", None)
+        if isinstance(_g, dict) and "_curio" in _g:
+            if not getattr(self, "_curiosity", False):
+                _g.pop("_curio", None)
+            else:
+                try:
+                    import copy as _copy
+                    import curiosity as _cu
+                    _g["_curio"] = _copy.deepcopy(_g["_curio"])
+                    _cu.apply_plant_fx(p)
+                    _mk = _g["_curio"].pop("mark", None)
+                    _mg = _g["_curio"].pop("mark_gene", None)
+                    if _mg:
+                        # (the plant grown from the mutant pea keeps its \u2726)
+                        _g["_curio"]["mutant"] = _mg
+                    if _mk and _mg:
+                        _inf = _cu.registry().get(_mg) or {}
+                        _m = _cu.MUT.get(_inf.get("mut"), _cu.SILENT)
+                        _sy = _inf.get("sym", "?")
+                        _rl = {"A": ", shows only with purple flowers",
+                               "a": ", shows only with white flowers"}.get(_m.get("rule"), "")
+                        self._add_auto_note(pid, (
+                            f"Mutant: silent ({_sy}/+)" if _m["id"] == "silent" else
+                            f"Mutant: {_m['name']} ({_sy}/+), "
+                            f"{_cu.INH_NAME.get(_m['inh'], '')}{_rl}"))
+                except Exception:
+                    logging.debug("curiosity sowing failed", exc_info=True)
 
         # --- Imported plants (plant_export.py): a seed brought in from a
         # plant file grows into its clone (its generation as it was); a seed
@@ -21302,6 +21830,9 @@ class GardenApp(InspectorMixin):
             title = str(label)
             if " — x" in title:
                 title = title.split(" — x")[0]
+            # (the mutant pea's \u2726: a mark of its own after the title)
+            if title.startswith("\u2726 "):
+                title = title[2:]
             top = tk.Frame(inner, bg=CARD)
             top.pack(fill="x")
             if ("♀" in title) or ("♂" in title):
@@ -21349,6 +21880,22 @@ class GardenApp(InspectorMixin):
                 bx.pack(side="right")
                 _attach_tooltip(bx, "Throw these seeds away")
 
+            # a mutated pea among them (Curiosity Garden): \u2726 after the title
+            try:
+                import curiosity as _cu
+                _rv = _cu.revealed(self)
+                _tips = []
+                for _s in self.harvest_inventory:
+                    if match_fn(_s):
+                        _t = _cu.mark_tip(_s, revealed=_rv, grown=False)
+                        if _t and _t not in _tips:
+                            _tips.append(_t)
+                if _tips:
+                    _more = f"\n(and {len(_tips) - 3} more)" if len(_tips) > 3 else ""
+                    _cu.tk_mark(top, "\n".join(_tips[:3]) + _more, bg=CARD,
+                                size=12).pack(side="left", padx=(4, 0))
+            except Exception:
+                pass
             colours = self._seed_group_colors(kind, match_fn)
             # the mother's flower colour first (once it was seen), set off
             # from the seeds' own look by a faint dashed line
@@ -22557,6 +23104,7 @@ class GardenApp(InspectorMixin):
         elif _time.monotonic() < float(getattr(self, "_toast_priority_until", 0) or 0):
             return
         try:
+            self._toast_last_duration = int(duration)
             self.status_var.set(str(msg))
             # only the newest message clears the bar: an older message's
             # timer must not wipe a newer one early
@@ -22600,7 +23148,127 @@ class GardenApp(InspectorMixin):
                     "ripen.")
         return f"No sowing now: {w}" if w else "No sowing now."
 
+    # ---- the message bar: long messages a line at a time -----------------
+    STATUS_PAGE_PAUSE_MS = 1000       # the pause at a line's end...
+    STATUS_PAGE_MS_PER_CHAR = 45      # ...after time to read it
+
+    def _status_pages(self, text):
+        """The message split into lines that fit the bar (with »…« where a
+        line breaks off and where the next goes on)."""
+        f = tkfont.Font(family="Segoe UI", size=int(getattr(self, "_status_font_base", 16)),
+                        weight="bold")
+        avail = TILE_SIZE * TILES_PER_ROW - 16 - 2 * 6 - 8
+        if f.measure(text) <= avail:
+            return [text]
+        avail -= 70                                   # (room for ◀ ▶)
+        words = text.split(" ")
+        pages, cur = [], ""
+        for w in words:
+            lead = "\u2026 " if pages else ""
+            trial = (cur + " " + w) if cur else w
+            if cur and f.measure(lead + trial + " \u2026") > avail:
+                pages.append(cur)
+                cur = w
+            else:
+                cur = trial
+        if cur:
+            pages.append(cur)
+        n = len(pages)
+        return [("\u2026 " if i else "") + pg + (" \u2026" if i < n - 1 else "")
+                for i, pg in enumerate(pages)]
+
+    def _status_paging(self):
+        """status_var was written: one line, or the first of several."""
+        if getattr(self, "_status_pg_setting", False):
+            return
+        pg = getattr(self, "_status_pager", None)
+        if pg and pg.get("job"):
+            try:
+                self.root.after_cancel(pg["job"])
+            except Exception:
+                pass
+        self._status_pager = None
+        try:
+            text = str(self.status_var.get() or "")
+        except Exception:
+            return
+        pages = [text]
+        if text and not getattr(self, "_tutorial_active", False):
+            try:
+                pages = self._status_pages(text)
+            except Exception:
+                pages = [text]
+        try:
+            if len(pages) <= 1:
+                self._status_arrows.place_forget()
+                return
+            pg = self._status_pager = {"pages": pages, "i": 0, "job": None, "auto": True}
+            # (not from inside this trace: the label would not see the change)
+            self.root.after(0, lambda: self._status_show_page(0)
+                            if self._status_pager is pg else None)
+        except Exception:
+            pass
+
+    def _status_show_page(self, i):
+        pg = self._status_pager
+        if not pg:
+            return
+        i = max(0, min(len(pg["pages"]) - 1, i))
+        pg["i"] = i
+        self._status_pg_setting = True
+        try:
+            self.status_var.set(pg["pages"][i])
+        finally:
+            self._status_pg_setting = False
+        try:
+            self._status_arrows.place(relx=1.0, rely=0.5, x=-10, anchor="e")
+            self._status_arrows.lift()
+            for b, ok in zip(self._status_arrow_lbls, (i > 0, i < len(pg["pages"]) - 1)):
+                b.configure(fg="#7a1010" if ok else "#a8a8a8")
+        except Exception:
+            pass
+        if pg.get("job"):
+            try:
+                self.root.after_cancel(pg["job"])
+            except Exception:
+                pass
+            pg["job"] = None
+        last = i >= len(pg["pages"]) - 1
+        if pg.get("auto") and not last:
+            ms = self.STATUS_PAGE_PAUSE_MS + self.STATUS_PAGE_MS_PER_CHAR * len(pg["pages"][i])
+            pg["job"] = self.root.after(ms, lambda: self._status_show_page(pg["i"] + 1)
+                                        if self._status_pager is pg else None)
+        # the message stays a while once its last line is shown (or after a
+        # step back and forth)
+        if last or not pg.get("auto"):
+            self._status_hold(int(getattr(self, "_toast_last_duration", 3000) or 3000))
+
+    def _status_page_step(self, d):
+        pg = getattr(self, "_status_pager", None)
+        if not pg:
+            return
+        pg["auto"] = False
+        self._status_show_page(pg["i"] + d)
+
+    def _status_hold(self, ms):
+        """(Re)starts the timer that clears the bar."""
+        old = getattr(self, "_toast_clear_job", None)
+        if old is not None:
+            try:
+                self.root.after_cancel(old)
+            except Exception:
+                pass
+        try:
+            self._toast_clear_job = self.root.after(max(1500, ms), self._toast_clear)
+        except Exception:
+            pass
+
     def _toast_clear(self):
+        # (a long message still going through its lines: not yet)
+        pg = getattr(self, "_status_pager", None)
+        if pg and pg.get("auto") and pg["i"] < len(pg["pages"]) - 1:
+            self._toast_clear_job = None
+            return
         self._toast_clear_job = None
         try:
             self.status_var.set("")
@@ -23245,6 +23913,8 @@ class GardenApp(InspectorMixin):
             self._flush_seed_csv()
         except Exception:
             pass
+        if getattr(self, "_curiosity", False):
+            self._save_curiosity_garden()
         try:
             if getattr(self, "_tutorial_active", False):
                 import tutorial as _tut
@@ -23714,6 +24384,8 @@ class GardenApp(InspectorMixin):
         # Get all save files
         save_files = []
         for filename in os.listdir(data_dir):
+            if filename == "garden_Curiosity_Garden.json":
+                continue             # (the one Curiosity Garden is kept)
             if filename.startswith("garden_") and filename.endswith(".json"):
                 filepath = os.path.join(data_dir, filename)
                 mtime = os.path.getmtime(filepath)
@@ -24287,10 +24959,12 @@ class GardenApp(InspectorMixin):
 
             # "Achievements" building — opens the list of earned/unearned
             # achievements (e.g. catching a pea weevil).
-            # (fitted to the round flower bed: 14 px left, 4 px up of the first outline)
-            raw_points_ach = [1709, 1029, 1728, 1059, 1770, 1068, 1811, 1065,
-                              1839, 1045, 1843, 1007, 1832, 976, 1806, 955,
-                              1773, 948, 1730, 961, 1712, 982, 1707, 1008]
+            # (the round flower bed: ImageJ makeOval(1717, 952, 141, 124) as a
+            # polygon of 24 points)
+            raw_points_ach = [1858, 1014, 1856, 1030, 1849, 1045, 1837, 1058, 1823, 1068, 1806, 1074,
+                              1788, 1076, 1769, 1074, 1752, 1068, 1738, 1058, 1726, 1045, 1719, 1030,
+                              1717, 1014, 1719, 998, 1726, 983, 1738, 970, 1752, 960, 1769, 954,
+                              1788, 952, 1806, 954, 1823, 960, 1837, 970, 1849, 983, 1856, 998]
             scaled_points_ach = [p * scale for p in raw_points_ach]
             ach_poly_id = canvas.create_polygon(
                 *scaled_points_ach, fill="", outline="", width=2,
@@ -24363,6 +25037,36 @@ class GardenApp(InspectorMixin):
             canvas.tag_bind(study_poly_id, "<Enter>", _on_enter_study)
             canvas.tag_bind(study_poly_id, "<Leave>", _on_leave_study)
             canvas.tag_bind(study_poly_id, "<Button-1>", _on_click_study)
+
+            # "Curiosity Garden" — the strip of garden for invented genes
+            # (File > Curiosity Garden…: opens it, or starts it the first
+            # time; see _on_new_curiosity_garden)
+            raw_points_curio = [2170, 1302, 1813, 854, 1644, 965, 1582, 898,
+                                1587, 865, 1798, 728, 1822, 732, 2244, 1249]
+            curio_poly_id = canvas.create_polygon(
+                *[p * scale for p in raw_points_curio], fill="", outline="", width=2,
+            )
+
+            def _on_enter_curio(event=None):
+                legend_var.set("\u2726 Curiosity Garden (invented genes)")
+                canvas.itemconfig(curio_poly_id, outline="#7a4f9a", width=4)  # the workshop's purple
+                canvas.config(cursor="hand2")
+
+            def _on_leave_curio(event=None):
+                legend_var.set("")
+                canvas.itemconfig(curio_poly_id, outline="", width=2)
+                canvas.config(cursor="")
+
+            def _on_click_curio(event=None):
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+                self._on_new_curiosity_garden()
+
+            canvas.tag_bind(curio_poly_id, "<Enter>", _on_enter_curio)
+            canvas.tag_bind(curio_poly_id, "<Leave>", _on_leave_curio)
+            canvas.tag_bind(curio_poly_id, "<Button-1>", _on_click_curio)
 
             # Bottom-right Close button — the window is also resizable-
             # less and closable via the OS titlebar already, but an
@@ -24471,7 +25175,7 @@ class GardenApp(InspectorMixin):
     # game's own data files and anything exported by the player.
     # ------------------------------------------------------------------
     _PROFILE_FILES = ("achievements.json", "species_identified.json", "species_found.json",
-                      "last_realm.json",
+                      "last_realm.json", "curiosity.json", "garden_Curiosity_Garden.json",
                       "temperature_measurements.json", "modern_temperature_measurements.json")
 
     def _profile_paths(self):
@@ -25168,11 +25872,12 @@ class GardenApp(InspectorMixin):
         except Exception:
             return False
 
-    def _leave_mission_for_free_play(self):
+    def _leave_mission_for_free_play(self, curiosity=False):
         """A new Free Play garden (difficulty chosen first). The garden left
         behind, if anything grew in it, is kept as a save of its own:
         »Mission: …« for a mission's garden (finished or not), »Free Play«
-        otherwise."""
+        otherwise. curiosity=True: a new Curiosity Garden instead (see
+        curiosity.py), kept apart from the real game."""
         import datetime
         try:
             import missions as _ms
@@ -25182,8 +25887,11 @@ class GardenApp(InspectorMixin):
         short = str(m.get("short") or m.get("title") or
                     getattr(self, "_garden_mission_short", None) or "")
         label = f"Mission: {short}" if short else "Free Play"
+        was_curio = bool(getattr(self, "_curiosity", False))
+        if was_curio and not short:
+            label = "Curiosity Garden"
         kept = None
-        has_ = self._garden_has_plants()
+        has_ = self._garden_has_plants() and not was_curio
         if not self._ask_free_play_difficulty(
                 note=("The garden you leave is kept as a save (File \u25b8 Load Garden)."
                       if has_ else "")):
@@ -25197,7 +25905,7 @@ class GardenApp(InspectorMixin):
                 data = self._serialize_garden_state()
                 stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
                 data["garden_name"] = (label if short else
-                                       f"Free Play {datetime.datetime.now():%d %b %Y %H:%M}")
+                                       f"{label} {datetime.datetime.now():%d %b %Y %H:%M}")
                 data["realm"] = "garden"
                 data_dir = os.path.join(_PG_BASE_DIR, "data")
                 os.makedirs(data_dir, exist_ok=True)
@@ -25220,16 +25928,27 @@ class GardenApp(InspectorMixin):
             return False
         try:                       # (the difficulty just chosen, not the launch's)
             data.setdefault("ui_settings", {})["season_mode"] = getattr(self, "_season_mode", "off")
+            data["ui_settings"]["curiosity"] = bool(curiosity)
         except Exception:
             pass
         self._deserialize_garden_state(data)
+        self._curiosity = bool(curiosity)
         self._active_mission = None
         self._active_mission_params = None
         self._garden_mission_short = None
         self._winter_prompted_key = None
         note = (f" Your previous garden is kept as \u00bb{kept}\u00ab (Load garden)."
                 if kept else "")
-        self._toast(f"Free Play: a new garden of your own begins.{note}", level="info")
+        if curiosity:
+            kept_ = f" Your previous garden: \u00bb{kept}\u00ab (Load Garden)." if kept else ""
+            self._toast("Curiosity Garden: right-click a budding plant \u25b8 Gene Workshop."
+                        + kept_, level="info")
+            try:
+                self.root.after(600, self._curiosity_welcome)
+            except Exception:
+                pass
+        else:
+            self._toast(f"Free Play: a new garden of your own begins.{note}", level="info")
         try:
             if _ms is not None:
                 _ms.reset_progress_messages(self)
@@ -25579,6 +26298,8 @@ class GardenApp(InspectorMixin):
             'grid_cols': COLS,
             'season_mode': getattr(self, '_season_mode', 'off'),
             'all_realistic': bool(getattr(self, '_garden_all_realistic', False)),
+            # a Curiosity Garden (curiosity.py): kept apart from the real game
+            'curiosity': bool(getattr(self, '_curiosity', False)),
             # random weather: which of Mendel's months each month plays
             'weather_seed': int(getattr(getattr(self, '_climate_v2', None), 'play_seed', 0) or 0),
         }
@@ -25679,6 +26400,9 @@ class GardenApp(InspectorMixin):
 
     def _deserialize_garden_state(self, save_data):
         """Restore garden state from serialized data."""
+        # (leaving the Curiosity Garden: it is kept in its own save)
+        if getattr(self, "_curiosity", False):
+            self._save_curiosity_garden()
         self._garden_mission_short = None       # (a finished mission's garden: see check_all)
         # mission progress in the message bar starts afresh with this garden,
         # and so does what was looked at in the TIE (plant ids start anew)
@@ -25926,6 +26650,23 @@ class GardenApp(InspectorMixin):
         if not getattr(self, "_tutorial_active", False):
             self._garden_all_realistic = (
                 str(_sm) == "enforce" and bool(ui_settings.get("all_realistic", True)))
+        self._curiosity = (bool(ui_settings.get("curiosity", False))
+                           and not getattr(self, "_tutorial_active", False))
+        if self._curiosity:
+            def _bf():
+                try:
+                    import curiosity as _cu
+                    _cu.backfill_mutants(self)
+                except Exception:
+                    logging.debug("curiosity backfill", exc_info=True)
+            try:
+                self.root.after(50, _bf)
+            except Exception:
+                pass
+        try:
+            self.root.after(60, self._refresh_mission_indicator)   # (its badge)
+        except Exception:
+            pass
         self.auto_water_ff.set(ui_settings.get('auto_water_ff', False))
         self.auto_water_normal.set(ui_settings.get('auto_water_normal', False))
         # self.cross_random removed (non-functional legacy setting)
@@ -26074,6 +26815,12 @@ class GardenApp(InspectorMixin):
             plant.paternal_ancestry = plant_data['paternal_ancestry']
             if plant_data.get('genotype'):
                 plant.genotype = plant_data['genotype']
+                if isinstance(plant.genotype, dict) and "_curio" in plant.genotype:
+                    try:
+                        import curiosity as _cu
+                        _cu.apply_plant_fx(plant)
+                    except Exception:
+                        pass
             plant.last_anther_check_day = plant_data.get('last_anther_check_day')
             plant.anthers_available_today = plant_data['anthers_available_today']
             plant.anthers_collected_day = plant_data.get('anthers_collected_day')
@@ -26459,7 +27206,8 @@ class GardenApp(InspectorMixin):
             ibullets([
                 ("map.png", "The monastery map at the top left: Mendel's Garden starts a new "
                  "Free Play garden (the one you leave is kept as a save), the Friar's quarters "
-                 "start the tutorial, the garden shed opens the settings."),
+                 "start the tutorial, the long flower bed by the east wing is the Curiosity "
+                 "Garden, the garden shed opens the settings."),
                 ("TIE.png", "TIE — the Trait Inheritance Explorer of the selected plant."),
                 ("genetics.png", "Genotype Viewer (Shift+G)."),
                 ("observatory.png", "The Meteorological Observatory: your temperature records."),
@@ -26628,9 +27376,22 @@ class GardenApp(InspectorMixin):
                    (trait("flower_color", "white"), "aa", 30)],
                   "Genotype 1 : 2 : 1, phenotype 3 : 1 — in the style of a diagram in Robin "
                   "Marantz Henig, The Monk in the Garden.")
-            p("»Export Plant« in the TIE saves the plant as a web page (.html) to keep or "
-              "share — with its family tree, pods, genotype and the same inheritance "
-              "diagrams. An exported plant can come back into a garden as a seed.")
+            h("Export and import a plant")
+            bullets([
+                "\u00bbExport Plant\u00ab, at the top right of the TIE, saves the selected "
+                "plant as a web page (.html): its traits, family tree, pods, offspring, "
+                "genotype, chromosome map and the inheritance diagrams. You choose where it "
+                "goes (the game's \u00bbexport\u00ab folder at first); the game stays open, and "
+                "you can open the page in your browser later, to keep or to share.",
+                "File \u25b8 Import Plant (.html)\u2026, or \u00bbImport plant (.html)\u2026\u00ab in "
+                "the seed bag, brings it back into any garden as one seed: a clone of the "
+                "plant, in a bag of its own, marked (!). Its family comes into the TIE's "
+                "archive.",
+                "An imported plant and its offspring don't count for missions, laws or "
+                "achievements. Importing isn't possible in the tutorial or in Plant Roulette.",
+                "In the Curiosity Garden it is the way to bring in a plant you need for a "
+                "cross, raised in Free Play: a purple-flowered partner, a true-breeding line.",
+            ])
             h("Genotype Viewer (Shift+G)")
             ibullets([("genetics.png", "Shift+G, or the »Genotype« button at the top.")], size=30)
             p("One window for a plant's genetics: its parents at the top (click one to look "
@@ -27025,6 +27786,115 @@ class GardenApp(InspectorMixin):
               "wreath as well, even if you have them from Casual already: the garden must "
               "have been on Realistic the whole time.")
 
+        def ch_curiosity():
+            p("File \u25b8 Curiosity Garden\u2026: a garden for invented genes, kept apart from "
+              "the real game. Missions, the real achievements and found species are not earned "
+              "there (it has achievements of its own). There is one at a time: it is kept and "
+              "always comes back. File \u25b8 Curiosity Garden\u2026 \u25b8 Start a new one wipes it, "
+              "with every mutation; the points spent are not given back.")
+            try:
+                import pea_render as _pr
+                base_ = dict(plant_height="tall", flower_position="axial", flower_color="purple",
+                             pod_color="green", pod_shape="inflated", seed_color="yellow")
+                items_ = []
+                # Different seeds and ages, as if each mutation had happened on
+                # another plant at another time (one seed for all looked like clones).
+                for lk_, nm_, sd_, age_ in (("fl_pink:1", "Blush", 1017, 33.0),
+                                            ("lf_stripe:1", "Stripe", 1042, 37.5),
+                                            ("fl_crimson:1,lf_wine:1", "Crimson, Wine", 1068, 35.0),
+                                            ("pd_purple:1", "Purple Pod", 1093, 42.5),
+                                            ("ht_bush:1,fl_giant:1", "Bush, Giant Bloom", 1121, 34.0)):
+                    items_.append((_pr.plant_image(dict(base_, _looks=lk_), sd_, age_, size=120),
+                                   nm_, 86))
+                strip(items_, caption="A few of the looks the workshop can give")
+            except Exception:
+                logging.debug("Help: curiosity pictures failed", exc_info=True)
+            h("Mutation points")
+            bullets([
+                "Every mission done for the first time: easy 1, medium 2, hard 3, and 1 more if "
+                "that first time was on Realistic. Replaying a mission earns nothing.",
+                "Every visitor species identified (named in Inspect \u203a Wildlife): 1.",
+                "Every achievement: 1 (the tutorial's parts too), and 3 more for the whole "
+                "tutorial.",
+                "Pea weevils caught in your gardens and the missions (never Weevil Patrol): "
+                "3 for 1 point, traded in the weevil jar.",
+                "The Gene Workshop's \u00bbHelp\u00ab shows where yours came from; hover the \u2726 points there for the sums.",
+            ])
+            h("The Gene Workshop")
+            bullets([
+                "Open it with right-click \u25b8 Gene Workshop, the \u2726 badge on the portrait, "
+                "or the \u2726 Workshop tab of the plant window.",
+                "It needs a plant with buds or open flowers: one egg cell mutates, so one pea "
+                "carries the new gene once. Keep the plant healthy until that pod is ripe, "
+                "harvest it, and sow the \u00bbMutant pea\u00ab from the seed bag.",
+                "1 point: a 20 % chance of a visible mutation, each extra point 15 % more (up to "
+                "80 %); otherwise a silent one, as most real mutations are. Aiming at a part of "
+                "the plant costs 2 more. A third of the visible ones do harm.",
+                "\u00bbYour mutations\u00ab lists all of them: harvested, seen, and Recall (5 "
+                "points) for the same mutation once more.",
+                "A partner for a cross (a purple-flowered plant, a true-breeding line) can be "
+                "raised in Free Play, saved with \u00bbExport Plant\u00ab in the TIE and brought "
+                "in with \u00bbImport plant (.html)\u2026\u00ab in the seed bag, as one seed: a clone "
+                "of it.",
+                "\u00bbCatalogue\u00ab: every mutation there is. The ones you made are named in "
+                "colour, and each gets a small picture once a plant has shown it (a pale "
+                "shadow until then). It is kept even when a new Curiosity Garden starts.",
+            ])
+            h("The rules they follow")
+            bullets([
+                "Recessive: shows with two copies; a plant with one copy, selfed, gives 1 in 4.",
+                "Dominant: shows with one copy. Intermediate: one copy shows half way, 1 : 2 : 1.",
+                "Lethal (Albino): two copies kill the seedling; among the living, 2 : 1.",
+                "Pigment mutations need gene A (purple flowers) to show; Primrose shows only on "
+                "white-flowered plants.",
+                "Each gene sits on one of the seven chromosomes, linked to the nearest of "
+                "Mendel's genes there.",
+            ])
+            h("Why some mutations hide")
+            p("All the purple and red of a pea plant (anthocyanin) is made only when gene A "
+              "switches it on. A white-flowered plant (a/a) makes none anywhere, so a pigment "
+              "mutation can't show on it, however many copies it carries: the flower colours, "
+              "Wine leaves, Red Tendril, Purple Stem, Red Ring and the purple, red and black "
+              "pods. Geneticists call this epistasis: one gene masks another.")
+            try:
+                import pea_render as _pr
+                wh_ = dict(plant_height="tall", flower_position="axial", flower_color="white",
+                           pod_color="green", pod_shape="inflated", seed_color="yellow")
+                pu_ = dict(wh_, flower_color="purple")
+                strip([(_pr.plant_image(wh_, 1203, 34.0, size=120), "a/a, Pp/Pp", 86),
+                       ("t", "\u00d7"),
+                       (_pr.plant_image(pu_, 1229, 36.5, size=120), "A/A", 86),
+                       ("t", "\u2192"),
+                       (_pr.plant_image(dict(pu_, _looks="pd_purple:1"), 1251, 40.0, size=120),
+                        "A/a, Pp/+", 86)],
+                      caption=("A white plant with two copies of Purple Pod shows green pods. "
+                               "Crossed with a purple-flowered plant, all its offspring get A "
+                               "and one copy of Pp: purple flowers, purple pods."))
+            except Exception:
+                logging.debug("Help: epistasis pictures failed", exc_info=True)
+            bullets([
+                "Let those offspring pollinate themselves and the second generation comes out "
+                "9 : 3 : 4: 9 purple flowers with purple pods, 3 purple flowers with green pods, "
+                "and 4 white ones with green pods (some of them hiding the pod gene).",
+                "Primrose (pale yellow) is a different pigment, the other way round: it shows "
+                "only on white-flowered plants, as purple covers it.",
+                "The Gene Workshop warns you when a new mutation can't show in a plant's line.",
+            ])
+            h("Seeing the genes")
+            bullets([
+                "\u2726 marks a mutated plant in the TIE, the Inspect window, the seed bag and "
+                "the pollen brushes: the mutant pea, the plant grown from it, and every plant "
+                "that shows an invented gene. Point at the \u2726 to see which one. In the TIE "
+                "it follows the trait shown: pod colour or shape marks pod mutations, seed "
+                "colour or shape the peas', flower colour or position the flowers', height "
+                "the stem and leaves'. With "
+                "\u00bbShow alleles\u00ab on, the plants that only carry one are marked too.",
+                "Genotype Viewer: the \u2726 Invented genes tab and the chromosome map show them; "
+                "the alleles (symbol, or + for normal) once \u00bbShow alleles\u00ab is on.",
+                "Export Plant takes them along. Sown anywhere but the Curiosity Garden, a plant "
+                "loses its invented genes.",
+            ])
+
         def ch_visitors():
             p("Now and then visitors come into the garden (Game Settings ▸ Wildlife). The "
               "Inspect window lists which ones came to each plant.")
@@ -27413,6 +28283,7 @@ class GardenApp(InspectorMixin):
             ("Mendel's laws", ch_laws),
             ("Glossary", ch_glossary),
             ("Missions", ch_missions),
+            ("Curiosity Garden", ch_curiosity),
             ("Garden visitors", ch_visitors),
             ("Keyboard", ch_keys),
             ("Settings & screen", ch_settings),
@@ -27686,6 +28557,23 @@ class GardenApp(InspectorMixin):
             if not ids:
                 return
             events = []
+            # (a Curiosity Garden: frost-hardy plants stand harder frosts)
+            _cu = None
+            if getattr(self, "_curiosity", False):
+                try:
+                    import curiosity as _cu
+                    cb = {}
+                    for _p in getattr(self.garden, "plants", []) or []:
+                        if _p is not None and _cu.fx_of(_p):
+                            cb[getattr(_p, "id", None)] = _cu.cold_bonus(_p)
+                    self._season.cold_bonus = cb
+                except Exception:
+                    _cu = None
+            else:
+                try:
+                    self._season.cold_bonus = {}
+                except Exception:
+                    pass
             try:
                 events = self._season.update_day(sim_date, ids)
             except Exception:
@@ -27713,6 +28601,12 @@ class GardenApp(InspectorMixin):
                 # Apply health delta — cap non-lethal events to -12 per day so the
                 # season model cannot instant-kill plants with a single large delta.
                 # Harvest-stage plants (6-7) are protected to health=1 minimum.
+                if delta < 0 and _cu is not None and delta > -9000:
+                    try:
+                        delta = int(round(delta * _cu.damage_factor(
+                            plant, f"{ev.get('message', '')} {ev.get('type', '')}")))
+                    except Exception:
+                        pass
                 if delta < 0:
                     try:
                         etype = str(ev.get("type", "")).lower()
@@ -27742,6 +28636,12 @@ class GardenApp(InspectorMixin):
                             else:
                                 death_msg = f"Plant {pid} died from health failure"
                             self._plant_dies_soon(plant, death_msg)
+                            if _cu is not None and (is_lethal or "frost" in str(
+                                    ev.get("message", "")).lower()):
+                                try:
+                                    _cu.on_frost_death(self, plant)
+                                except Exception:
+                                    pass
                     except Exception:
                         pass
                 

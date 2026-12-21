@@ -1116,6 +1116,14 @@ class InspectorMixin:
         title_row.pack(anchor="w")
         tk.Label(title_row, text=f"Plant {pid}", font=("Segoe UI", 14, "bold"),
                  bg=BG).pack(side="left")
+        # a mutated plant (Curiosity Garden): \u2726, hovered: the mutation
+        try:
+            import curiosity as _cu
+            _mtip = _cu.mark_tip(plant, revealed=_cu.revealed(self), grown=True)
+            if _mtip:
+                _cu.tk_mark(title_row, _mtip, bg=BG, size=14).pack(side="left", padx=(4, 0))
+        except Exception:
+            pass
         tk.Label(title_row, text=f"   Generation: {gen}", font=("Segoe UI", 14),
                  bg=BG, fg="#555").pack(side="left")
         stage_name = STAGE_NAMES.get(getattr(plant, "stage", None), f"Stage {getattr(plant, 'stage', '?')}")

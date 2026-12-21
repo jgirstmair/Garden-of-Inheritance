@@ -1749,7 +1749,8 @@ class TraitInheritanceExplorer(_TIEBase):
     def _load_sections(self):
         st = dict(self._SECTIONS_DEFAULT)
         if self._family_only():
-            st.update({"plant": False, "archive": False, "tree": True, "tab": None})
+            # (Plant Roulette: the family tree and its Pod Seeds, nothing else)
+            st.update({"plant": False, "archive": False, "tree": True, "tab": 0})
             return st
         ov = getattr(self.app, "_tut_tie_sections", None)     # the tutorial's own choice
         if isinstance(ov, dict):
@@ -3056,7 +3057,14 @@ class TraitInheritanceExplorer(_TIEBase):
             except Exception: return (1, str(k))
         for ks in sorted(keys, key=_key):
             self._all_ids.append(ks); self._ids.append(ks)
-            self.listbox.insert("end", f"Plant {ks}")
+            # a mutated plant (Curiosity Garden): \u2726 after its number
+            _mk = ""
+            try:
+                if self._mark_tip(self._get_snap(ks)):
+                    _mk = "  \u2726"
+            except Exception:
+                _mk = ""
+            self.listbox.insert("end", f"Plant {ks}{_mk}")
         if not self._ids:
             self.listbox.insert("end", "(archive empty)")
 
@@ -3308,11 +3316,8 @@ class TraitInheritanceExplorer(_TIEBase):
             self.app._toast(f"Plant {pid} exported: {os.path.basename(out_path)}", level="info")
         except Exception:
             pass
-        try:
-            import webbrowser
-            webbrowser.open("file://" + os.path.abspath(out_path))
-        except Exception:
-            pass
+        # (the page is not opened: the player stays in the garden and can
+        # open the file later from the Exports folder)
 
     def _build_layers_archive(self, root):
 
@@ -3609,6 +3614,8 @@ class TraitInheritanceExplorer(_TIEBase):
         if own:
             parts = ([P, f"'s own harvest: the {n} pea{'s' if n != 1 else ''} it bore "
                          "(harvested, sown or not)."] if n else [P, "'s own harvest."])
+            if self._family_only() and n:
+                parts = [P, f"'s own pod, selfed: {n} peas (its line, tested)."]
             btn_parts, target = ["\u25c0  Back to the pods ", P, " grew from"], None
         else:
             m, f = g(sel, "mother_id"), g(sel, "father_id")
@@ -3629,7 +3636,13 @@ class TraitInheritanceExplorer(_TIEBase):
                 pass
             if not has_own:
                 plants = (getattr(self.app, "archive", {}) or {}).get("plants", {}) or {}
-                has_own = any(str(g(c_, "mother_id")) == str(pid) for c_ in plants.values())
+                if self._family_only():
+                    # (Plant Roulette: only a starting plant's own selfed pod)
+                    has_own = any(str(g(c_, "mother_id")) == str(pid)
+                                  and str(g(c_, "father_id")) == str(pid)
+                                  for c_ in plants.values())
+                else:
+                    has_own = any(str(g(c_, "mother_id")) == str(pid) for c_ in plants.values())
             btn_parts, target = ((["Show ", P, "'s own harvest  \u25b6"], str(pid)) if has_own
                                  else (None, None))
         self._inline(cap, parts, ("Segoe UI", 11), self.FG, self.PANEL).pack(side="left", anchor="w")
@@ -3710,12 +3723,23 @@ class TraitInheritanceExplorer(_TIEBase):
             hdr = tk.Label(grp, text=f"{c} {form if form != '?' else 'not yet known'}",
                            bg=self.CARD, fg=self.MUTED, font=("Segoe UI", 10, "bold"))
             hdr.grid(row=0, column=0, columnspan=cols, sticky="w")
+            _form_snaps = [sn for sn in snaps if val(sn) == form]
             for i in range(c):
                 l_ = tk.Label(grp, image=im, bg=self.CARD, bd=0) if im is not None else \
                     tk.Label(grp, text="\u2022", bg=self.CARD)
                 if im is not None:
                     l_.image = im
-                l_.grid(row=1 + i // cols, column=i % cols, padx=1, pady=1)
+                _pad = self._mark_pad(px)
+                l_.grid(row=1 + i // cols, column=i % cols, padx=(1, 1 + _pad), pady=1)
+                # a mutated pea: \u2726 beside its corner
+                _mtip = self._mark_tip(_form_snaps[i], tkey) if i < len(_form_snaps) else None
+                if _mtip:
+                    try:
+                        import curiosity as _cu
+                        _cu.tk_mark(grp, _mtip, bg=self.CARD, size=8).place(
+                            in_=l_, relx=1.0, rely=0.5, x=1, anchor="w")
+                    except Exception:
+                        pass
         # the ratio, as everywhere in the TIE
         ratio_inline = tk.Frame(row, bg=self.PANEL)
         ratio_inline.pack(side="left", anchor="n", padx=(16, 10))
@@ -4021,6 +4045,67 @@ class TraitInheritanceExplorer(_TIEBase):
             pass
         return None
 
+    def _mark_tip(self, snap, trait=None):
+        """The \u2726 tooltip of a mutated plant (Curiosity Garden), or None.
+        With a trait: only the mutations of the parts that trait's picture
+        shows (pod colour: the pods...)."""
+        try:
+            import curiosity as _cu
+            parts = None
+            if trait is not None:
+                parts = _cu.TRAIT_PARTS.get(self._norm_trait_key(trait), set())
+            return _cu.mark_tip(snap, revealed=_cu.revealed(self.app), parts=parts)
+        except Exception:
+            return None
+
+    def _tree_marks(self, c, nodes, icon_key):
+        """\u2726 after the number of each mutated plant in the lineage, for
+        the trait shown (redrawn when the trait changes)."""
+        try:
+            c.delete("cmark")
+        except Exception:
+            pass
+        try:
+            import curiosity as _cu
+        except Exception:
+            return
+        for pid_str, items in (nodes or {}).items():
+            tip = self._mark_tip(self._get_snap(pid_str), icon_key)
+            if not tip:
+                continue
+            try:
+                x_ = items.get("label_x") or (items["center"][0] + 60)
+                _cu.canvas_mark(c, x_, items["center"][1], tip, size=12, anchor="w",
+                                tags=(f"node_{pid_str}", "node"))
+            except Exception:
+                pass
+
+    def _mark_pad(self, px):
+        """Room beside a pea's picture for its \u2726 (Curiosity Garden only)."""
+        if not getattr(self.app, "_curiosity", False):
+            return 0
+        return 11 if px < 44 else 15
+
+    def _title_mark(self, snap):
+        """\u2726 after the plant's number in the title, for a mutated plant."""
+        old = getattr(self, "_title_mark_lbl", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+            self._title_mark_lbl = None
+        tip = self._mark_tip(snap)
+        if not tip:
+            return
+        try:
+            import curiosity as _cu
+            lbl = _cu.tk_mark(self._title_box, tip, bg=self.BG, size=14)
+            lbl.pack(side="left", padx=(4, 0), after=self.lbl_left_title)
+            self._title_mark_lbl = lbl
+        except Exception:
+            pass
+
     def _render_preview(self, pid):
         """Preview an ancestor's details without switching the main selection or recalculating the tree root."""
         snap = self._get_snap(pid)
@@ -4030,6 +4115,7 @@ class TraitInheritanceExplorer(_TIEBase):
         self._cross_pid = None
         def g(k, default=None): return snap.get(k, default) if isinstance(snap, dict) else getattr(snap, k, default)
         self._set_title_id(g('id', pid), g('generation', 'F?'))
+        self._title_mark(snap)
         self.lbl_left_parents.config(text=f"Parents: ♀ {g('mother_id','?')}  |  ♂ {g('father_id','?')}")
         self._render_traits(snap)
 
@@ -4113,15 +4199,39 @@ class TraitInheritanceExplorer(_TIEBase):
         return pts
 
     @staticmethod
-    def _tree_link_pts(x1, y1, x2, y2, n=14):
+    def _tree_link_pts(x1, y1, x2, y2, n=14, gap=None, node_r=0):
         """A family-tree line from a parent (x1, y1) down to a child (x2, y2):
         straight down to halfway, across, and straight down again, with wide
-        round corners. Straight down when the two are one above the other."""
+        round corners. Straight down when the two are one above the other.
+        gap (the distance between two generations): a line over more than
+        one generation runs down on its own side and turns in only just
+        above its child, so it doesn't cross the plants in between (nor
+        seem to join one of them)."""
         import math as _m
         if abs(x2 - x1) < 1.5:
             return [(x1, y1), (x2, y2)]
         span = max(1.0, y2 - y1)
         ym = y1 + span * 0.5
+        if gap and span > gap * 1.5:
+            # straight down, then one symmetrical S (vertical at both ends,
+            # nearly level in the middle) that meets the child's circle at
+            # its top; from there down to its centre, hidden by the circle
+            ys = y2 - gap * 0.9
+            xe = x2
+            ye = y2 - (node_r or 0)
+            h = max(1.0, ye - ys)
+            k = 0.9
+            pts = [(x1, y1)]
+            m_ = max(32, n * 3)
+            for i in range(m_ + 1):
+                t = i / float(m_)
+                u = 1 - t
+                bx = u ** 3 * x1 + 3 * u * u * t * x1 + 3 * u * t * t * xe + t ** 3 * xe
+                by = (u ** 3 * ys + 3 * u * u * t * (ys + h * k)
+                      + 3 * u * t * t * (ye - h * k) + t ** 3 * ye)
+                pts.append((bx, by))
+            pts.append((x2, y2))
+            return pts
         sgn = 1 if x2 > x1 else -1
         r = max(4.0, min(span * 0.2, abs(x2 - x1) / 2.0, span * 0.5))
         pts = [(x1, y1), (x1, ym - r)]
@@ -4305,6 +4415,34 @@ class TraitInheritanceExplorer(_TIEBase):
             im = None
         cache[key] = im
         return im
+
+    def _sib_mark(self, c, csnap, w, trait=None):
+        """\u2726 right beside a mutated pea or plant, centred on its picture,
+        for the trait shown. It lies over the pod's own margin (placed on
+        the pod's canvas), so the pod keeps its width."""
+        old = getattr(c, "_mark_lbl", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+            c._mark_lbl = None
+        try:
+            c.delete("cmark")
+            tip = self._mark_tip(csnap, trait)
+            if not tip:
+                return
+            import curiosity as _cu
+            host = getattr(c, "_mark_host", None)
+            if host is None:
+                _cu.canvas_mark(c, w - 1, 1, tip, size=9, anchor="ne")
+                return
+            small = w < 44
+            lbl = _cu.tk_mark(host, tip, bg=getattr(c, "_mark_bg", None), size=(7 if small else 10))
+            lbl.place(in_=c, relx=1.0, rely=0.5, x=0 if small else 1, anchor="w")
+            c._mark_lbl = lbl
+        except Exception:
+            pass
 
     def _sib_alleles(self, c, csnap, key, w, h):
         """A pea or plant in the Pod Seeds: its allele letters instead of
@@ -4868,6 +5006,7 @@ class TraitInheritanceExplorer(_TIEBase):
                     _prev_state["icon_key"] = icon_key
                     _prev_state["gold_id"] = gold_id
                     self._apply_tree_alleles(c, _prev_state["nodes"], icon_key)
+                    self._tree_marks(c, _prev_state["nodes"], icon_key)
                     self._paint_sel_band(c, _prev_state["nodes"], gold_id)
                     return
 
@@ -4947,11 +5086,17 @@ class TraitInheritanceExplorer(_TIEBase):
                             drawn_edges.add((sp, sid))
                             edges.append((sp == mom, sp, sid))
                 edges.sort(key=lambda e: e[0])          # fathers first, mothers last
+                try:
+                    _ys = sorted(set(float(v) for v in y_positions))
+                    _gap = min(b - a for a, b in zip(_ys, _ys[1:])) if len(_ys) > 1 else None
+                except Exception:
+                    _gap = None
                 for _is_mom, sp, sid in edges:
                     color = _node_color(sp)
                     x1, y1 = pos[sp]
                     x2, y2 = pos[sid]
-                    pts = self._tree_link_pts(x1, y1 + r_connect, x2, y2 - r_connect)
+                    pts = self._tree_link_pts(x1, y1 + r_connect, x2, y2 - r_connect,
+                                              gap=_gap, node_r=_tsc(28))
                     if self._SMOOTH_TREE and self._aa_draw_curve(
                             c, x1, y1, x2, y2, 0, color, self.LINK_W, ("edge",),
                             pts=pts) is not None:
@@ -5012,10 +5157,15 @@ class TraitInheritanceExplorer(_TIEBase):
                             c.create_image(_lx, y, anchor="w", image=_ph,
                                            tags=(f"node_{pid_str}", "node"))
                             _lx += 17
-                        c.create_text(_lx, y, anchor="w",
+                        _tid = c.create_text(_lx, y, anchor="w",
                                       text=(str(pid_str) if _ph is not None else f"plant {pid_str}"),
                                       fill=self.FG, font=self.NODE_LABEL_FONT,
                                       tags=(f"node_{pid_str}", "node"))
+                        try:
+                            _bb = c.bbox(_tid)
+                            _label_x = (_bb[2] if _bb else _lx + 30) + 3
+                        except Exception:
+                            _label_x = _lx + 30
                         # Tracked here (rather than only via the "node_{pid}"
                         # canvas tag) so the fast-reuse path above can update
                         # exactly the outer ring / inner fill / icon items for
@@ -5026,6 +5176,7 @@ class TraitInheritanceExplorer(_TIEBase):
                             "icon": icon_item, "icon_img": icon_img,
                             "aa": _ring is not None, "center": (x, y), "r1": r1,
                             "r2": r2, "inner_color": inner_color,
+                            "label_x": _label_x,
                         }
 
                 try:
@@ -5040,6 +5191,7 @@ class TraitInheritanceExplorer(_TIEBase):
                     "nodes": _tree_node_items,
                 }
                 self._apply_tree_alleles(c, _tree_node_items, icon_key)
+                self._tree_marks(c, _tree_node_items, icon_key)
                 self._paint_sel_band(c, _tree_node_items, gold_id)
 
             except Exception as e:
@@ -5607,6 +5759,7 @@ class TraitInheritanceExplorer(_TIEBase):
             except Exception:
                 pass
             self._sib_alleles(c, csnap, sib_trait_key, sib["canvas_w"], sib["canvas_h"])
+            self._sib_mark(c, csnap, sib["canvas_w"], sib_trait_key)
         try:
             _unk = local_counter.pop("?", 0)
             if local_counter:
@@ -5887,6 +6040,7 @@ class TraitInheritanceExplorer(_TIEBase):
 
             c = tk.Canvas(row, width=canvas_w, height=canvas_h, bg=col_bg, highlightthickness=0)
             c.pack()
+            c._mark_host, c._mark_bg = card_canvas, col_bg   # (see _sib_mark)
             img_id = None
 
             if im is not None:
@@ -5915,6 +6069,7 @@ class TraitInheritanceExplorer(_TIEBase):
                     pass
 
             self._sib_alleles(c, csnap, sib_trait_key, canvas_w, canvas_h)
+            self._sib_mark(c, csnap, canvas_w, sib_trait_key)
             siblings_state.append({
                 "canvas": c, "icon_img": im, "img_id": img_id,
                 "canvas_w": canvas_w, "canvas_h": canvas_h,
@@ -6160,6 +6315,7 @@ class TraitInheritanceExplorer(_TIEBase):
             'seed color': 'seed_color',
             'seed shape': 'seed_shape',
             'height': 'plant_height',
+            'flower position': 'flower_position',
         }
         _sib_trait_key = trait_map.get(mode, 'flower_color')
 
@@ -6171,6 +6327,10 @@ class TraitInheritanceExplorer(_TIEBase):
             self._pods_own = None
         if _own:
             mid, fid = g(sel, "id"), None
+            if self._family_only():
+                # (Plant Roulette: a starting plant's own pod, selfed: its
+                # line tested — not the pods it bore with another's pollen)
+                fid = mid
 
         # Build pods -> list of children snapshots (include the selected one if it matches)
         # Building `pods` means scanning EVERY plant in the archive
@@ -8638,6 +8798,7 @@ class TraitInheritanceExplorer(_TIEBase):
             self._clear_render(); return
         def g(k, default=None): return snap.get(k, default) if isinstance(snap, dict) else getattr(snap, k, default)
         self._set_title_id(g('id', pid), g('generation', 'F?'))
+        self._title_mark(snap)
         self.lbl_left_parents.config(text=f"Parents: ♀ {g('mother_id','?')}  |  ♂ {g('father_id','?')}")
         pass  # parents_right removed
         self._render_traits(snap)

@@ -892,6 +892,12 @@ class _Creature:
             _ms.note_weevil_in_flower(self.mgr.app)
         except Exception:
             pass
+        if getattr(self.mgr.app, "_curiosity", False):
+            try:
+                import curiosity as _cu
+                _cu.on_weevil_in(self.mgr.app)
+            except Exception:
+                pass
         try:
             img_item = getattr(self.tile, "img_item", None)
             if img_item is not None:
@@ -1479,6 +1485,13 @@ class WildlifeManager:
     def _flower_target(self, tile):
         """Tile-canvas position of an open flower on this plot (for the
         weevil to walk to), or None."""
+        try:
+            # (a Curiosity Garden's weevil-shy plant: left alone)
+            fx_ = getattr(getattr(tile, "plant", None), "curio_fx", None)
+            if isinstance(fx_, dict) and fx_.get("weevil_shy"):
+                return None
+        except Exception:
+            pass
         try:
             pil = self._pil_for_tile(tile)
             if pil is None:

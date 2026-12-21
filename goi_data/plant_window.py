@@ -45,7 +45,11 @@ TABS = [
     ("inspect", "Inspect", "inspect.png", lambda app: app._on_inspect_unified()),
     ("tie", "TIE", "TIE.png", lambda app: app._open_tie_for_selected()),
     ("genotype", "Genotype", "genetics.png", lambda app: app._on_genetics()),
+    # (a Curiosity Garden's Gene Workshop: greyed out anywhere else)
+    ("workshop", "Workshop", "\u2726", lambda app: app._open_gene_workshop()),
 ]
+WORKSHOP_INK = "#5a3478"
+GREYED = "#a89c84"
 
 
 def install(app):
@@ -105,7 +109,10 @@ class PlantWindow(tk.Toplevel):
         self.close_tab = self._make_tab("close", "Close", None, text_icon="\u2715")
         self.tabs = {}
         for key, label, icon, _open in TABS:
-            self.tabs[key] = self._make_tab(key, label, icon)
+            if icon.endswith(".png"):
+                self.tabs[key] = self._make_tab(key, label, icon)
+            else:
+                self.tabs[key] = self._make_tab(key, label, None, text_icon=icon)
         tw = max(t._content_w for t in [self.close_tab] + list(self.tabs.values()))
         tw += 2 * _scale(TAB_PADX)
         for t in [self.close_tab] + list(self.tabs.values()):
@@ -142,7 +149,8 @@ class PlantWindow(tk.Toplevel):
             except Exception:
                 img = None
         f_lab = tkfont.Font(family="Segoe UI", size=11, weight="bold")
-        f_ico = tkfont.Font(family="Segoe UI", size=15, weight="bold")
+        f_ico = tkfont.Font(family="Segoe UI", size=(22 if text_icon == "\u2726" else 15),
+                            weight="bold")
         if img is not None:
             iw, ih = img.width(), img.height()
         elif text_icon:
@@ -163,9 +171,10 @@ class PlantWindow(tk.Toplevel):
             if img is not None:
                 c.create_image(w // 2, pady, image=img, anchor="n")
             elif text_icon:
-                c.create_text(w // 2, pady, text=text_icon, font=f_ico, fill=INK, anchor="n")
+                c.create_text(w // 2, pady, text=text_icon, font=f_ico, fill=INK, anchor="n",
+                              tags="ico")
             c.create_text(w // 2, pady + ih + _scale(2), text=label, font=f_lab, fill=INK,
-                          anchor="n")
+                          anchor="n", tags="lab")
             self._paint(c, TAB)
         c._finish = _finish
 
@@ -249,6 +258,17 @@ class PlantWindow(tk.Toplevel):
                 self._paint(t, BAR_ON, PAGE_EDGE)   # in front: part of the page
             else:
                 self._paint(t, TAB)
+        # the Gene Workshop: only in a Curiosity Garden (greyed out elsewhere)
+        try:
+            on = bool(getattr(self.app, "_curiosity", False))
+            t = self.tabs["workshop"]
+            if getattr(t, "_on", None) != on:
+                t._on = on
+                t.itemconfigure("ico", fill=WORKSHOP_INK if on else GREYED)
+                t.itemconfigure("lab", fill=INK if on else GREYED)
+                t.configure(cursor="hand2" if on else "arrow")
+        except Exception:
+            pass
 
     def _tick(self):
         """Every so often: the TIE tab appears as soon as it is allowed
@@ -257,7 +277,9 @@ class PlantWindow(tk.Toplevel):
             if not self.winfo_exists():
                 return
             want = tuple(k for k, _l, _i, _o in TABS if self._allowed(k))
-            if want != getattr(self, "_shown_tabs", None):
+            if (want != getattr(self, "_shown_tabs", None)
+                    or getattr(self.tabs.get("workshop"), "_on", None)
+                    != bool(getattr(self.app, "_curiosity", False))):
                 self._layout_tabs()
         except Exception:
             return

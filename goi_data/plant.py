@@ -566,7 +566,12 @@ class Plant:
         stage: the difficulty's thresholds stretched by its own pace."""
         base = get_lifecycle_settings(getattr(self, "difficulty", "off"))["base_thresholds"]
         f = self.growth_factor()
-        return [round(t * f, 2) for t in base]
+        th = [round(t * f, 2) for t in base]
+        # (a Curiosity Garden's late bloomer: the flowering stages later)
+        late = int(getattr(self, "curio_late", 0) or 0)
+        if late:
+            th = [t + (late if i >= 4 else 0) for i, t in enumerate(th)]
+        return th
 
     def advance_growth(self):
         """
@@ -612,6 +617,13 @@ class Plant:
         # zur Blüthe gelangen" (either don't reach flowering at all).
         flowering_cap = 4 if (getattr(self, "is_weak", False)
                               and getattr(self, "weak_blocks_flowering", False)) else 7
+        # (a Curiosity Garden's flowerless plant stays a young plant)
+        flowering_cap = min(flowering_cap, int(getattr(self, "curio_cap", 7) or 7))
+        # (... and an albino seedling, without chlorophyll, cannot live)
+        if (self.stage >= 2 and (getattr(self, "curio_fx", None) or {}).get("lethal")
+                and getattr(self, "wither_in", None) is None):
+            self.schedule_death(f"Plant {self.id} was an albino seedling: without "
+                                "chlorophyll it could not feed itself.", hours=(20, 60))
 
         # Check all stages we can advance to
         # Keep advancing while we meet the requirements

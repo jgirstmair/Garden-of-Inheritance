@@ -580,6 +580,11 @@ class PeaSeasonModelV1F4:
             air_mean_today, air_min_today, air_max_today, _ = self._air_means(date)
             stage_key = "senescent" if plant.senescent else plant.stage
             lethal_temp = self.LETHAL_FREEZE_TEMPS.get(stage_key, self.LETHAL_FREEZE_GLOBAL)
+            # (a Curiosity Garden's frost-hardy / tender plants: set by the game)
+            try:
+                lethal_temp -= float((getattr(self, "cold_bonus", None) or {}).get(pid, 0.0))
+            except Exception:
+                pass
             
             if air_min_today < lethal_temp:
                 plant.dead = True

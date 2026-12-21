@@ -5614,7 +5614,7 @@ def check_islands(app):
         return p if (p is not None and getattr(p, "alive", True)
                      and str(getattr(p, "id", "")) not in imp) else None
 
-    islands, best_partial = [], 0
+    islands, best_partial, fading = [], 0, []
     for (plot, idx), t in grid.items():
         p = plant_at(plot, idx)
         if p is None or idx is None or _colour_shown(p) != "white":
@@ -5634,12 +5634,21 @@ def check_islands(app):
         # or ones already turned into pods count too)
         if len(purple) == 8:
             islands.append(idx)
+            # its plants ripening off (seeds mature): it won't count for long
+            ring = [p] + purple
+            if any(int(getattr(q, "stage", 0) or 0) >= 7 for q in ring):
+                fading.append(str(getattr(p, "id", "?")))
     n = len(islands)
     items = [(f"White-flowering plants completely surrounded by purple ones: {min(n, ISLANDS_NEED)}"
               f"/{ISLANDS_NEED}", n >= ISLANDS_NEED),
-             ("Each plant has shown its flower colour and is still alive", n >= ISLANDS_NEED)]
+             ("Each plant has shown its flower colour and is still alive (all in the same "
+              "season)", n >= ISLANDS_NEED)]
     hint = "" if n >= ISLANDS_NEED else (
-        f"{n} island{'s' if n != 1 else ''} ready: make {ISLANDS_NEED - n} more." if n else
+        (f"{n} island{'s' if n != 1 else ''} ready: make {ISLANDS_NEED - n} more"
+         + (f" this season. Hurry: the island around white plant "
+            f"{', '.join(sorted(fading, key=lambda v: int(v) if v.isdigit() else 0))} is "
+            "ripening its seeds, and once its plants die it no longer counts."
+            if fading else " in the same season (peas die once their seeds are ripe).")) if n else
         f"So far at most {best_partial} of the 8 plots around a white plant hold a purple one "
         "(the corners count too). Plants grown from the seeds of "
         "a true-breeding white or purple plant come true." if best_partial else
@@ -8032,8 +8041,10 @@ def roulette_failed_text(app):
 
 
 def tie_family_only(app):
-    """The TIE shows only the family tree while Plant Roulette is played
-    (its pod, Punnett and ratio views would give the answer away)."""
+    """The TIE shows only the family tree and its Pod Seeds while Plant
+    Roulette is played (the Punnett and ratio views would give the answer
+    away; the plant's own pods are only there once its first pod is
+    harvested, when the predictions are sealed)."""
     am = active_mission(app)
     return bool(am is not None and am["key"] == "mission_roulette"
                 and _rparams(app).get("x") is not None)
@@ -8361,43 +8372,211 @@ def open_prediction(app):
     return win
 
 
-def _roulette_genotypes(traits, rng):
-    """Genotypes for the roulette plant X, its parents M (seed) and F
-    (pollen) and their parents (each true-breeding line: like its child). For each
-    trait drawn: X a hybrid (M and F of contrasting true-breeding lines), or a pure
-    line of the dominant or of the recessive form. Every other trait: one
-    pure form for the whole family."""
-    m, f = {}, {}
-    for key, loc in _LOCUS.items():
-        dom, rec = (loc, loc), (loc.lower(), loc.lower())
-        if key in traits:
-            kind = rng.choices(("hybrid", "pure_dom", "pure_rec"), weights=(5, 3, 2))[0]
-        else:
-            kind = rng.choice(("pure_dom", "pure_rec"))
+ROULETTE_PODS = 2                 # pods per cross in the family tree...
+ROULETTE_PER_POD = 5              # ...peas each (the tree plant one of them)
+_R_HIDDEN = ("pod_shape", "pod_color")   # what plant X (budding) can't show yet
+
+
+def _r_pair(a, b, loc):
+    """A genotype pair, dominant allele first (as the game sorts them)."""
+    return tuple(sorted((a, b), key=lambda x: (0 if x == loc else 1, x)))
+
+
+def _r_dom(pair, loc):
+    return loc in pair
+
+
+def _r_kids(pa, pb, loc):
+    return {_r_pair(a, b, loc) for a in pa for b in pb}
+
+
+def _r_phens(pa, pb, loc):
+    return {_r_dom(k, loc) for k in _r_kids(pa, pb, loc)}
+
+
+def _r_answer(pair, loc):
+    if pair[0] != pair[1]:
+        return "more_dom"
+    return "all_dom" if pair[0] == loc else "all_rec"
+
+
+def _r_solve(loc, obs, sib_phens, x_seen, selfed=None):
+    """The answers (all_dom / more_dom / all_rec) that fit everything the
+    player can see for one trait: every ancestor's form, X's own form (if it
+    shows), and the forms among each cross's pod-mates (every form a cross
+    can give appears among them: the pods are big enough)."""
+    G = [(loc, loc), (loc, loc.lower()), (loc.lower(), loc.lower())]
+    out = set()
+    sf = selfed or {}
+
+    def _self_ok(k, gg):
+        return k not in sf or _r_phens(gg, gg, loc) == sf[k]
+    for mm in G:
+        if _r_dom(mm, loc) != obs["mm"] or not _self_ok("mm", mm):
+            continue
+        for mf in G:
+            if _r_dom(mf, loc) != obs["mf"] or not _self_ok("mf", mf):
+                continue
+            if _r_phens(mm, mf, loc) != sib_phens["m"]:
+                continue
+            for fm in G:
+                if _r_dom(fm, loc) != obs["fm"] or not _self_ok("fm", fm):
+                    continue
+                for ff in G:
+                    if _r_dom(ff, loc) != obs["ff"] or not _self_ok("ff", ff):
+                        continue
+                    if _r_phens(fm, ff, loc) != sib_phens["f"]:
+                        continue
+                    for M in _r_kids(mm, mf, loc):
+                        if _r_dom(M, loc) != obs["m"]:
+                            continue
+                        for F in _r_kids(fm, ff, loc):
+                            if _r_dom(F, loc) != obs["f"]:
+                                continue
+                            if _r_phens(M, F, loc) != sib_phens["x"]:
+                                continue
+                            for X in _r_kids(M, F, loc):
+                                if x_seen and _r_dom(X, loc) != obs["x"]:
+                                    continue
+                                out.add(_r_answer(X, loc))
+    return out
+
+
+def _r_family(loc, rng, deep):
+    """One trait's genotypes for the seven plants of the tree, and the
+    pod-mates of each cross ({cross: [pairs]}, the tree plant first).
+    deep (Realistic): any grandparents, hybrids included; else true-breeding
+    lines (as before)."""
+    dom, rec = (loc, loc), (loc.lower(), loc.lower())
+    het = (loc, loc.lower())
+    n = ROULETTE_PODS * ROULETTE_PER_POD
+    if deep:
+        G = [dom, het, rec]
+        g = {k: rng.choices(G, weights=(3, 4, 3))[0] for k in ("mm", "mf", "fm", "ff")}
+        g["m"] = _r_pair(rng.choice(g["mm"]), rng.choice(g["mf"]), loc)
+        g["f"] = _r_pair(rng.choice(g["fm"]), rng.choice(g["ff"]), loc)
+    else:
+        kind = rng.choices(("hybrid", "pure_dom", "pure_rec"), weights=(5, 3, 2))[0]
         if kind == "hybrid":
             a, b = (dom, rec) if rng.random() < 0.5 else (rec, dom)
         elif kind == "pure_dom":
             a = b = dom
         else:
             a = b = rec
-        m[loc], f[loc] = a, b
-    for loc, pair in _FIXED.items():
-        m[loc] = f[loc] = pair
-    x = {loc: (m[loc][0], f[loc][0]) for loc in m}
-    return m, f, x
+        g = {"mm": a, "mf": a, "m": a, "fm": b, "ff": b, "f": b}
+    g["x"] = _r_pair(rng.choice(g["m"]), rng.choice(g["f"]), loc)
+    sibs = {}
+    for cross, (pa, pb, child) in {"m": ("mm", "mf", "m"), "f": ("fm", "ff", "f"),
+                                   "x": ("m", "f", "x")}.items():
+        want = _r_phens(g[pa], g[pb], loc)
+        for _ in range(60):
+            others = [_r_pair(rng.choice(g[pa]), rng.choice(g[pb]), loc) for _ in range(n - 1)]
+            if {_r_dom(k, loc) for k in others} == want:
+                break
+        else:
+            return None
+        sibs[cross] = [g[child]] + others
+    # each starting plant's own selfed pod (its line tested, as Mendel did)
+    for k in ("mm", "mf", "fm", "ff"):
+        want = _r_phens(g[k], g[k], loc)
+        for _ in range(60):
+            peas = [_r_pair(rng.choice(g[k]), rng.choice(g[k]), loc)
+                    for _ in range(ROULETTE_PER_POD)]
+            if {_r_dom(x, loc) for x in peas} == want:
+                break
+        else:
+            return None
+        sibs["self_" + k] = peas
+    return g, sibs
+
+
+def _r_pure_family(loc, rng):
+    pair = (loc, loc) if rng.random() < 0.5 else (loc.lower(), loc.lower())
+    n = ROULETTE_PODS * ROULETTE_PER_POD
+    g = {k: pair for k in ("mm", "mf", "fm", "ff", "m", "f", "x")}
+    out = {c: [pair] * n for c in ("m", "f", "x")}
+    for k in ("mm", "mf", "fm", "ff"):
+        out["self_" + k] = [pair] * ROULETTE_PER_POD
+    return g, out
+
+
+def _roulette_families(traits, rng, deep):
+    """{locus: (genotypes, pod-mates)} for every trait. On Realistic each
+    drawn trait is redrawn until its answer follows from what the player
+    can see (and, for one of them at least, a hybrid hides in the tree)."""
+    for _ in range(400):
+        fam, hidden_hybrid = {}, False
+        ok = True
+        for key, loc in _LOCUS.items():
+            if key not in traits:
+                fam[loc] = _r_pure_family(loc, rng)
+                continue
+            target = rng.choice(("all_dom", "more_dom", "all_rec"))
+            for _ in range(3000):
+                r = _r_family(loc, rng, deep)
+                if r is None:
+                    continue
+                g, sibs = r
+                if not deep:
+                    break
+                obs = {k: _r_dom(v, loc) for k, v in g.items()}
+                sp = {c: {_r_dom(k, loc) for k in sibs[c][1:]} for c in ("m", "f", "x")}
+                sf = {k: {_r_dom(x, loc) for x in sibs["self_" + k]}
+                      for k in ("mm", "mf", "fm", "ff")}
+                ans = _r_solve(loc, obs, sp, key not in _R_HIDDEN, sf)
+                if ans == {target}:
+                    break
+            else:
+                ok = False
+                break
+            fam[loc] = (g, sibs)
+            if deep and any(g[k][0] != g[k][1] and k in ("mm", "mf", "fm", "ff", "m", "f")
+                            for k in g):
+                hidden_hybrid = True
+        if ok and (hidden_hybrid or not deep):
+            return fam
+    return fam
+
+
+def _roulette_genotypes(traits, rng, deep=False):
+    """Genotypes for the roulette plant X, its parents M (seed) and F
+    (pollen) and their parents, plus the pod-mates of each cross. Casual:
+    true-breeding lines (each grandparent like its child), X a hybrid or a
+    pure line for each trait drawn. Realistic (deep): hybrids may be
+    anywhere; every answer still follows from the tree and its pods.
+    Every other trait: one pure form for the whole family."""
+    fam = _roulette_families(traits, rng, deep)
+    gen = {k: {} for k in ("mm", "mf", "fm", "ff", "m", "f", "x")}
+    n = ROULETTE_PODS * ROULETTE_PER_POD
+    sibs = {c: [{} for _ in range(n)] for c in ("m", "f", "x")}
+    for k in ("mm", "mf", "fm", "ff"):
+        sibs["self_" + k] = [{} for _ in range(ROULETTE_PER_POD)]
+    for loc, (g, sb) in fam.items():
+        for k in gen:
+            gen[k][loc] = g[k]
+        for c in sibs:
+            for i, pair in enumerate(sb[c]):
+                sibs[c][i][loc] = pair
+    for d in list(gen.values()) + [x for lst in sibs.values() for x in lst]:
+        for loc, pair in _FIXED.items():
+            d[loc] = pair
+    return gen, sibs
 
 
 def build_roulette_garden(app, traits):
     """The roulette's garden: a single plant, left in the middle row (budding, so
     it flowers and pollinates itself), with its parents and grandparents
-    in the archive for the TIE's family tree."""
+    in the archive for the TIE's family tree — and each cross's pods, so its
+    Pod Seeds show the plants' pod-mates."""
     import random, sys
     mod = sys.modules.get(type(app).__module__)
     pheno = getattr(mod, "phenotype_from_genotype")
     rows = getattr(mod, "ROWS", 7)
     cols = getattr(mod, "TILES_PER_ROW", 16)
     rng = random.Random()
-    gm, gf, gx = _roulette_genotypes(traits, rng)
+    deep = _realistic(app)
+    gen, sibs = _roulette_genotypes(traits, rng, deep=deep)
+    gm, gf, gx = gen["m"], gen["f"], gen["x"]
 
     def traits_of(g):
         t = dict(pheno(g))
@@ -8408,33 +8587,56 @@ def build_roulette_garden(app, traits):
     for name in ("mm", "mf", "fm", "ff", "m", "f"):
         ids[name] = app._next_id()
 
-    def snap(pid, g, mom, dad, gen):
+    def snap(pid, g, mom, dad, gen_, pod=None):
         t = traits_of(g)
-        s = {"id": pid, "generation": gen, "traits": t, "revealed_traits": dict(t),
+        s = {"id": pid, "generation": gen_, "traits": t, "revealed_traits": dict(t),
              "genotype": {k: tuple(v) for k, v in g.items()},
              "seed_parent_id": mom, "pollen_parent_id": dad,
              "ancestry": [], "paternal_ancestry": []}
+        if pod is not None:
+            s["source_pod_index"] = pod
         if mom is not None and dad is not None:
             s["mother_id"], s["father_id"] = (min(mom, dad), max(mom, dad)) if mom != dad else (mom, dad)
         else:
             s["mother_id"] = s["father_id"] = None
         arch[str(pid)] = s
-    # grandparents: true-breeding lines, like their child
-    snap(ids["mm"], gm, None, None, "F0")
-    snap(ids["mf"], gm, None, None, "F0")
-    snap(ids["fm"], gf, None, None, "F0")
-    snap(ids["ff"], gf, None, None, "F0")
-    snap(ids["m"], gm, ids["mm"], ids["mf"], "F1")
-    snap(ids["f"], gf, ids["fm"], ids["ff"], "F1")
+
+    def pods_of(n_):
+        """Pod numbers for the peas of one cross (the tree plant's first)."""
+        out = [1 + i // ROULETTE_PER_POD for i in range(n_)]
+        rng.shuffle(out)
+        return out
+    pod_m = pods_of(len(sibs["m"]))
+    pod_f = pods_of(len(sibs["f"]))
+    pod_x = pods_of(len(sibs["x"]))
+    # grandparents (Casual: true-breeding lines, like their child)
+    snap(ids["mm"], gen["mm"], None, None, "F0")
+    snap(ids["mf"], gen["mf"], None, None, "F0")
+    snap(ids["fm"], gen["fm"], None, None, "F0")
+    snap(ids["ff"], gen["ff"], None, None, "F0")
+    snap(ids["m"], gm, ids["mm"], ids["mf"], "F1", pod_m[0])
+    snap(ids["f"], gf, ids["fm"], ids["ff"], "F1", pod_f[0])
+    # the parents' pod-mates, and X's (grown and gone: in the archive only)
+    for g_, mom, dad, gen_, pods in ((sibs["m"], ids["mm"], ids["mf"], "F1", pod_m),
+                                     (sibs["f"], ids["fm"], ids["ff"], "F1", pod_f)):
+        for i in range(1, len(g_)):
+            snap(app._next_id(), g_[i], mom, dad, gen_, pods[i])
+    # each starting plant's own selfed pod (its »own harvest« in Pod Seeds)
+    for k in ("mm", "mf", "fm", "ff"):
+        for g_ in sibs["self_" + k]:
+            snap(app._next_id(), g_, ids[k], ids[k], "F1", 1)
 
     # the plant itself, on the left of garden 1's middle row
     from plant import Plant
     xid = app._next_id()
+    for i in range(1, len(sibs["x"])):
+        snap(app._next_id(), sibs["x"][i], ids["m"], ids["f"], "F2", pod_x[i])
     xt = traits_of(gx)
     p = Plant(id=xid, env=app.garden, stage=1, generation="F2", traits=dict(xt))
     p.genotype = {k: tuple(v) for k, v in gx.items()}
     p.mother_id, p.father_id = min(ids["m"], ids["f"]), max(ids["m"], ids["f"])
     p.seed_parent_id, p.pollen_parent_id = ids["m"], ids["f"]
+    p.source_pod_index = pod_x[0]
     p.selfed = False
     p.health = 100
     p.water = 70
@@ -8446,8 +8648,9 @@ def build_roulette_garden(app, traits):
         p.days_since_planting = th[4] + 0.2 * (th[5] - th[4])
     except Exception:
         pass
-    # what a budding plant has shown: its seed (sown), its height
-    for k in ("seed_shape", "seed_color", "plant_height"):
+    # what a budding plant has shown: its seed (sown), its height, and in
+    # the bud its flowers' colour and where they sit
+    for k in ("seed_shape", "seed_color", "plant_height", "flower_color", "flower_position"):
         p.revealed_traits[k] = xt[k]
     # the middle plot — or the nearest one that is a plain plot (not the
     # beehive or the measuring station)
@@ -9905,7 +10108,7 @@ MISSIONS = [
         "short": "White Islands",
         "aim": (f"Design a flower bed: {ISLANDS_NEED} white-flowering plants, each completely "
                 "surrounded by purple-flowering ones (all eight plots around it, corners too). "
-                "Every one of them must have flowered and still be alive."),
+                "All three must stand in the same season: every plant flowered and still alive."),
         "background": (
             "The abbey garden was not only a laboratory. To plan a bed like this you must "
             "know what colour a seed will flower before it is sown, and only seeds of a "
@@ -9917,7 +10120,9 @@ MISSIONS = [
             f"included. Make {ISLANDS_NEED} such islands (their rings may share plots; each "
             "island lies within one garden plot, Plot 1 or Plot 2).",
             "Wait until each of them has flowered (from its first buds, its colour shows). "
-            "They need not flower at the same time, but they must still be alive.",
+            "They need not flower at the same time, but all three islands must stand in the "
+            "same season: peas die once their seeds are ripe, and an island whose plants have "
+            "died no longer counts.",
         ],
         "check": check_islands,
         "example": island_example,
@@ -10118,15 +10323,22 @@ MISSIONS = [
         "title": "Plant Roulette",
         "short": "Plant Roulette",
         "aim": ("Spin the wheel for three traits. A single plant waits in your garden: read "
-                "its family tree in the TIE and predict what its seeds will grow into."),
+                "its family tree and its pods in the TIE and predict what its seeds will grow "
+                "into."),
         "background": (
             "Mendel's laws let you predict before you sow. A plant from two true-breeding lines of "
             "the same form breeds true; a hybrid of two contrasting true-breeding lines gives both "
-            "forms again, three of the dominant to one of the recessive."),
+            "forms again, three of the dominant to one of the recessive. And a plant is known by "
+            "its pods: one that gave both forms has two parents that carry the recessive form."),
         "steps": [
             "Accept, then spin the wheel three times: three traits are drawn.",
             "A single plant grows in the middle of your new garden. Open the TIE for it "
-            "and study its parents and grandparents.",
+            "and study its parents and grandparents. Click a plant in the tree: Pod Seeds "
+            "shows the pods it grew from, with its brothers and sisters. A grandparent's "
+            "\u00bbown harvest\u00ab is a pod it gave by selfing: does its line breed true?",
+            "On Casual the tree starts with true-breeding lines. On Realistic hybrids can be "
+            "anywhere in it, but every answer follows from the tree and its pods (each pod is "
+            "big enough to show every form its parents can give).",
             "When you harvest its first pod, you seal one prediction per trait: only one "
             "form, more of one than the other, or the other way round.",
             "Harvest all its pods, sow the seeds and raise them: "
@@ -10482,6 +10694,7 @@ PLAY_ON_KEY = "__play_on__"           # in missions_record.json: the last choice
 PLAY_ON_NOTES = {
     "mission_weevils": "Realistic: 15 weevils, more of them at once, and faster; it fails once 2 got in.",
     "mission_crows": "Realistic: save two thirds of the peas; bolder crows, shorter breaks.",
+    "mission_roulette": "Realistic: hybrids can hide anywhere in the family tree; its pods show where.",
 }
 
 
@@ -10982,7 +11195,11 @@ def _save_record(app, m, prog):
                       "params": getattr(app, "_active_mission_params", None),
                       "mode": mode,
                       # (once on Realistic, always shown so)
-                      "realistic": bool(old.get("realistic")) or mode == "enforce"}
+                      "realistic": bool(old.get("realistic")) or mode == "enforce",
+                      # the first time it was done: on Realistic? (only that
+                      # earns the Realistic mutation point: a replay earns none)
+                      "first_realistic": (bool(old.get("first_realistic", old.get("realistic")))
+                                          if old else mode == "enforce")}
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w", encoding="utf-8") as f:

@@ -687,6 +687,19 @@ class PollenChooserPopup(Toplevel):
         if ph is not None:
             card._img_refs.append(ph)
         lbl.pack(side="left")
+        # a mutated donor (Curiosity Garden): \u2726, hovered: the mutation
+        try:
+            import curiosity as _cu
+            _src = next((t.plant for t in getattr(self.app, "tiles", []) or []
+                         if getattr(t, "plant", None) is not None
+                         and str(getattr(t.plant, "id", "")) == str(pid)), None)
+            if _src is None:
+                _src = ((getattr(self.app, "archive", {}) or {}).get("plants", {}) or {}).get(str(pid))
+            _mtip = _cu.mark_tip(_src, revealed=_cu.revealed(self.app), grown=True) if _src else None
+            if _mtip:
+                _cu.tk_mark(parent, _mtip, bg=_PC_CARD, size=12).pack(side="left", padx=(3, 0))
+        except Exception:
+            pass
         note = ""
         try:
             note = self.app._plant_note(pid) if self.app else ""

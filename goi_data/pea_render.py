@@ -79,6 +79,176 @@ SEED_COL = {"yellow": ((232, 204, 78, 255), (120, 96, 30, 255)),
 TENDRIL = (70, 112, 58, 255)        # thin stalks
 TENDRIL_CURL = (128, 160, 92, 255)  # the tendrils themselves: pale, fine (as in the time-lapse)
 
+# ---------------------------------------------------------------- curiosity looks
+# The Curiosity Garden's invented genes (curiosity.py) change only the
+# colour, pattern or size of what is drawn anyway: traits["_looks"] =
+# "code:strength,..." (strength 0.5: one copy of an intermediate gene).
+# plant_image sets these for one picture and puts everything back after.
+LOOKS = {}
+FLOWER_K = 1.0       # flower size
+LEAF_K = 1.0         # leaf length and width
+LEAF_WK = 1.0        # leaf width only (narrow leaves)
+STEM_W = 1.0         # stem thickness
+POD_LK = 1.0         # pod length
+SEED_K = 1.0         # the sown pea's size
+VEIN_W = 1           # petal veins
+PATTERN = {}         # extra drawing: picotee rim colour, flake / stripe colours...
+_FL_PALS = {
+    "fl_pink": {"std": (246, 186, 212, 255), "std_base": (226, 120, 170, 255),
+                "wing": (214, 86, 146, 255), "vein": (190, 80, 130, 255),
+                "keel": (246, 226, 234, 255), "out": (60, 20, 40, 255)},
+    "fl_crimson": {"std": (214, 40, 60, 255), "std_base": (160, 20, 40, 255),
+                   "wing": (178, 24, 48, 255), "vein": (120, 10, 30, 255),
+                   "keel": (240, 200, 206, 255), "out": (50, 10, 16, 255)},
+    "fl_sky": {"std": (178, 204, 240, 255), "std_base": (120, 150, 214, 255),
+               "wing": (110, 140, 210, 255), "vein": (80, 100, 170, 255),
+               "keel": (226, 234, 248, 255), "out": (24, 30, 60, 255)},
+    "fl_maroon": {"std": (92, 24, 48, 255), "std_base": (60, 10, 30, 255),
+                  "wing": (70, 14, 36, 255), "vein": (40, 6, 20, 255),
+                  "keel": (180, 150, 170, 255), "out": (20, 4, 10, 255)},
+    "fl_salmon": {"std": (250, 170, 140, 255), "std_base": (236, 120, 96, 255),
+                  "wing": (232, 120, 100, 255), "vein": (200, 90, 70, 255),
+                  "keel": (252, 226, 214, 255), "out": (70, 30, 20, 255)},
+    "fl_yellow": {"std": (250, 236, 150, 255), "std_base": (236, 210, 90, 255),
+                  "wing": (246, 228, 130, 255), "vein": (210, 190, 80, 255),
+                  "keel": (250, 244, 200, 255), "out": (60, 50, 10, 255)},
+    "fl_pale": {"std": (236, 226, 236, 255), "std_base": (220, 206, 222, 255),
+                "wing": (214, 198, 216, 255), "vein": (200, 186, 200, 255),
+                "keel": (240, 236, 240, 255), "out": (60, 50, 60, 255)},
+}
+_LEAF_COLS = {"lf_gold": (176, 196, 70, 255), "lf_wine": (128, 58, 78, 255),
+              "lf_silver": (120, 158, 150, 255), "lf_albino": (236, 240, 226, 255),
+              "lf_pale": (150, 186, 110, 255)}
+_POD_COLS = {"pd_purple": (124, 60, 138, 255), "pd_red": (204, 56, 52, 255),
+             "pd_black": (56, 44, 52, 255)}
+_PEA_COLS = {"ps_ruby": ((196, 40, 52, 255), (90, 14, 20, 255)),
+             "ps_coal": ((44, 38, 42, 255), (10, 8, 10, 255)),
+             "ps_blue": ((96, 160, 150, 255), (30, 70, 66, 255)),
+             "ps_gold": ((236, 186, 40, 255), (120, 84, 10, 255))}
+PALE_PATCH = (238, 242, 214, 255)
+_LOOK_GLOBALS = ("LOOKS", "FLOWER_K", "LEAF_K", "LEAF_WK", "STEM_W", "POD_LK", "SEED_K",
+                 "VEIN_W", "PATTERN", "LEAF", "LEAF_HI", "STEM", "POD_GREEN", "POD_YELLOW",
+                 "TENDRIL", "TENDRIL_CURL", "PURPLE", "WHITE", "SEED_COL", "HEIGHT")
+
+
+def parse_looks(text):
+    out = {}
+    for part in str(text or "").split(","):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            try:
+                out[k.strip()] = max(0.0, min(1.0, float(v)))
+            except Exception:
+                pass
+        elif part.strip():
+            out[part.strip()] = 1.0
+    return out
+
+
+def _apply_looks(looks):
+    """Sets the drawing's colours and sizes for these looks; returns what
+    was there before (for _restore_looks)."""
+    g = globals()
+    saved = {k: g[k] for k in _LOOK_GLOBALS}
+    if not looks:
+        return saved
+    g["LOOKS"] = dict(looks)
+    pat = {}
+    # flowers: colour
+    pur, wht = dict(PURPLE), dict(WHITE)
+    for code, pal in _FL_PALS.items():
+        s = looks.get(code)
+        if s:
+            pur = {k: mix(pur[k], pal.get(k, pur[k]), s) for k in pur}
+            wht = {k: mix(wht[k], pal.get(k, wht[k]), s) for k in wht}
+    s = looks.get("fl_painted")
+    if s:
+        for p_ in (pur, wht):
+            p_["wing"] = mix(p_["wing"], (250, 248, 242, 255), 0.85 * s)
+            p_["keel"] = mix(p_["keel"], (252, 250, 246, 255), 0.8 * s)
+    s = looks.get("fl_picotee")
+    if s:
+        pat["picotee"] = mix(pur["wing"], pur["out"], 0.25)
+        pat["picotee_w"] = s
+        for p_ in (pur, wht):
+            p_["std"] = mix(p_["std"], (252, 250, 246, 255), 0.85 * s)
+            p_["std_base"] = mix(p_["std_base"], (246, 242, 240, 255), 0.75 * s)
+            p_["wing"] = mix(p_["wing"], (250, 248, 244, 255), 0.8 * s)
+    s = looks.get("fl_flake")
+    if s:
+        pat["flake"] = (mix(pur["wing"], pur["out"], 0.2), s)
+        for p_ in (pur, wht):
+            p_["std"] = mix(p_["std"], (250, 246, 246, 255), 0.6 * s)
+            p_["std_base"] = mix(p_["std_base"], (246, 240, 240, 255), 0.5 * s)
+    s = looks.get("fl_stripe")
+    if s:
+        for p_ in (pur, wht):
+            p_["vein"] = mix(p_["vein"], mix(pur["wing"], pur["out"], 0.45), s)
+        g["VEIN_W"] = 2 if s >= 0.75 else 1
+    g["PURPLE"], g["WHITE"] = pur, wht
+    g["FLOWER_K"] = (1.0 + 0.45 * looks.get("fl_giant", 0.0)) * (1.0 - 0.3 * looks.get("fl_tiny", 0.0))
+    # leaves
+    leaf_, hi_ = LEAF, LEAF_HI
+    for code, col in _LEAF_COLS.items():
+        s = looks.get(code)
+        if s:
+            leaf_ = mix(leaf_, col, s)
+            hi_ = mix(hi_, mix(col, (255, 255, 255, 255), 0.35), s)
+    g["LEAF"], g["LEAF_HI"] = leaf_, hi_
+    for code in ("lf_stripe", "lf_margin", "lf_spots", "lf_hairs"):
+        if looks.get(code):
+            pat[code] = looks[code]
+    g["LEAF_K"] = ((1.0 + 0.3 * looks.get("lf_big", 0.0)) * (1.0 - 0.25 * looks.get("lf_small", 0.0))
+                   * (1.0 + 0.2 * looks.get("ht_giant", 0.0)) * (1.0 - 0.15 * looks.get("ht_bush", 0.0))
+                   * (1.0 - 0.3 * looks.get("ht_stunt", 0.0)))
+    g["LEAF_WK"] = 1.0 - 0.38 * looks.get("lf_narrow", 0.0)
+    # stem and height
+    stem_ = STEM
+    if looks.get("st_purple"):
+        stem_ = mix(stem_, (120, 50, 110, 255), looks["st_purple"])
+    if looks.get("lf_albino"):
+        stem_ = mix(stem_, (214, 222, 196, 255), looks["lf_albino"])
+    g["STEM"] = stem_
+    if looks.get("st_ring"):
+        pat["st_ring"] = looks["st_ring"]
+    g["HEIGHT"] = HEIGHT * ((1.0 + 0.25 * looks.get("ht_giant", 0.0))
+                            * (1.0 - 0.4 * looks.get("ht_bush", 0.0))
+                            * (1.0 - 0.55 * looks.get("ht_stunt", 0.0)))
+    g["STEM_W"] = 1.0 + 0.35 * looks.get("ht_giant", 0.0) - 0.2 * looks.get("ht_stunt", 0.0)
+    # pods
+    pg, py = POD_GREEN, POD_YELLOW
+    for code, col in _POD_COLS.items():
+        s = looks.get(code)
+        if s:
+            pg, py = mix(pg, col, s), mix(py, col, s)
+    g["POD_GREEN"], g["POD_YELLOW"] = pg, py
+    for code in ("pd_tiger", "pd_speckle"):
+        if looks.get(code):
+            pat[code] = looks[code]
+    g["POD_LK"] = (1.0 + 0.3 * looks.get("pd_long", 0.0)) * (1.0 - 0.3 * looks.get("pd_stubby", 0.0))
+    # tendrils
+    s = looks.get("td_red")
+    if s:
+        g["TENDRIL_CURL"] = mix(TENDRIL_CURL, (196, 60, 72, 255), s)
+        g["TENDRIL"] = mix(TENDRIL, (150, 60, 66, 255), 0.6 * s)
+    # the sown pea
+    sc = dict(SEED_COL)
+    for code, cols in _PEA_COLS.items():
+        s = looks.get(code)
+        if s:
+            sc = {k: (mix(v[0], cols[0], s), mix(v[1], cols[1], s)) for k, v in sc.items()}
+    g["SEED_COL"] = sc
+    g["SEED_K"] = (1.0 + 0.4 * looks.get("ps_jumbo", 0.0)) * (1.0 - 0.35 * looks.get("ps_mini", 0.0))
+    for code in ("ps_speckle", "ps_twotone"):
+        if looks.get(code):
+            pat[code] = looks[code]
+    g["PATTERN"] = pat
+    return saved
+
+
+def _restore_looks(saved):
+    globals().update(saved)
+
 # ---------------------------------------------------------------- timing (days)
 GERMINATE = 3          # seed leaves appear
 FIRST_NODE = 6         # first true leaf pair
@@ -256,6 +426,9 @@ def leaf(d, x, y, ang, length, width, col, back=False):
     3-D plot)."""
     if back and _layers["back"] is not None:
         d = _layers["back"]
+    if LEAF_K != 1.0 or LEAF_WK != 1.0:
+        length *= LEAF_K
+        width *= LEAF_K * LEAF_WK
     ang += wiggle()
     dmg, rng = _leaf_damage()
     if DEAD:
@@ -297,6 +470,8 @@ def leaf(d, x, y, ang, length, width, col, back=False):
         if len(hl) > 2:
             d.polygon(hl, fill=mix(col, (176, 232, 128, 255), PAINT_LIGHT))  # fresh light green
         d.line(shape + [shape[0]], fill=OUT, width=OW, joint="curve")
+    if PATTERN and dmg != "dry":
+        _leaf_pattern(d, x, y, ang, length, width, col, shape)
     # light midrib for a bit of depth, like the hand-drawn icons
     x1, y1 = x + math.cos(ang) * length * 0.2, y + math.sin(ang) * length * 0.2
     x2, y2 = x + math.cos(ang) * length * 0.75, y + math.sin(ang) * length * 0.75
@@ -318,6 +493,41 @@ def leaf(d, x, y, ang, length, width, col, back=False):
             rim = rr + SS * 0.45
             d.ellipse((sx - rim, sy - rim, sx + rim, sy + rim), fill=mix(col, SPOT_RIM, 0.4))
             d.ellipse((sx - rr, sy - rr, sx + rr, sy + rr), fill=SPOT)
+
+
+def _leaf_pattern(d, x, y, ang, length, width, col, shape):
+    """Curiosity looks on a leaf: a pale stripe down the middle, a pale rim,
+    pale spots, fine hairs along the edge."""
+    s = PATTERN.get("lf_margin")
+    if s:
+        d.line(shape + [shape[0]], fill=mix(col, PALE_PATCH, 0.75 * s),
+               width=max(2, int(width * 0.2)), joint="curve")
+        d.line(shape + [shape[0]], fill=OUT, width=OW, joint="curve")
+    s = PATTERN.get("lf_stripe")
+    if s:
+        band = leaf_shape(x + math.cos(ang) * length * 0.06, y + math.sin(ang) * length * 0.06,
+                          ang, length * 0.84, width * 0.30)
+        d.polygon(band, fill=mix(col, PALE_PATCH, 0.9 * s))
+    s = PATTERN.get("lf_spots")
+    if s:
+        rng = random.Random(int(x) * 131 + int(y) * 7)
+        for _ in range(3):
+            t, o = rng.uniform(0.3, 0.78), rng.uniform(-0.26, 0.26)
+            px_, py_ = _rot(length * t, width * o, ang)
+            rr = SS * rng.uniform(0.8, 1.2) * max(0.6, width / (7.0 * SS))
+            d.ellipse((x + px_ - rr, y + py_ - rr, x + px_ + rr, y + py_ + rr),
+                      fill=mix(col, PALE_PATCH, 0.85 * s))
+    s = PATTERN.get("lf_hairs")
+    if s:
+        hc = (250, 252, 246, 255)
+        for i_ in range(1, len(shape)):
+            px_, py_ = shape[i_]
+            qx, qy = shape[i_ - 1]
+            nx_, ny_ = -(py_ - qy), (px_ - qx)
+            ln_ = math.hypot(nx_, ny_) or 1.0
+            hl_ = SS * 1.8 * s
+            d.line((px_, py_, px_ + nx_ / ln_ * hl_, py_ + ny_ / ln_ * hl_), fill=hc,
+                   width=max(1, SS // 3))
 
 
 STAKE_FROM = 7.0              # model day: early leafy stage (see STAGE_AGE[3])
@@ -506,7 +716,7 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
             _draw_stake(ImageDraw.Draw(sl), plant, cx, ground, [], max(old, 0.7))
 
     # Stem (thicker at the base), round: a light stripe on its sunlit side
-    thick_line(d, nodes, stem_col, int((2.2 if DEAD else 3) * SS))
+    thick_line(d, nodes, stem_col, int((2.2 if DEAD else 3) * SS * STEM_W))
     if PAINTERLY and not DEAD:
         d.line([(x_ - 0.7 * SS, y_) for x_, y_ in nodes], fill=mix(stem_col, LEAF_HI, 0.45),
                width=max(1, int(0.8 * SS)), joint="curve")
@@ -572,6 +782,13 @@ def render(plant, age, phase=0.0, pods_visible=None, sickness=0.0, flowers_max=N
                     pts.append((pts[-1][0] + math.cos(a) * rr, pts[-1][1] + math.sin(a) * rr))
                 d.line(pts, fill=(thin if DEAD else TENDRIL_CURL), width=max(1, SS - 2),
                        joint="curve")
+
+    # (Curiosity: the red ring where each leaf sits, on top of the leaf bases)
+    if PATTERN.get("st_ring") and not DEAD:
+        rc = mix(stem_col, (204, 30, 52, 255), PATTERN["st_ring"])
+        for nx_, ny_ in nodes[2:]:
+            r_ = 2.2 * SS * STEM_W
+            d.ellipse((nx_ - r_, ny_ - r_ * 0.75, nx_ + r_, ny_ + r_ * 0.75), fill=rc, outline=OUT)
 
     # Growing tip: a folded bud of young leaves, as in the video
     if not (plant.terminal and n >= plant.max_nodes - 1) and n < plant.max_nodes:
@@ -662,8 +879,21 @@ def _draw_seed(d, plant, x, y, fade=1.0):
     fill, out = SEED_COL.get(plant.seed_color, SEED_COL["green"])
     fill = fill[:3] + (int(255 * fade),)
     out = out[:3] + (int(255 * fade),)
-    r = 3.4 * SS
+    r = 3.4 * SS * SEED_K
     d.ellipse((x - r, y - r * 1.4, x + r, y + r * 0.6), fill=fill, outline=out, width=OW)
+    if PATTERN.get("ps_twotone"):
+        # one half in the other seed colour (yellow / green), and the
+        # outline drawn again over it (the half covered it: a half moon)
+        other = SEED_COL["green" if plant.seed_color == "yellow" else "yellow"][0]
+        d.chord((x - r, y - r * 1.4, x + r, y + r * 0.6), 90, 270,
+                fill=mix(fill, other[:3] + (int(255 * fade),), 0.85 * PATTERN["ps_twotone"]))
+        d.ellipse((x - r, y - r * 1.4, x + r, y + r * 0.6), outline=out, width=OW)
+    if PATTERN.get("ps_speckle"):
+        rng = random.Random(int(x) + 17)
+        for _ in range(6):
+            sx, sy = x + rng.uniform(-0.7, 0.7) * r, y + rng.uniform(-1.1, 0.4) * r
+            rr = max(1.0, 0.35 * SS)
+            d.ellipse((sx - rr, sy - rr, sx + rr, sy + rr), fill=out)
     hl = tuple(min(255, c + 45) for c in fill[:3]) + (int(255 * fade),)
     d.ellipse((x - r * 0.55, y - r * 1.1, x - r * 0.1, y - r * 0.65), fill=hl)
 
@@ -713,7 +943,7 @@ def _draw_flower(d, plant, fx, fy, ang, k, wilt, rest_x=None):
     # (seeded by where the flower sits at rest, so a swaying plant keeps it)
     rx = fx if rest_x is None else rest_x + 1e-6
     rng = random.Random(int(rx) * 7919 + int(fy) * 104729 + int(getattr(plant, "rseed", 0) or 0))
-    k *= rng.uniform(0.88, 1.10)
+    k *= rng.uniform(0.88, 1.10) * FLOWER_K
     ang += rng.uniform(-0.35, 0.35)
     open_ = rng.uniform(0.85, 1.15)
     wing_turn = rng.uniform(-0.25, 0.25)
@@ -744,13 +974,23 @@ def _draw_flower(d, plant, fx, fy, ang, k, wilt, rest_x=None):
         sp.append(P(3.2 * u + math.cos(t) * r * 0.78 * (1 + 0.2 * wilt),
                     up * 5.4 * u * fold + math.sin(t) * r * notch * fold))
     poly(d, sp, std, out=pal["out"])
+    if PATTERN.get("picotee"):
+        d.line(sp + [sp[0]], fill=PATTERN["picotee"], width=max(2, int(OW * 1.8)), joint="curve")
     # deeper colour towards its base, and the fine radiating veins
     d.polygon(_oval(P, 3.2 * u, up * 2.2 * u, 3.0 * u * shrink, 2.2 * u * shrink), fill=std_base)
     for vx in (-3.4, -1.7, 0.0, 1.7, 3.4):
         d.line([P(3.2 * u, up * 1.2 * u),
                 P((3.2 + vx * 0.55) * u, up * 6.0 * u),
                 P((3.2 + vx) * u, up * 9.6 * u * shrink)],
-               fill=pal["vein"], width=1, joint="curve")
+               fill=pal["vein"], width=VEIN_W, joint="curve")
+    if PATTERN.get("flake"):
+        fc, fs = PATTERN["flake"]
+        for _ in range(2 + int(4 * fs)):
+            a_ = rng.uniform(-3.0, 3.0)
+            r0 = rng.uniform(3.0, 7.5)
+            d.line([P((3.2 + a_ * 0.6) * u, up * r0 * u),
+                    P((3.2 + a_ * 0.8) * u, up * (r0 + rng.uniform(1.0, 2.2)) * u)],
+                   fill=fc, width=max(1, SS - 1))
     # wings: two rounded petals forward, the far one a shade darker
     poly(d, _oval(P, 6.8 * u, up * 0.6 * u, 4.2 * u * shrink, 2.7 * u * shrink,
                   rot=up * (-0.35 + wing_turn)), wing2, out=pal["out"])
@@ -769,7 +1009,7 @@ def _draw_flower_front(d, plant, fx, fy, k, wilt, rng):
     the two wings below it left and right, the keel peeping out between."""
     pal = PURPLE if plant.purple else WHITE
     brown = (176, 156, 120, 255)
-    u = k * SS * (1 - 0.25 * wilt)
+    u = k * SS * (1 - 0.25 * wilt) * FLOWER_K
     cx, cy = fx + rng.uniform(-1, 1) * SS, fy - 4.5 * u
     std = mix(pal["std"], brown, wilt * 0.6)
     pts = []
@@ -778,6 +1018,8 @@ def _draw_flower_front(d, plant, fx, fy, k, wilt, rng):
         r = 6.6 * u * (0.93 if abs(math.sin(t) + 1) < 0.12 else 1.0)       # notch at the top
         pts.append((cx + math.cos(t) * r * 1.05, cy + math.sin(t) * r * 0.92))
     poly(d, pts, std, out=pal["out"])
+    if PATTERN.get("picotee"):
+        d.line(pts + [pts[0]], fill=PATTERN["picotee"], width=max(2, int(OW * 1.8)), joint="curve")
     d.ellipse((cx - 3.0 * u, cy - 1.0 * u, cx + 3.0 * u, cy + 3.4 * u),
               fill=mix(pal["std_base"], brown, wilt * 0.6))
     for vx in (-0.9, -0.45, 0.0, 0.45, 0.9):
@@ -800,7 +1042,7 @@ def _draw_bud(d, plant, fx, fy, ang, g):
     # (white buds stay greener, so they don't look like open flowers)
     tip = (mix((150, 196, 120, 255), pal["wing"], 0.55 + 0.4 * g) if plant.purple
            else mix((150, 196, 120, 255), pal["std"], 0.3 + 0.35 * g))
-    sz = 0.9 + 0.2 * g
+    sz = (0.9 + 0.2 * g) * FLOWER_K
     pts = []
     for i2 in range(13):
         u = i2 / 12
@@ -825,7 +1067,7 @@ def _draw_pod(d, plant, fx, fy, side, g, dry, gw=None, withered=0.0):
     seam = mix(mix(base, (255, 255, 230, 255), 0.55), POD_DRY_OUT, dry * 0.7)
     # (young pods grow long and flat first, then the peas fill them out)
     gw = g if gw is None else gw
-    L, W = 20.5 * SS * g, 5.5 * SS * max(0.3, gw)    # (~15 % smaller than the first pods)
+    L, W = 20.5 * SS * g * POD_LK, 5.5 * SS * max(0.3, gw)    # (~15 % smaller than the first pods)
     hang = math.pi / 2 - side * 0.28                  # down, a little outward
     P = _local(fx, fy, hang)
     n_seeds = 6
@@ -859,6 +1101,26 @@ def _draw_pod(d, plant, fx, fy, side, g, dry, gw=None, withered=0.0):
                 r = W * (0.20 if plant.constricted else 0.15)
                 d.ellipse((cx_ - r, cy_ - r * 0.8, cx_ + r, cy_ + r * 0.8),
                           fill=mix(light, (255, 255, 240, 255), 0.25))
+    if g > 0.25 and (PATTERN.get("pd_tiger") or PATTERN.get("pd_speckle")):
+        s_ = PATTERN.get("pd_tiger")
+        if s_:
+            tc = mix(col, (70, 30, 40, 255), 0.55 * s_)
+            for j in range(1, 9):
+                uu = j / 9.0
+                i_ = int(uu * 30)
+                d.line([back[i_], belly[i_]], fill=tc, width=max(1, SS - 1))
+        s_ = PATTERN.get("pd_speckle")
+        if s_:
+            tc = mix(col, (60, 26, 30, 255), 0.6 * s_)
+            rng_ = random.Random(int(fx) * 13 + int(fy))
+            for _ in range(9):
+                i_ = rng_.randint(3, 27)
+                bx_, by_ = back[i_]
+                ex_, ey_ = belly[i_]
+                t_ = rng_.uniform(0.2, 0.8)
+                px_, py_ = bx_ + (ex_ - bx_) * t_, by_ + (ey_ - by_) * t_
+                rr = max(1.0, 0.45 * SS)
+                d.ellipse((px_ - rr, py_ - rr, px_ + rr, py_ + rr), fill=tc)
     d.line(outline + [outline[0]], fill=outc, width=OW, joint="curve")
     # seam along the back
     d.line(back[2:-2], fill=seam, width=max(1, SS - 1))
@@ -1222,6 +1484,7 @@ def _trait_flags(traits):
         "pod_yellow": t.get("pod_color", "green") == "yellow",
         "constricted": t.get("pod_shape", "inflated") == "constricted",
         "seed_yellow": t.get("seed_color", "green") == "yellow",
+        "looks": t.get("_looks", ""),
     }
 
 
@@ -1261,10 +1524,12 @@ def plant_image(traits, seed, age, pods_visible=None, painterly=True, phase=0.0,
     # The drawing is made at S x S (3x the tile), so a bigger picture of up
     # to S pixels simply keeps more of that detail.
     _layers["out_px"] = max(16, min(S, int(size or TILE)))
+    _lk = _apply_looks(parse_looks(f.get("looks", "")))
     try:
         return render(plant, float(age), phase=phase, pods_visible=pods_visible,
                       sickness=sickness, flowers_max=flowers_max, marks=marks, late=late)
     finally:
+        _restore_looks(_lk)
         PAINTERLY = old
         STAKED = old_staked
         TENDRIL_FRAME = old_tf
@@ -1324,7 +1589,7 @@ def _cache_key(traits, seed, args, size):
             f["tall"], f["terminal"], purple, pod_y, constr, seed_y, int(seed), age,
             fmax, args.get("pods_visible"), mk, late,
             round(float(args.get("sickness") or 0.0), 3), int(size),
-            int(args.get("tframe", 0) or 0), bool(args.get("dead", False)))
+            int(args.get("tframe", 0) or 0), bool(args.get("dead", False)), f.get("looks", ""))
 
 
 def _mem_get(key):
