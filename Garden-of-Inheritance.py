@@ -3917,6 +3917,11 @@ class GardenApp(InspectorMixin):
                          justify="left", wraplength=470)
         t_lbl.pack(side="left", anchor="w")
         t_btn = [None]
+        t_state = {"tip": ""}
+        try:
+            _attach_tooltip(t_lbl, lambda: t_state["tip"])
+        except Exception:
+            pass
 
         def _trade_refresh():
             try:
@@ -3925,12 +3930,13 @@ class GardenApp(InspectorMixin):
                 per = _cu.WEEVILS_PER_POINT
             except Exception:
                 k_, per = 0, 3
-            why = ("" if self._weevil_counts_for_points() else
-                   "\nThe ones caught in this garden don't count (Weevil Patrol, the "
-                   "tutorial and the Curiosity Garden never do).")
-            t_lbl.configure(text=(f"\u2726 For the Gene Workshop: {k_} pea weevil"
-                                  f"{'s' if k_ != 1 else ''} from all your gardens.\n"
-                                  f"{per} weevils = 1 mutation point.{why}"))
+            here = self._weevil_counts_for_points()
+            t_lbl.configure(text=(f"\u2726 {k_} weevil{'s' if k_ != 1 else ''} to trade"
+                                  f"  \u00b7  {per} = 1 point"
+                                  + ("" if here else "\n(none from this garden)")))
+            t_state["tip"] = (f"Pea weevils from all your gardens, for the Gene Workshop: "
+                              f"{per} weevils make 1 mutation point. Weevil Patrol, the "
+                              f"tutorial and the Curiosity Garden don't count.")
             pts_ = k_ // per
             if t_btn[0] is not None:
                 try:
